@@ -80,7 +80,7 @@ class TestEventEmission:
         # No invented scope attributes: the scope name is the SDK identity.
         assert not scope.attributes
 
-    def test_evaluator_is_an_attribute_not_the_scope(self, eval_events):
+    def test_ut_sco_015_evaluator_is_an_attribute_not_the_scope(self, eval_events):
         score(name="relevance", value=0.9, evaluator="relevance_judge", evaluator_version="3.1")
         rec = _one_event(eval_events)
         # The scope is the instrumentation library (the SDK), as OTel defines it.
@@ -92,7 +92,7 @@ class TestEventEmission:
         )
         assert rec.log_record.attributes["opensearch.gen_ai.evaluation.evaluator.version"] == "3.1"
 
-    def test_multiple_scores_are_independent(self, eval_events):
+    def test_ut_sco_023_multiple_scores_are_independent(self, eval_events):
         score(name="a", value=0.1)
         score(name="b", value=0.2)
         score(name="c", value=0.3)
@@ -106,7 +106,7 @@ class TestEventEmission:
 
 
 class TestEventParenting:
-    def test_explicit_span(self, eval_events):
+    def test_ut_sco_020_explicit_span(self, eval_events):
         score(name="accuracy", value=0.95, trace_id=TRACE_ID, span_id=SPAN_ID)
         rec = _one_event(eval_events)
         assert _ids(rec) == (TRACE_ID, SPAN_ID)
@@ -157,13 +157,13 @@ class TestEventParenting:
         lr = _one_event(eval_events).log_record
         assert format(lr.trace_id, "032x") == TRACE_ID
 
-    def test_no_context_no_level(self, eval_events):
+    def test_ut_sco_019_no_context_no_level(self, eval_events):
         score(name="test", value=0.5)
         lr = _one_event(eval_events).log_record
         assert lr.trace_id == 0
         assert "opensearch.gen_ai.evaluation.level" not in lr.attributes
 
-    def test_invalid_trace_id_standalone(self, eval_events):
+    def test_ut_sco_022_invalid_trace_id_standalone(self, eval_events):
         score(name="test", value=0.5, trace_id="not-hex!", span_id=SPAN_ID)
         lr = _one_event(eval_events).log_record
         assert lr.trace_id == 0
@@ -203,7 +203,7 @@ class TestEventAttributes:
         assert a["gen_ai.conversation.id"] == "conv-1"
         assert a["gen_ai.agent.name"] == "travel_agent"
 
-    def test_extension_attributes(self, eval_events):
+    def test_ut_sco_016_extension_attributes(self, eval_events):
         score(
             name="faithfulness",
             value=4,
@@ -256,7 +256,7 @@ class TestEventAttributes:
         assert a["opensearch.gen_ai.evaluation.level"] == "session"
         assert a["gen_ai.conversation.id"] == "session-456"
 
-    def test_explicit_level_overrides_default(self, eval_events):
+    def test_ut_sco_021_explicit_level_overrides_default(self, eval_events):
         score(name="t", trace_id=TRACE_ID, span_id=SPAN_ID, level="trace")
         a = _one_event(eval_events).log_record.attributes
         assert a["opensearch.gen_ai.evaluation.level"] == "trace"
@@ -357,14 +357,14 @@ JUDGE_LABEL = "opensearch.gen_ai.evaluation.judge_label"
 
 
 class TestVerdict:
-    def test_no_rule_no_verdict(self, eval_events):
+    def test_ut_sco_024_no_rule_no_verdict(self, eval_events):
         score(name="relevance", value=0.9)
         a = _one_event(eval_events).log_record.attributes
         assert LABEL not in a
         assert THRESHOLD not in a
         assert DIRECTION not in a
 
-    def test_explicit_label(self, eval_events):
+    def test_ut_sco_025_explicit_label(self, eval_events):
         score(name="tool_selection", value=0.5, label="pass")
         assert _one_event(eval_events).log_record.attributes[LABEL] == "pass"
 
@@ -413,14 +413,14 @@ class TestVerdict:
         assert caplog.text.count("Warned once per evaluation name") == 2
         assert len(eval_events()) == 4
 
-    def test_non_verdict_label_without_rule_stays_the_label(self, eval_events):
+    def test_ut_sco_026_non_verdict_label_without_rule_stays_the_label(self, eval_events):
         score(name="q", value=0.7, label="relevant")
         a = _one_event(eval_events).log_record.attributes
         assert a[LABEL] == "relevant"
         assert JUDGE_LABEL not in a
 
     @pytest.mark.parametrize("label", ["PASS", " Pass ", "pass"])
-    def test_verdict_label_normalized(self, label, eval_events, caplog):
+    def test_ut_sco_027_verdict_label_normalized(self, label, eval_events, caplog):
         score(name="q", value=1.0, label=label)
         a = _one_event(eval_events).log_record.attributes
         assert a[LABEL] == "pass"
@@ -434,7 +434,7 @@ class TestVerdict:
         assert "recording verdict 'pass'" in caplog.text
         assert "conflicts with threshold (fail)" in caplog.text
 
-    def test_threshold_without_value_no_verdict(self, eval_events):
+    def test_ut_sco_028_threshold_without_value_no_verdict(self, eval_events):
         score(name="q", threshold=4, error_type="TimeoutError")
         a = _one_event(eval_events).log_record.attributes
         assert a[THRESHOLD] == 4.0
@@ -486,7 +486,7 @@ class TestExpectedNotOnline:
         assert "opensearch.test.case.expected" not in a
         assert "opensearch.test.case.expected_truncated" not in a
 
-    def test_score_passes_explicit_expected_through(self, eval_events):
+    def test_ut_sco_014_score_passes_explicit_expected_through(self, eval_events):
         score(
             "relevance",
             0.9,
@@ -564,7 +564,7 @@ class TestJudgeContext:
         with pytest.raises(TypeError):
             score("accuracy", 1.0, judge_system_instructions="You are a strict grader.")  # type: ignore[call-arg]
 
-    def test_system_instructions_on_judge_span_not_event(self, eval_events, exporter):
+    def test_ut_sco_031_system_instructions_on_judge_span_not_event(self, eval_events, exporter):
         from opensearch_genai_observability_sdk_py import enrich, observe
 
         @observe(name="judge")
@@ -589,7 +589,7 @@ class TestJudgeContext:
         (span,) = [s for s in exporter.get_finished_spans() if s.name == "judge"]
         assert span.attributes["gen_ai.system_instructions"] == "You are a strict grader."
 
-    def test_attributes_set_judge_keys_arguments_win(self, eval_events, caplog):
+    def test_ut_sco_032_attributes_set_judge_keys_arguments_win(self, eval_events, caplog):
         """Judge keys in attributes= pass through; the judge arguments win over them."""
         score(
             "accuracy",
@@ -612,7 +612,7 @@ class TestJudgeContext:
 class TestFirstWarnings:
     """One warn-once registry for every SDK warning (``_internal.first_warnings``)."""
 
-    def test_each_key_once_per_warning(self):
+    def test_ut_int_001_each_key_once_per_warning(self):
         from opensearch_genai_observability_sdk_py._internal import first_warnings
 
         assert first_warnings("w1", ["a", "b"]) == ["a", "b"]

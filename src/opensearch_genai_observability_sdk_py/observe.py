@@ -318,12 +318,16 @@ def _wrap_gen(
         with tracer.start_as_current_span(span_name, kind=kind) as span:
             _set_span_op_attributes(span, entity_name, op)
             _set_input(span, op, sig, args, kwargs)
+            collected = []
             try:
-                collected = []
                 for item in fn(*args, **kwargs):
                     collected.append(item)
                     yield item
                 _set_output(span, op, collected)
+            except GeneratorExit:
+                # Closed early: the span ends with what was yielded so far.
+                _set_output(span, op, collected)
+                raise
             except Exception as exc:
                 span.set_status(trace.StatusCode.ERROR, str(exc))
                 span.record_exception(exc)
@@ -348,12 +352,16 @@ def _wrap_async_gen(
         with tracer.start_as_current_span(span_name, kind=kind) as span:
             _set_span_op_attributes(span, entity_name, op)
             _set_input(span, op, sig, args, kwargs)
+            collected = []
             try:
-                collected = []
                 async for item in fn(*args, **kwargs):
                     collected.append(item)
                     yield item
                 _set_output(span, op, collected)
+            except GeneratorExit:
+                # Closed early: the span ends with what was yielded so far.
+                _set_output(span, op, collected)
+                raise
             except Exception as exc:
                 span.set_status(trace.StatusCode.ERROR, str(exc))
                 span.record_exception(exc)

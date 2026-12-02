@@ -122,7 +122,7 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.metadata import entry_points
 from typing import Any, Literal
 from urllib.parse import urlparse
@@ -139,12 +139,14 @@ from opentelemetry.sdk.trace.export import (
     SpanProcessor,
 )
 
-from opensearch_genai_observability_sdk_py._internal import set_agent_defaults
+from opensearch_genai_observability_sdk_py._internal import first_warnings, set_agent_defaults
 
 logger = logging.getLogger(__name__)
 
 # OTel standard OTLP/HTTP base (a local OTel Collector): /v1/traces, /v1/logs.
 DEFAULT_BASE_ENDPOINT = "http://localhost:4318"
+# The OTel default for OTLP/gRPC.
+DEFAULT_GRPC_ENDPOINT = "http://localhost:4317"
 DEFAULT_ENDPOINT = DEFAULT_BASE_ENDPOINT + "/v1/traces"
 DEFAULT_LOGS_ENDPOINT = DEFAULT_BASE_ENDPOINT + "/v1/logs"
 
@@ -171,6 +173,11 @@ class _SignalTarget:
     # False if it is the default base.
     configured: bool
     compression: str = "none"  # "none" or "gzip"
+    # Seconds per export; None leaves it to the exporter (the OTel env vars, else 10).
+    timeout: float | None = None
+
+    def exporter_options(self) -> dict[str, Any]:
+        return {} if self.timeout is None else {"timeout": self.timeout}
 
 
 def register(
@@ -180,6 +187,7 @@ def register(
     logs_endpoint: str | None = None,
     protocol: Literal["http", "grpc"] | None = None,
     compression: Literal["none", "gzip"] | None = None,
+    timeout: float | None = None,
     project_name: str | None = None,
     service_name: str | None = None,
     service_version: str | None = None,
@@ -248,8 +256,8 @@ def register(
             ``ValueError``. With SigV4 the signature covers the compressed
             body.
         project_name: Project/service name attached to all spans.
-            Defaults to ``OTEL_SERVICE_NAME`` or ``OPENSEARCH_PROJECT``
-            env var, or ``"default"``.
+            Defaults to ``OTEL_SERVICE_NAME``, then ``OPENSEARCH_PROJECT``,
+            then the OTel default ``"unknown_service"``.
         service_name: Alias for ``project_name``.
         service_version: Version string for the service (e.g. ``"1.0.0"``).
             Sets the ``service.version`` resource attribute. When omitted,
@@ -263,10 +271,14 @@ def register(
         exporter: Custom traces ``SpanExporter``, used as-is. The traces
             endpoint, protocol, headers and ``sigv4`` do not apply to it.
         set_global: Set as the global ``TracerProvider`` (default: ``True``).
+        timeout: Seconds per export for the exporters register() builds.
+            When omitted, the exporters read ``OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT``,
+            then ``OTEL_EXPORTER_OTLP_TIMEOUT``, else use 10 seconds.
         headers: Additional headers for the OTLP exporters register() builds
             (both signals). Over gRPC they are sent as metadata with the names
-            lowercased. When omitted, the exporters read
-            ``OTEL_EXPORTER_OTLP_HEADERS``.
+            lowercased. Merged per key over ``OTEL_EXPORTER_OTLP_HEADERS``,
+            then ``OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS``: code wins, a blank key
+            is skipped.
         sigv4: Sign the exporters register() builds with AWS SigV4.
             ``True`` uses service ``"osis"`` and the botocore region; a dict
             may set ``"service"`` (``"osis"`` or ``"es"``) and ``"region"``.
@@ -319,7 +331,13 @@ def register(
             sigv4={"service": "osis", "region": "us-east-1"},
         )
     """
-    set_agent_defaults(agent_name, agent_version)
+    if set_global:
+        # A side pipeline (set_global=False) leaves the process defaults alone.
+        set_agent_defaults(agent_name, agent_version)
+    if timeout is not None and (
+        isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout <= 0
+    ):
+        raise ValueError(f"timeout must be a number of seconds greater than 0; got {timeout!r}")
     if endpoint:
         _check_base(endpoint, "endpoint=")
     _check_signal_pair(
@@ -336,7 +354,9 @@ def register(
         service_name
         or project_name
         or os.environ.get("OTEL_SERVICE_NAME")
-        or os.environ.get("OPENSEARCH_PROJECT", "default")
+        or os.environ.get("OPENSEARCH_PROJECT")
+        # The OTel default service name.
+        or "unknown_service"
     )
 
     # Step 1: Create Resource (identity tag for all spans)
@@ -354,8 +374,9 @@ def register(
     traces_url = "custom exporter"
     if exporter is None:
         target = _resolve_signal("traces", traces_endpoint, endpoint, protocol, compression)
+        target = replace(target, timeout=timeout)
         traces_url = target.url
-        exporter = _create_exporter(target, headers, sigv4_opts)
+        exporter = _create_exporter(target, _signal_headers("traces", headers), sigv4_opts)
 
     # Step 4: Create Processor and wire up
     processor: SpanProcessor
@@ -380,6 +401,7 @@ def register(
             logs_endpoint=logs_endpoint,
             protocol=protocol,
             compression=compression,
+            timeout=timeout,
             headers=headers,
             sigv4=sigv4_opts,
             log_exporter=log_exporter,
@@ -477,7 +499,9 @@ def _resolve_compression(signal: Signal, compression: str | None) -> str:
     ):
         value = os.environ.get(var)
         if value:
-            return _normalize_compression(value, var)
+            if value.strip().lower() in _COMPRESSIONS:
+                return value.strip().lower()
+            _warn_bad_env(var, value, "'none', 'gzip'")
     return "none"
 
 
@@ -493,11 +517,44 @@ def _grpc_compression(compression: str) -> Any:
     return grpc.Compression.Gzip if compression == "gzip" else grpc.Compression.NoCompression
 
 
+def _warn_bad_env(var: str, value: str, supported: str) -> None:
+    """An invalid OTel env value is ignored, with one warning per variable and value."""
+    if first_warnings("bad-otel-env", [(var, value)]):
+        logger.warning("Ignoring %s=%r: supported values are %s.", var, value, supported)
+
+
 def _env_protocol(signal: Signal) -> str | None:
-    """The protocol env var for one signal, if set."""
-    return os.environ.get(f"OTEL_EXPORTER_OTLP_{signal.upper()}_PROTOCOL") or os.environ.get(
-        "OTEL_EXPORTER_OTLP_PROTOCOL"
-    )
+    """The protocol env var for one signal, if set to a supported value.
+
+    An unsupported value warns once and is ignored (the next variable, then
+    the default, applies), as in the TypeScript SDK.
+    """
+    for var in (f"OTEL_EXPORTER_OTLP_{signal.upper()}_PROTOCOL", "OTEL_EXPORTER_OTLP_PROTOCOL"):
+        value = os.environ.get(var)
+        if not value:
+            continue
+        if value.strip().lower() in ("grpc", "http", "http/protobuf"):
+            return value
+        _warn_bad_env(var, value, "'http/protobuf', 'grpc'")
+    return None
+
+
+def _signal_headers(signal: Signal, headers: dict | None) -> dict | None:
+    """Headers for one signal: the general env var, then the per-signal one, then code.
+
+    Merged per key (later wins); a blank key is skipped. ``None`` when there
+    are none.
+    """
+    from opentelemetry.util.re import parse_env_headers
+
+    merged: dict[str, str] = {}
+    for var in ("OTEL_EXPORTER_OTLP_HEADERS", f"OTEL_EXPORTER_OTLP_{signal.upper()}_HEADERS"):
+        raw = os.environ.get(var)
+        if raw:
+            merged.update(parse_env_headers(raw, liberal=True))
+    merged.update({str(k): v for k, v in (headers or {}).items()})
+    merged = {k: v for k, v in merged.items() if k.strip()}
+    return merged or None
 
 
 def _resolve_protocol(signal: Signal, url: str, protocol: str | None, from_code: bool) -> str:
@@ -548,6 +605,8 @@ def _resolve_signal(
         _check_base(base, "endpoint=" if from_code else "OTEL_EXPORTER_OTLP_ENDPOINT")
     resolved_base = base or DEFAULT_BASE_ENDPOINT
     resolved_protocol = _resolve_protocol(signal, resolved_base, protocol, from_code)
+    if not base and resolved_protocol == "grpc":
+        resolved_base = DEFAULT_GRPC_ENDPOINT
     if resolved_protocol == "grpc":
         url = resolved_base
     else:
@@ -596,6 +655,7 @@ def _setup_logs(
     headers: dict | None,
     sigv4: dict[str, str] | None,
     log_exporter: Any | None,
+    timeout: float | None = None,
 ) -> LoggerProvider | None:
     """Create and install the global LoggerProvider used for evaluation events."""
     if _global_logger_provider_is_set():
@@ -613,7 +673,8 @@ def _setup_logs(
                 "logs_endpoint= or endpoint=, or set OTEL_EXPORTER_OTLP_LOGS_ENDPOINT."
             )
             return None
-        log_exporter = _create_log_exporter(target, headers, sigv4)
+        target = replace(target, timeout=timeout)
+        log_exporter = _create_log_exporter(target, _signal_headers("logs", headers), sigv4)
         logger.info(
             "OpenSearch AI evaluation events: logs endpoint=%s%s",
             target.url,
@@ -665,6 +726,7 @@ def _create_log_exporter(
             endpoint=target.url,
             headers=headers,
             compression=_http_compression(target.compression),
+            **target.exporter_options(),
             **sigv4,
         )
 
@@ -679,12 +741,16 @@ def _create_log_exporter(
             insecure=insecure,
             headers=_grpc_headers(headers),
             compression=_grpc_compression(target.compression),
+            **target.exporter_options(),
         )
 
     from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
 
     return OTLPLogExporter(
-        endpoint=target.url, headers=headers, compression=_http_compression(target.compression)
+        endpoint=target.url,
+        headers=headers,
+        compression=_http_compression(target.compression),
+        **target.exporter_options(),
     )
 
 
@@ -758,26 +824,32 @@ def _create_exporter(
             endpoint=target.url,
             headers=headers,
             compression=_http_compression(target.compression),
+            **target.exporter_options(),
             **sigv4,
         )
         return signed
 
     if target.protocol == "grpc":
-        return _create_grpc_exporter(target.url, headers, target.compression)
+        return _create_grpc_exporter(
+            target.url, headers, target.compression, **target.exporter_options()
+        )
 
-    return _create_http_exporter(target.url, headers, target.compression)
+    return _create_http_exporter(
+        target.url, headers, target.compression, **target.exporter_options()
+    )
 
 
 def _create_http_exporter(
     endpoint: str,
     headers: dict | None,
     compression: str = "none",
+    **options: Any,
 ) -> SpanExporter:
     """Create a plain HTTP OTLP exporter."""
     from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 
     exporter: SpanExporter = OTLPSpanExporter(
-        endpoint=endpoint, headers=headers, compression=_http_compression(compression)
+        endpoint=endpoint, headers=headers, compression=_http_compression(compression), **options
     )
     return exporter
 
@@ -786,6 +858,7 @@ def _create_grpc_exporter(
     endpoint: str,
     headers: dict | None,
     compression: str = "none",
+    **options: Any,
 ) -> SpanExporter:
     """Create a gRPC OTLP exporter."""
     from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import (
@@ -801,6 +874,7 @@ def _create_grpc_exporter(
         insecure=insecure,
         headers=_grpc_headers(headers),
         compression=_grpc_compression(compression),
+        **options,
     )
     return exporter
 

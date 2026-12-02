@@ -92,10 +92,10 @@ class TestParseMessages:
     def test_none(self):
         assert _parse_messages(None) == []
 
-    def test_invalid_json(self):
+    def test_ut_ret_042_invalid_json(self):
         assert _parse_messages("not json") == []
 
-    def test_missing_role_defaults_unknown(self):
+    def test_ut_ret_044_missing_role_defaults_unknown(self):
         raw = json.dumps([{"parts": [{"type": "text", "content": "hi"}]}])
         assert _parse_messages(raw)[0].role == "unknown"
 
@@ -154,7 +154,7 @@ class TestExtractMessagesFromDoc:
         inp, _ = _extract_messages_from_doc(doc)
         assert inp[0].content == "event"
 
-    def test_falls_back_to_attrs_when_no_events(self):
+    def test_ut_ret_045_falls_back_to_attrs_when_no_events(self):
         doc = {
             "attributes": {
                 "gen_ai.input.messages": _msg("user", "attr"),
@@ -164,7 +164,7 @@ class TestExtractMessagesFromDoc:
         inp, _ = _extract_messages_from_doc(doc)
         assert inp[0].content == "attr"
 
-    def test_empty_doc(self):
+    def test_ut_ret_046_empty_doc(self):
         inp, out = _extract_messages_from_doc({"attributes": {}})
         assert inp == []
         assert out == []
@@ -176,7 +176,7 @@ class TestExtractMessagesFromDoc:
 
 
 class TestMapSpanDoc:
-    def test_basic_mapping(self):
+    def test_ut_ret_047_basic_mapping(self):
         doc = {
             "traceId": "abc123",
             "spanId": "span1",
@@ -221,7 +221,7 @@ class TestMapSpanDoc:
         assert span.tool_call_arguments == '{"city": "Mumbai"}'
         assert span.tool_call_result == "25C sunny"
 
-    def test_missing_fields_default(self):
+    def test_ut_ret_048_missing_fields_default(self):
         span = map_span_doc({})
         assert span.trace_id == ""
         assert span.operation_name == ""
@@ -230,7 +230,7 @@ class TestMapSpanDoc:
         assert span.input_messages == []
         assert span.output_messages == []
 
-    def test_agent_name_and_version(self):
+    def test_ut_ret_050_agent_name_and_version(self):
         doc = {"attributes": {"gen_ai.agent.name": "Weather", "gen_ai.agent.version": "v2"}}
         span = map_span_doc(doc)
         assert span.agent_name == "Weather"
@@ -348,7 +348,7 @@ class TestRetrieverConstructor:
         with pytest.raises(ValueError, match="retry_on_timeout must be a boolean; got 'yes'"):
             OpenSearchTraceRetriever(retry_on_timeout="yes")
 
-    def test_basic_auth_uses_the_default_connection_class(self):
+    def test_ut_ret_055_basic_auth_uses_the_default_connection_class(self):
         with unittest.mock.patch("opensearchpy.OpenSearch") as mock_cls:
             OpenSearchTraceRetriever(host="https://localhost:9200", auth=("u", "p"))
         kwargs = mock_cls.call_args.kwargs
@@ -917,11 +917,11 @@ class TestFindEvaluatedTraceIds:
             r._mock_client = mock_cls.return_value
             return r
 
-    def test_empty_input(self, retriever):
+    def test_ut_ret_053_empty_input(self, retriever):
         assert retriever.find_evaluated_trace_ids([]) == set()
         retriever._mock_client.search.assert_not_called()
 
-    def test_event_results_from_evaluation_index(self, retriever):
+    def test_ut_ret_051_event_results_from_evaluation_index(self, retriever):
         retriever._mock_client.search.return_value = {
             "aggregations": {
                 "by_trace": {"buckets": [{"key": "t1"}, {"key": "t2"}]},

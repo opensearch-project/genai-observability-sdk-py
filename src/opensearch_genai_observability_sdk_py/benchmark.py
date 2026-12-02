@@ -108,6 +108,7 @@ from opensearch_genai_observability_sdk_py._internal import (
 from opensearch_genai_observability_sdk_py.score import (
     _VALID_DIRECTIONS,
     _VALID_EVALUATOR_TYPES,
+    EVALUATOR_DESCRIPTION_MAX_CHARS,
     _no_span_context,
     _trace_only_context,
     _truncate,
@@ -259,7 +260,6 @@ class ScorerSpec:
         )
 
 
-EVALUATOR_DESCRIPTION_MAX_CHARS = 1024
 """Longest ``@scorer(description=...)`` kept: it repeats on each of the scorer's own results."""
 
 
@@ -359,6 +359,14 @@ def scorer(
     for arg, val in (("threshold", threshold), ("score_min", score_min), ("score_max", score_max)):
         if val is not None and (isinstance(val, bool) or not isinstance(val, (int, float))):
             raise TypeError(f"{arg} must be a number; got {val!r}")
+    for arg, text in (
+        ("evaluator", evaluator),
+        ("judge_model", judge_model),
+        ("judge_prompt_name", judge_prompt_name),
+        ("judge_prompt_version", judge_prompt_version),
+    ):
+        if text is not None and not isinstance(text, str):
+            raise TypeError(f"{arg} must be a string; got {type(text).__name__}")
     spec = ScorerSpec(
         name=name,
         direction=direction or ("maximize" if threshold is not None else None),
@@ -821,7 +829,11 @@ def _emit_scores(
     for s, own in zip(scores, owned, strict=True):
         extra = dict(metadata or {})
         if s.metadata:
-            extra.update(_safe_metadata(s.metadata, context=f"EvalScore({s.name!r})"))
+            extra.update(
+                _safe_metadata(
+                    s.metadata, context=f"EvalScore({s.name!r})", warning="reserved-score"
+                )
+            )
         extra.update(grouping)
         attrs = build_evaluation_attributes(
             name=s.name,
@@ -852,8 +864,9 @@ class _LocalResultKeys:
     keyed ``"<name> (<evaluator>)"`` (``"<name> (no evaluator)"`` when it names
     none), so results of different evaluators never overwrite each other in
     the case result or the summary. Results of one evaluator with the same name
-    share a key: the last value is kept, and a ``fail`` verdict is never
-    replaced, so the case fails when any of them fails.
+    share a key: the last value is kept, but a ``fail`` (verdict and value) is
+    never replaced by a later result that is not a fail, so the case fails
+    when any of them fails.
     """
 
     def __init__(self) -> None:
@@ -879,10 +892,13 @@ class _LocalResultKeys:
         """
         for s in scores:
             key = self.key(s.name, _score_evaluator(s) or evaluator)
-            if s.value is not None:
-                values[key] = s.value
             verdict = _verdict(s)
-            if verdict is not None and verdicts.get(key) != "fail":
+            # A fail is never replaced by a later result that is not a fail:
+            # its verdict and its value are kept.
+            kept_fail = verdicts.get(key) == "fail" and verdict != "fail"
+            if s.value is not None and not kept_fail:
+                values[key] = s.value
+            if verdict is not None and not kept_fail:
                 verdicts[key] = verdict
 
 
@@ -906,9 +922,26 @@ def _error_score(name: str, spec: ScorerSpec | None) -> EvalScore:
     return _apply_spec(EvalScore(name=name, value=None), spec, own=True)
 
 
-def _safe_metadata(metadata: dict[str, Any], *, context: str = "") -> dict[str, Any]:
-    """Filter out SDK-reserved keys (``test.*`` ids, CI, evaluation fields) and warn."""
-    return drop_reserved_keys(metadata, context=context)
+def _safe_metadata(
+    metadata: dict[str, Any], *, context: str = "", warning: str = "reserved"
+) -> dict[str, Any]:
+    """Run, case or score metadata as attributes.
+
+    SDK-reserved keys (``test.*`` ids, CI, evaluation fields) are dropped, and
+    so are values that are not a string, number or boolean; each warns once
+    per key per process.
+    """
+    kept = drop_reserved_keys(metadata, context=context, warning=warning)
+    dropped = [k for k, v in kept.items() if not isinstance(v, str | int | float | bool)]
+    if dropped:
+        first_time = first_warnings("non-scalar-metadata", dropped)
+        if first_time:
+            logger.warning(
+                "%sMetadata values must be a string, number or boolean; dropping %s",
+                f"{context}: " if context else "",
+                ", ".join(repr(k) for k in first_time),
+            )
+    return {k: v for k, v in kept.items() if k not in dropped}
 
 
 def _compute_summary(
@@ -996,6 +1029,54 @@ class BenchmarkCase:
 _current_benchmark_case: ContextVar[BenchmarkCase | None] = ContextVar(
     "opensearch_genai_current_benchmark_case", default=None
 )
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, numbers.Real) and not isinstance(value, bool)
+
+
+def _logged_scores(scores: Any) -> list[EvalScore]:
+    """The scores of a ``Benchmark.log()`` call, checked before anything is sent.
+
+    Raises:
+        ValueError: A score is malformed; the message names the score and
+            the field.
+    """
+    if scores is None:
+        return []
+    if isinstance(scores, dict):
+        for name, value in scores.items():
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError(f"scores: a score name must be a non-empty string; got {name!r}")
+            if not _is_number(value):
+                raise ValueError(f"scores[{name!r}] must be a number; got {value!r}")
+        return [EvalScore(name=n, value=float(v)) for n, v in scores.items()]
+    if not isinstance(scores, list | tuple):
+        raise ValueError(
+            f"scores must be a dict or a list of EvalScore; got {type(scores).__name__}"
+        )
+    for i, item in enumerate(scores):
+        if not isinstance(item, EvalScore):
+            raise ValueError(f"scores[{i}] must be an EvalScore; got {type(item).__name__}")
+        where = f"scores[{i}] ({item.name!r})"
+        if not isinstance(item.name, str) or not item.name.strip():
+            raise ValueError(f"scores[{i}]: name must be a non-empty string; got {item.name!r}")
+        for field in ("value", "threshold", "score_min", "score_max"):
+            value = getattr(item, field)
+            if value is not None and not _is_number(value):
+                raise ValueError(f"{where}: {field} must be a number; got {value!r}")
+        if item.passed is not None and not isinstance(item.passed, bool):
+            raise ValueError(f"{where}: passed must be a boolean; got {item.passed!r}")
+        if item.direction is not None and item.direction not in _VALID_DIRECTIONS:
+            raise ValueError(
+                f"{where}: direction must be one of {_VALID_DIRECTIONS}; got {item.direction!r}"
+            )
+        if item.evaluator_type is not None and item.evaluator_type not in _VALID_EVALUATOR_TYPES:
+            raise ValueError(
+                f"{where}: evaluator_type must be one of {_VALID_EVALUATOR_TYPES}; "
+                f"got {item.evaluator_type!r}"
+            )
+    return list(scores)
 
 
 class Benchmark:
@@ -1249,10 +1330,11 @@ class Benchmark:
             raise ValueError(f"status must be one of {', '.join(_CASE_STATUSES)}; got {status!r}")
         evaluator = _evaluator_name(evaluator)
 
-        if isinstance(scores, dict):
-            eval_scores = [EvalScore(name=n, value=v) for n, v in scores.items()]
-        else:
-            eval_scores = [s for s in (scores or []) if isinstance(s, EvalScore)]
+        eval_scores = _logged_scores(scores)
+        if evaluator_type is not None and evaluator_type not in _VALID_EVALUATOR_TYPES:
+            raise ValueError(
+                f"evaluator_type must be one of {_VALID_EVALUATOR_TYPES}; got {evaluator_type!r}"
+            )
         owned = [_owns(s, evaluator) for s in eval_scores]
         if evaluator_type and eval_scores:
             reached, named = self._type_defaults.get((evaluator, evaluator_type), (False, set()))
@@ -1305,10 +1387,10 @@ class Benchmark:
             evaluated_ctx = span_context_for(trace_id, span_id)
             if evaluated_ctx is not None:
                 event_ctx = evaluated_ctx
-            else:
+            elif first_warnings("benchmark-invalid-ids", ["log"]):
                 logger.warning(
-                    "Benchmark.log(): invalid trace_id/span_id %r/%r; "
-                    "emitting events without trace context",
+                    "Benchmark.log(): invalid trace_id/span_id %r/%r; emitting events "
+                    "without trace context (logged once per process)",
                     trace_id,
                     span_id,
                 )
@@ -1318,9 +1400,10 @@ class Benchmark:
                 # A trace-level result: on the trace, without a span.
                 event_ctx = _trace_only_context(trace_int)
                 trace_level_id = format(trace_int, "032x")
-            else:
+            elif first_warnings("benchmark-invalid-ids", ["log"]):
                 logger.warning(
-                    "Benchmark.log(): invalid trace_id %r; emitting events without trace context",
+                    "Benchmark.log(): invalid trace_id %r; emitting events without trace "
+                    "context (logged once per process)",
                     trace_id,
                 )
 
@@ -1395,6 +1478,15 @@ class Benchmark:
 _SYNC_SCORERS_ONLY = (
     "evaluate() calls scorers synchronously; wrap async judges with asyncio.run() in a sync scorer"
 )
+
+
+def _call_detached(fn: Callable[..., Any], *args: Any) -> Any:
+    """Call a scorer with no active span, so a traced judge is its own trace."""
+    token = trace.context_api.attach(trace.set_span_in_context(trace.INVALID_SPAN))
+    try:
+        return fn(*args)
+    finally:
+        trace.context_api.detach(token)
 
 
 def _is_async_callable(fn: Callable[..., Any]) -> bool:
@@ -1635,8 +1727,11 @@ def evaluate(
         for scorer_fn in scores:
             spec: ScorerSpec | None = getattr(scorer_fn, "scorer_spec", None)
             scorer_name = getattr(scorer_fn, "__name__", str(scorer_fn))
-            # Evaluation name of float results and of the error result.
-            eval_name = (spec.name if spec else None) or scorer_name
+            # Evaluation name of float results and of the error result; an
+            # anonymous scorer (a lambda) names its results "score".
+            eval_name = (spec.name if spec else None) or (
+                scorer_name if scorer_name.isidentifier() else "score"
+            )
             # Named scorers identify the evaluator; lambdas etc. do not.
             evaluator = (spec.evaluator if spec else None) or (
                 scorer_name if scorer_name.isidentifier() else None
@@ -1666,7 +1761,7 @@ def evaluate(
                 failure = ("TypeError", f"Scorer {scorer_name} is async; {_SYNC_SCORERS_ONLY}")
             else:
                 try:
-                    result = scorer_fn(input_val, output_val, expected_val)
+                    result = _call_detached(scorer_fn, input_val, output_val, expected_val)
                 except Exception as exc:
                     # The message stays local (scorer_errors): exception text from
                     # a judge call can carry URLs, keys or request bodies.

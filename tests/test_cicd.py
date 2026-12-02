@@ -73,7 +73,7 @@ def _ci_env(monkeypatch):
         monkeypatch.setenv(k, v)
 
 
-def test_evaluation_events_and_root_span_carry_cicd(monkeypatch, events, exporter):
+def test_ut_ci_006_evaluation_events_and_root_span_carry_cicd(monkeypatch, events, exporter):
     from opensearch_genai_observability_sdk_py import observe
 
     @observe(name="agent")
@@ -97,7 +97,7 @@ def test_outside_ci_events_have_no_cicd(monkeypatch, events):
     assert not any(k.startswith("cicd.") for k in attrs)
 
 
-def test_benchmark_score_events_carry_cicd(monkeypatch, events):
+def test_ut_ci_007_benchmark_score_events_carry_cicd(monkeypatch, events):
     from opensearch_genai_observability_sdk_py import Benchmark
 
     _ci_env(monkeypatch)

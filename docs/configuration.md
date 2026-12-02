@@ -20,13 +20,13 @@ How `register()` finds its endpoints, how to set it up with environment variable
 | `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL` | Protocol for logs (`http/protobuf`, `grpc`) | `OTEL_EXPORTER_OTLP_PROTOCOL` |
 | `OTEL_EXPORTER_OTLP_COMPRESSION` | Compression for all signals (`none`, `gzip`); must match the pipeline | `none` |
 | `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION` / `OTEL_EXPORTER_OTLP_LOGS_COMPRESSION` | Compression for one signal | `OTEL_EXPORTER_OTLP_COMPRESSION` |
-| `OTEL_EXPORTER_OTLP_HEADERS` | Extra headers for both exporters, when `headers=` is not passed | none |
+| `OTEL_EXPORTER_OTLP_HEADERS` | Extra headers for both exporters, merged under the per-signal variables and `headers=` | none |
 | `OTEL_EXPORTER_OTLP_CERTIFICATE` | CA file to trust for an `https://` / `grpcs://` endpoint with a private CA | system CAs |
 | `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` | Spans per export request; lower it for OSIS request size limits | `512` |
 | `OTEL_BLRP_MAX_EXPORT_BATCH_SIZE` | Evaluation events per export request (see [Request size](#request-size)) | `512` |
-| `OTEL_SERVICE_NAME` | Service name for spans | `"default"` |
+| `OTEL_SERVICE_NAME` | Service name for spans | `"unknown_service"` |
 | `OTEL_SERVICE_VERSION` | `service.version` resource attribute, when `service_version=` is not passed | none |
-| `OPENSEARCH_PROJECT` | Project/service name (fallback) | `"default"` |
+| `OPENSEARCH_PROJECT` | Project/service name (fallback) | `"unknown_service"` |
 | `AWS_DEFAULT_REGION` | AWS region for SigV4 signing | auto-detected |
 
 When no endpoint argument or env var is set, `register()` uses the OTel default base `http://localhost:4318`: traces to `http://localhost:4318/v1/traces`, evaluation events to `http://localhost:4318/v1/logs`.
@@ -138,7 +138,9 @@ OpenSearch Ingestion `otel_*` sources cap each request at 1 MB to 4 MB (1 MB by 
 
 ### Headers
 
-Headers (`headers=`) and SigV4 (`sigv4=`) apply to both exporters `register()` builds. Over gRPC, headers are sent as gRPC metadata with lowercase names (gRPC rejects uppercase keys). Without `headers=`, the exporters read the standard `OTEL_EXPORTER_OTLP_HEADERS`.
+Headers (`headers=`) and SigV4 (`sigv4=`) apply to both exporters `register()` builds. Over gRPC, headers are sent as gRPC metadata with lowercase names (gRPC rejects uppercase keys). Headers are merged per key: `OTEL_EXPORTER_OTLP_HEADERS`, then `OTEL_EXPORTER_OTLP_TRACES_HEADERS` / `OTEL_EXPORTER_OTLP_LOGS_HEADERS`, then `headers=` (later wins; a blank key is skipped). `timeout=` (seconds) sets the export timeout of both exporters; without it the exporters read `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT`, then `OTEL_EXPORTER_OTLP_TIMEOUT`, else 10 seconds. With no endpoint configured, export goes to the OTel defaults: `http://localhost:4318` over HTTP, `localhost:4317` over gRPC.
+
+An unsupported value in an OTel environment variable (`OTEL_EXPORTER_OTLP_*_PROTOCOL`, `OTEL_EXPORTER_OTLP_*_COMPRESSION`) is ignored with one warning per variable and value, and the next variable or the default applies; the same value passed in code raises `ValueError`.
 
 ### Custom exporters
 

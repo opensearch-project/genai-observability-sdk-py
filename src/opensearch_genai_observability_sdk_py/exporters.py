@@ -148,6 +148,7 @@ class AWSSigV4OTLPExporter(OTLPSpanExporter):
         kwargs["session"] = self.signing_session
         super().__init__(*args, **kwargs)
 
+        self.endpoint = kwargs.get("endpoint") or (args[0] if args else None)
         logger.info(
             "AWSSigV4OTLPExporter initialized for service=%s region=%s",
             service,
@@ -188,6 +189,7 @@ class AWSSigV4OTLPLogExporter(OTLPLogExporter):
         kwargs["session"] = self.signing_session
         super().__init__(*args, **kwargs)
 
+        self.endpoint = kwargs.get("endpoint") or (args[0] if args else None)
         logger.info(
             "AWSSigV4OTLPLogExporter initialized for service=%s region=%s",
             service,
@@ -197,11 +199,20 @@ class AWSSigV4OTLPLogExporter(OTLPLogExporter):
 
 def _make_signing_session(service: str, region: str | None) -> _SigV4AuthSession:
     """Resolve AWS credentials/region via botocore and build a signing session."""
+    import os
+
     import botocore.session
 
     botocore_session = botocore.session.get_session()
     credentials = botocore_session.get_credentials()
-    resolved_region = region or botocore_session.get_config_variable("region")
+    # The option, else AWS_DEFAULT_REGION, else AWS_REGION (as the TypeScript
+    # SDK), else the botocore config (~/.aws/config).
+    resolved_region = (
+        region
+        or os.environ.get("AWS_DEFAULT_REGION")
+        or os.environ.get("AWS_REGION")
+        or botocore_session.get_config_variable("region")
+    )
 
     if not credentials:
         raise RuntimeError(
@@ -212,7 +223,7 @@ def _make_signing_session(service: str, region: str | None) -> _SigV4AuthSession
     if not resolved_region:
         raise RuntimeError(
             "No AWS region found. Set the region via the 'region' parameter, "
-            "AWS_DEFAULT_REGION environment variable, or ~/.aws/config."
+            "AWS_DEFAULT_REGION or AWS_REGION environment variable, or ~/.aws/config."
         )
 
     return _SigV4AuthSession(

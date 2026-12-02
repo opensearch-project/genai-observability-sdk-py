@@ -114,7 +114,7 @@ class TestDecoratorSync:
         assert span.name == "retrieval my_retrieval"
         assert span.attributes["gen_ai.operation.name"] == "retrieval"
 
-    def test_no_op_span(self, exporter):
+    def test_ut_trc_019_no_op_span(self, exporter):
         result = sync_no_op(5)
         assert result == 6
 
@@ -144,7 +144,7 @@ class TestDecoratorSync:
         captured = json.loads(span.attributes["gen_ai.input.messages"])
         assert captured == {"query": "test query"}
 
-    def test_tool_input_uses_call_arguments(self, exporter):
+    def test_ut_trc_020_tool_input_uses_call_arguments(self, exporter):
         sync_execute_tool(3, 4)
         spans = exporter.get_finished_spans()
         span = spans[0]
@@ -193,7 +193,7 @@ class TestDecoratorSync:
 
 
 class TestParentChild:
-    def test_nested_spans(self, exporter):
+    def test_ut_trc_025_nested_spans(self, exporter):
         result = parent_fn()
         assert result == "HELLO"
 
@@ -313,7 +313,7 @@ class TestGenerators:
         span = spans[0]
         assert span.name == "execute_tool async_gen_tool"
 
-    def test_sync_generator_error(self, exporter):
+    def test_ut_trc_023_sync_generator_error(self, exporter):
         gen = generator_error_fn()
         assert next(gen) == 1
         with pytest.raises(ValueError, match="gen error"):
@@ -342,7 +342,7 @@ class TestGenerators:
 
 
 class TestContextManager:
-    def test_basic_context_manager(self, exporter):
+    def test_ut_trc_027_basic_context_manager(self, exporter):
         with observe("my_block", op=Op.INVOKE_AGENT) as span:
             span.set_attribute("custom", "value")
 
@@ -401,7 +401,7 @@ class TestContextManager:
 
 
 class TestOpConstants:
-    def test_well_known_values(self):
+    def test_ut_trc_016_well_known_values(self):
         assert Op.CHAT == "chat"
         assert Op.CREATE_AGENT == "create_agent"
         assert Op.INVOKE_AGENT == "invoke_agent"
@@ -437,7 +437,7 @@ class TestFunctoolsWraps:
 
 
 class TestEdgeCases:
-    def test_none_return_no_output_attribute(self, exporter):
+    def test_ut_trc_026_none_return_no_output_attribute(self, exporter):
         @observe(name="none_return", op=Op.INVOKE_AGENT)
         def returns_none():
             return None
@@ -505,7 +505,7 @@ class TestEdgeCases:
         spans = exporter.get_finished_spans()
         assert len(spans) == 1
 
-    def test_span_kind_override(self, exporter):
+    def test_ut_trc_021_span_kind_override(self, exporter):
         @observe(name="remote_agent", op=Op.INVOKE_AGENT, kind=SpanKind.CLIENT)
         def remote_call():
             return "ok"
@@ -663,7 +663,7 @@ class TestObserveEdges:
             fn(1, 2)
         assert exporter.get_finished_spans()[0].name.endswith("static")
 
-    def test_unbindable_args_are_recorded_raw(self, exporter):
+    def test_ut_trc_029_unbindable_args_are_recorded_raw(self, exporter):
         import inspect
 
         from opensearch_genai_observability_sdk_py.observe import _set_input

@@ -34,7 +34,7 @@ _register_mod = importlib.import_module("opensearch_genai_observability_sdk_py.r
 class TestInferProtocol:
     """Unit tests for protocol inference and validation."""
 
-    def test_http_scheme(self):
+    def test_ut_reg_028_http_scheme(self):
         assert _infer_protocol("http://localhost:4318/v1/traces", None) == "http"
 
     def test_https_scheme(self):
@@ -112,7 +112,7 @@ class TestResolveSignal:
         )
 
     @pytest.mark.parametrize("signal", ["traces", "logs"])
-    def test_code_endpoint_wins(self, signal, clean_otlp_env, monkeypatch):
+    def test_ut_reg_023_code_endpoint_wins(self, signal, clean_otlp_env, monkeypatch):
         """``endpoint=`` beats both the per-signal and the base env vars."""
         monkeypatch.setenv(f"OTEL_EXPORTER_OTLP_{signal.upper()}_ENDPOINT", "http://env:1/x")
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://base-env:4318")
@@ -162,7 +162,7 @@ class TestResolveSignal:
         assert resolve("logs", None, None, None).configured
 
     @pytest.mark.parametrize("signal", ["traces", "logs"])
-    def test_grpc_base_used_as_is_for_every_signal(self, signal, clean_otlp_env):
+    def test_ut_reg_024_grpc_base_used_as_is_for_every_signal(self, signal, clean_otlp_env):
         assert _resolve(signal, None, "grpc://collector:4317") == (
             "grpc://collector:4317",
             "grpc",
@@ -175,7 +175,7 @@ class TestResolveSignal:
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
         assert _resolve(signal) == ("http://collector:4317", "grpc")
 
-    def test_protocol_param_beats_env(self, clean_otlp_env, monkeypatch):
+    def test_ut_reg_026_protocol_param_beats_env(self, clean_otlp_env, monkeypatch):
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "http/protobuf")
         assert _resolve("logs", None, "http://c:4317", "grpc") == ("http://c:4317", "grpc")
 
@@ -472,7 +472,9 @@ class TestRegister:
         assert resource_attrs["service.version"] == "2.0.0"
 
     @patch.object(_register_mod, "_create_http_exporter")
-    def test_register_service_version_param_over_env(self, mock_create_http, monkeypatch):
+    def test_ut_reg_040_register_service_version_param_over_env(
+        self, mock_create_http, monkeypatch
+    ):
         from opensearch_genai_observability_sdk_py.register import register
 
         monkeypatch.setenv("OTEL_SERVICE_VERSION", "2.0.0")
@@ -481,7 +483,7 @@ class TestRegister:
         resource_attrs = dict(provider.resource.attributes)
         assert resource_attrs["service.version"] == "3.0.0"
 
-    def test_register_uses_custom_exporter(self):
+    def test_ut_reg_018_register_uses_custom_exporter(self):
         from opensearch_genai_observability_sdk_py.register import register
 
         custom_exporter = MagicMock()
@@ -579,10 +581,11 @@ class TestCompression:
     @pytest.mark.parametrize(
         "var", ["OTEL_EXPORTER_OTLP_COMPRESSION", "OTEL_EXPORTER_OTLP_LOGS_COMPRESSION"]
     )
-    def test_bad_env_raises(self, var, clean_otlp_env, monkeypatch):
+    def test_bad_env_warns_and_is_ignored(self, var, clean_otlp_env, monkeypatch, caplog):
         monkeypatch.setenv(var, "deflate")
-        with pytest.raises(ValueError, match=var):
-            self._c("logs")
+        with caplog.at_level("WARNING"):
+            assert self._c("logs") == "none"
+        assert f"Ignoring {var}='deflate'" in caplog.text
 
     def test_bad_env_ignored_when_code_sets_it(self, clean_otlp_env, monkeypatch):
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_COMPRESSION", "deflate")
@@ -697,7 +700,7 @@ class TestCreateLogExporter:
             _register_mod._create_grpc_exporter("grpc://localhost:4317", {"Authorization": "x"})
         assert span_cls.call_args.kwargs["headers"] == {"authorization": "x"}
 
-    def test_grpc_target(self):
+    def test_ut_reg_025_grpc_target(self):
         assert _register_mod._grpc_target("grpc://h:4317") == ("h:4317", True)
         assert _register_mod._grpc_target("grpcs://h:4317") == ("h:4317", False)
         assert _register_mod._grpc_target("https://h:4317") == ("h:4317", False)
@@ -995,7 +998,9 @@ class TestRegisterLogs:
         assert "log_exporter=" in caplog.text
 
     @patch.object(_register_mod, "_create_log_exporter")
-    def test_custom_exporter_with_logs_endpoint(self, mock_log, fresh_globals, clean_otlp_env):
+    def test_ut_reg_031_custom_exporter_with_logs_endpoint(
+        self, mock_log, fresh_globals, clean_otlp_env
+    ):
         """No derivation from a custom exporter, but a configured logs URL is used."""
         from opensearch_genai_observability_sdk_py.register import register
 
@@ -1004,7 +1009,7 @@ class TestRegisterLogs:
         assert _log_target(mock_log).url == "http://l:4318/v1/logs"
         fresh_globals.assert_called_once()
 
-    def test_custom_exporter_with_log_exporter(self, fresh_globals):
+    def test_ut_reg_019_custom_exporter_with_log_exporter(self, fresh_globals):
         from opensearch_genai_observability_sdk_py.register import register
 
         register(
@@ -1043,7 +1048,9 @@ class TestSigV4:
         ):
             yield span_spy.results, log_spy.results
 
-    def test_osis_one_pipeline_per_signal(self, fake_aws, fresh_globals, clean_otlp_env, built):
+    def test_ut_reg_029_osis_one_pipeline_per_signal(
+        self, fake_aws, fresh_globals, clean_otlp_env, built
+    ):
         from opensearch_genai_observability_sdk_py.exporters import (
             AWSSigV4OTLPExporter,
             AWSSigV4OTLPLogExporter,

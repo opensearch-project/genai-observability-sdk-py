@@ -206,10 +206,42 @@ class TestAWSSigV4OTLPExporterInit:
             with pytest.raises(RuntimeError, match="No AWS credentials found"):
                 AWSSigV4OTLPExporter(endpoint=ENDPOINT, region=REGION)
 
-    def test_raises_if_no_region(self):
+    def test_raises_if_no_region(self, monkeypatch):
+        monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
+        monkeypatch.delenv("AWS_REGION", raising=False)
         with self._mock_botocore(region=None):
             with pytest.raises(RuntimeError, match="No AWS region found"):
                 AWSSigV4OTLPExporter(endpoint=ENDPOINT)
+
+    @pytest.mark.parametrize(
+        ("env", "region"),
+        [
+            ({"AWS_DEFAULT_REGION": "eu-west-1", "AWS_REGION": "us-east-1"}, "eu-west-1"),
+            ({"AWS_REGION": "us-east-1"}, "us-east-1"),
+            ({}, "ap-south-1"),  # the botocore config
+        ],
+    )
+    def test_ut_exp_003_region_from_the_option_then_the_environment(self, monkeypatch, env, region):
+        monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
+        monkeypatch.delenv("AWS_REGION", raising=False)
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        with self._mock_botocore(region="ap-south-1"):
+            assert AWSSigV4OTLPLogExporter(endpoint=ENDPOINT).region == region
+            assert AWSSigV4OTLPExporter(endpoint=ENDPOINT, region="sa-east-1").region == (
+                "sa-east-1"
+            )
+
+    def test_ut_exp_004_service_default_and_exposed_fields(self):
+        with self._mock_botocore():
+            exporter = AWSSigV4OTLPExporter(endpoint=ENDPOINT, region=REGION)
+            assert (exporter.service, exporter.region, exporter.endpoint) == (
+                "osis",
+                REGION,
+                ENDPOINT,
+            )
+            log_exporter = AWSSigV4OTLPLogExporter(ENDPOINT, service="es", region=REGION)
+            assert (log_exporter.service, log_exporter.endpoint) == ("es", ENDPOINT)
 
     def test_explicit_region_overrides_botocore(self):
         """region= kwarg takes precedence over whatever botocore detects."""
@@ -277,7 +309,7 @@ class TestAWSSigV4OTLPLogExporter:
             with pytest.raises(RuntimeError, match="No AWS credentials found"):
                 AWSSigV4OTLPLogExporter(endpoint=ENDPOINT, region=REGION)
 
-    def test_exports_logs_through_the_signing_session(self):
+    def test_ut_exp_006_exports_logs_through_the_signing_session(self):
         from opentelemetry.sdk._logs import LoggerProvider
         from opentelemetry.sdk._logs.export import SimpleLogRecordProcessor
 
@@ -315,7 +347,7 @@ class TestSigV4Gzip:
     _mock_botocore = TestAWSSigV4OTLPExporterInit._mock_botocore
 
     @pytest.mark.parametrize("kind", ["traces", "logs"])
-    def test_payload_hash_matches_compressed_body(self, kind):
+    def test_ut_exp_009_payload_hash_matches_compressed_body(self, kind):
         import gzip
         import hashlib
 

@@ -306,17 +306,19 @@ def drop_reserved_keys(
     *,
     reserved: Callable[[str], bool] = is_reserved_metadata_key,
     context: str = "",
+    warning: str = "reserved",
 ) -> dict[str, Any]:
     """``attributes`` without the keys ``reserved`` matches.
 
     The first time a key is dropped in this process one warning names it;
     later drops of that key are silent, so a run over many cases or scores
-    logs it once.
+    logs it once. ``warning`` keeps the counts of different sources apart:
+    a key dropped from metadata and from score attributes warns once each.
     """
     dropped = [key for key in attributes if reserved(key)]
     if not dropped:
         return dict(attributes)
-    first_time = first_warnings("reserved", dropped)
+    first_time = first_warnings(warning, dropped)
     if first_time:
         logger.warning(
             "%sKeys %s are reserved by the SDK and will be ignored (each key is logged once)",

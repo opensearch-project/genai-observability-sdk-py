@@ -231,7 +231,8 @@ def map_span_doc(doc: dict[str, Any]) -> SpanRecord:
         operation_name=attrs.get("gen_ai.operation.name", ""),
         agent_name=attrs.get("gen_ai.agent.name", ""),
         agent_version=str(attrs.get("gen_ai.agent.version", "") or ""),
-        model=attrs.get("gen_ai.request.model", "") or attrs.get("gen_ai.response.model", ""),
+        # The model that answered wins over the one requested.
+        model=attrs.get("gen_ai.response.model", "") or attrs.get("gen_ai.request.model", ""),
         input_messages=input_msgs,
         output_messages=output_msgs,
         tool_name=attrs.get("gen_ai.tool.name", ""),
@@ -1059,7 +1060,9 @@ class OpenSearchTraceRetriever:
             hits = self._client.search(index=self._index, body=body).get("hits", {}).get("hits", [])
             before = len(docs)
             for hit in hits:
-                src = hit["_source"]
+                src = hit.get("_source")
+                if not isinstance(src, dict) or not src.get(_TRACE_ID_FIELD):
+                    continue  # no document, or no trace id: not a span
                 key = (str(src.get(_TRACE_ID_FIELD, "")), str(src.get(_SPAN_ID_FIELD, "")))
                 docs.setdefault(key, src)
             if not hits or len(docs) == before or "sort" not in hits[-1]:
@@ -1080,7 +1083,7 @@ class OpenSearchTraceRetriever:
                 index=self._index, body={**body, "from": len(docs), "size": size}
             )
             hits = resp.get("hits", {}).get("hits", [])
-            docs.extend(hit["_source"] for hit in hits)
+            docs.extend(hit["_source"] for hit in hits if isinstance(hit.get("_source"), dict))
             if not hits:
                 break
         return docs[:limit]
@@ -1139,6 +1142,8 @@ class OpenSearchTraceRetriever:
             rows = self._ppl_rows(query, optional, learned=learned)
             before = len(docs)
             for row in rows:
+                if not row.get(_TRACE_ID_FIELD):
+                    continue  # no trace id: not a span
                 key = (str(row.get(_TRACE_ID_FIELD, "")), str(row.get(_SPAN_ID_FIELD, "")))
                 docs.setdefault(key, _ppl.to_document(row))
             last = rows[-1] if rows else {}
@@ -1258,6 +1263,8 @@ class OpenSearchTraceRetriever:
         for doc in docs:
             span = map_span_doc(doc)
             tid = span.trace_id
+            if not tid:
+                continue  # not a span of any trace
             if tid not in traces_by_id:
                 traces_by_id[tid] = TraceRecord(trace_id=tid)
             traces_by_id[tid].spans.append(span)

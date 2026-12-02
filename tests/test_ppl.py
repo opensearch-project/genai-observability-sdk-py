@@ -161,7 +161,7 @@ class TestPplHelpers:
         assert _ppl.is_index_not_found("no such index [x]")
         assert not _ppl.is_index_not_found({"error": {"code": "FIELD_NOT_FOUND"}})
 
-    def test_rows(self):
+    def test_ut_ret_062_rows(self):
         assert _ppl.rows(_resp(["a", "b"], [1, 2], [3, None])) == [
             {"a": 1, "b": 2},
             {"a": 3, "b": None},
@@ -279,7 +279,7 @@ class TestQueryLanguage:
     def test_ppl(self, retriever):
         assert retriever.query_language == "ppl"
 
-    def test_invalid_language(self):
+    def test_ut_ret_057_invalid_language(self):
         with pytest.raises(ValueError, match="query_language must be one of ppl, dsl"):
             OpenSearchTraceRetriever(client=unittest.mock.MagicMock(), query_language="sql")
 

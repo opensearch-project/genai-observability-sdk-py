@@ -101,7 +101,7 @@ class TestCaseStamping:
         assert "test.case.name" not in event.attributes
         assert "test.case.name" not in dict(root.attributes)
 
-    def test_explicit_trace_context_wins(self, exporter, results):
+    def test_ut_ben_031_explicit_trace_context_wins(self, exporter, results):
         with Benchmark(name="suite") as b:
             with b.case(case_id="c4") as case:
                 agent("q")
