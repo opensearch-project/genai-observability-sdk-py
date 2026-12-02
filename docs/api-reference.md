@@ -525,15 +525,19 @@ retriever = OpenSearchTraceRetriever(
     verify_certs=False,
 )
 
-# Option 2: AWS OpenSearch Service (SigV4): use this OR Option 1, not both
-import boto3
-from opensearchpy import RequestsAWSV4SignerAuth
-
-credentials = boto3.Session().get_credentials()
-auth = RequestsAWSV4SignerAuth(credentials, "us-west-2", "es")
+# Option 2: AWS OpenSearch Service or Serverless (SigV4): use this OR Option 1, not both.
+# Region from AWS_DEFAULT_REGION / AWS_REGION, service from the host (aoss for
+# *.aoss.amazonaws.com, else es), credentials from botocore's default chain.
 retriever = OpenSearchTraceRetriever(
     host="https://search-my-domain.us-west-2.es.amazonaws.com",
-    auth=auth,
+    auth="aws_sigv4",
+)
+# ... or set them yourself
+from opensearch_genai_observability_sdk_py import AwsSigV4Auth
+
+retriever = OpenSearchTraceRetriever(
+    host="https://abc123.us-west-2.aoss.amazonaws.com",
+    auth=AwsSigV4Auth(region="us-west-2", service="aoss", credentials=my_botocore_credentials),
 )
 
 # Retrieve all spans of a conversation's traces (or of one trace, by trace ID)
@@ -584,11 +588,12 @@ custom = OpenSearchTraceRetriever(client=my_opensearch_client)
 | `host` | `str` | `"https://localhost:9200"` | OpenSearch endpoint |
 | `index` | `str` | `"otel-v1-apm-span-*"` | Index pattern for span data |
 | `evaluation_index` | `str` | `"otel-v1-genai-evaluation*"` | Index pattern for evaluation events |
-| `auth` | `tuple \| RequestsAWSV4SignerAuth` | `None` | Basic auth tuple or SigV4 auth |
+| `auth` | `tuple \| "aws_sigv4" \| AwsSigV4Auth \| RequestsAWSV4SignerAuth` | `None` | Basic auth `(username, password)`; or SigV4: `"aws_sigv4"` (region from `AWS_DEFAULT_REGION`, else `AWS_REGION`; service `aoss` for a `*.aoss.amazonaws.com` host, else `es`; credentials from botocore's default chain), `AwsSigV4Auth(region=, service=, credentials=)` to set any of them, or an `opensearchpy.RequestsAWSV4SignerAuth`. Without a region it raises `RuntimeError` "No AWS region found. Set the region via the 'region' parameter, AWS_DEFAULT_REGION or AWS_REGION environment variable."; without credentials "No AWS credentials found. ..." |
 | `verify_certs` | `bool` | `True` | Verify TLS certificates |
 | `timeout` | `float` | `None` | Keyword-only. Seconds to wait for each request (opensearch-py `timeout`). `None` keeps the opensearch-py default, 10 seconds. Raise it for a backend that can be slow to answer, such as an OpenSearch Serverless collection that is scaling up. Must be greater than 0 |
 | `max_retries` | `int` | `None` | Keyword-only. Retries per request on a connection error, and on a timeout when `retry_on_timeout` is `True`. `None` keeps the opensearch-py default, 3. Must be 0 or more |
-| `retry_on_timeout` | `bool` | `None` | Keyword-only. Whether a timed-out request is retried. `None` keeps the opensearch-py default, `False` |
+| `retry_on_timeout` | `bool` | `None` (means `True`) | Keyword-only. Whether a timed-out request is retried, up to `max_retries` times, so a cold-starting OpenSearch Serverless collection does not fail the first read. With `False` a timeout fails at once; other connection errors (a dropped connection) are still retried. Setting it together with `client=` raises `ValueError` |
+| `page_size` | `int` | `1000` | Keyword-only. Rows per request, 1 to 10000. Every read pages; see [Paging](#paging) |
 | `client_options` | `dict` | `None` | Keyword-only. Other keyword arguments for `opensearchpy.OpenSearch`, for example `{"pool_maxsize": 20}`. `hosts`, `use_ssl`, `verify_certs`, `http_auth`, `connection_class`, `timeout`, `max_retries` and `retry_on_timeout` are set by the arguments above and raise `ValueError` here |
 | `client` | `opensearchpy.OpenSearch` | `None` | Keyword-only. A client to use as is, for full control. Combined with `host`, `auth`, `verify_certs` or any other client argument it raises `ValueError`: configure them on the client |
 | `query_language` | `"ppl" \| "dsl"` | `"ppl"` | Keyword-only. How every method reads: `"ppl"` uses PPL (`POST /_plugins/_ppl`, served by the SQL plugin), `"dsl"` uses the `_search` API. Both return the same records. See [PPL and DSL](#ppl-and-dsl) |
@@ -597,17 +602,23 @@ custom = OpenSearchTraceRetriever(client=my_opensearch_client)
 
 | Method | Returns | Description |
 |---|---|---|
-| `get_traces(identifier, max_spans=10000, *, max_traces=1000)` | `SessionRecord` | By conversation ID: every span of each trace in the conversation (traces whose spans carry `gen_ai.conversation.id`, earliest first). Otherwise by trace ID: every span of that trace. `truncated` is `True` when a limit was reached |
-| `list_root_spans(*, services=None, since=None, max_results=50, agent_name=None, exclude_test_runs=True)` | `list[SpanRecord]` | List the agent roots of up to `max_results` recent traces, newest first, one per trace. A root is a span without a parent whose `gen_ai.operation.name` is `invoke_agent`, `invoke_workflow` or `create_agent`, or a span marked `derived.gen_ai.is_root` (for example the agent span below an HTTP server span) whose operation is one of those or unset. A model or tool call is never a root, also when Data Prepper marks it: a traced LLM judge's own parentless `chat` span is not listed. A trace is listed by its parentless agent root when it has one, else by its earliest marked span. Filters, all applied on the server before `max_results`: `services` (service names), `since` (default 15 minutes ago; a naive datetime is UTC, an aware one is converted to UTC), `agent_name` (one name or a list, `gen_ai.agent.name` of the root) and `exclude_test_runs` (default `True`: roots that carry `test.suite.run.id`, the agent runs of `evaluate()` cases and `Benchmark.case()`, are left out; pass `False` to list them). When nothing matches, one INFO log line names this rule |
-| `find_evaluated_trace_ids(trace_ids, *, evaluator=None, evaluation_name=None)` | `set[str]` | Return subset of trace IDs that already have evaluation results (`gen_ai.evaluation.result` events in the evaluation index). Without a filter, a result from any evaluator counts; `evaluator=` / `evaluation_name=` count only that evaluator's (`opensearch.gen_ai.evaluation.evaluator.name`) or that evaluation's (`gen_ai.evaluation.name`) results. A missing index returns an empty set; other search errors raise |
+| `get_traces(identifier, max_spans=10000, *, max_traces=1000)` | `SessionRecord` | By conversation ID: every span of each trace in the conversation (traces whose spans carry `gen_ai.conversation.id`, or the `conversation_id` / `gen_ai.conversation_id` attributes older SDK versions wrote; earliest first). Otherwise by trace ID: every span of that trace. `truncated` is `True` when a limit was reached. `max_spans` and `max_traces` are positive integers (else `ValueError`), cut to 10000 |
+| `list_root_spans(*, services=None, since=None, max_results=50, agent_name=None, exclude_test_runs=True)` | `list[SpanRecord]` | List the agent roots of up to `max_results` (cut to 10000; 0 or less returns `[]` without a query) recent traces, newest first (ties by trace id), one per trace. A root is a span without a parent whose `gen_ai.operation.name` is `invoke_agent`, `invoke_workflow` or `create_agent`, or a span marked `derived.gen_ai.is_root` (for example the agent span below an HTTP server span) whose operation is one of those or unset. A model or tool call is never a root, also when Data Prepper marks it: a traced LLM judge's own parentless `chat` span is not listed. A trace is listed by its parentless agent root when it has one, else by its earliest marked span. Filters, all applied on the server before `max_results`: `services` (service names), `since` (default 15 minutes ago; a naive datetime is UTC, an aware one is converted to UTC), `agent_name` (one name or a list, `gen_ai.agent.name` of the root) and `exclude_test_runs` (default `True`: roots that carry `test.suite.run.id`, the agent runs of `evaluate()` cases and `Benchmark.case()`, are left out; pass `False` to list them). When nothing matches, one INFO log line names this rule |
+| `find_evaluated_trace_ids(trace_ids, *, evaluator=None, evaluation_name=None)` | `set[str]` | Return subset of trace IDs that already have evaluation results (`gen_ai.evaluation.result` events in the evaluation index). Without a filter, a result from any evaluator counts; `evaluator=` / `evaluation_name=` count only that evaluator's (`opensearch.gen_ai.evaluation.evaluator.name`) or that evaluation's (`gen_ai.evaluation.name`) results. The ids are looked up `page_size` at a time. A missing index returns an empty set; other search errors raise |
 
 Each `SpanRecord` carries the span's `agent_name` and `agent_version` (`gen_ai.agent.name`, `gen_ai.agent.version`). Pass both to `score()` when you post a result for a retrieved trace, or the result is grouped under "(no version)" on the agent page.
 
 `exclude_test_runs=True` is the default because an online evaluation job should judge real traffic: offline runs write agent roots into the same service, and a page of `max_results` filled with them leaves production traces unjudged. Other tools separate experiment traffic the same way: Langfuse tags experiment traces with the environment `sdk-experiment`, Phoenix records experiments in their own project, and LangSmith lists projects with `reference_free=True` to leave out experiment projects.
 
+### Paging
+
+Every read pages, `page_size` rows per request, on the keyset `(startTime, traceId, spanId)`: `search_after` with DSL (so reads are not bounded by the index's `max_result_window`), `where` conditions with PPL. A PPL answer is also cut, without an error, at the cluster setting `plugins.query.size_limit`, so a short page does not end a read: pages are read until one is empty or the call's limit is reached, and no page asks for rows past the limit. With PPL the start time is compared as `cast(startTime as string)`, to the nanosecond (a timestamp literal compares only to the millisecond), and `list_root_spans()` reads every trace tied at the millisecond with the last one of a full page, then orders them to the nanosecond, ties by trace id (descending), as DSL does. Spans read twice are returned once.
+
+Ceilings per call: `max_spans`, `max_traces` and `max_results` are cut to 10000; `page_size` is 1 to 10000.
+
 ### PPL and DSL
 
-By default the retriever reads spans of a trace (`traceId`), spans of a session (`gen_ai.conversation.id`), recent agent roots and evaluated trace ids through PPL (`POST /_plugins/_ppl`), the query language OpenSearch Dashboards' Evaluations pages use. PPL also works on backends that read trace data through PPL only, such as domains on the optimized engine. PPL is served by the SQL plugin, which the OpenSearch distribution and Amazon OpenSearch Service include. On a cluster without it, a read raises `RuntimeError` that names the fix; pass `query_language="dsl"` to read with the `_search` API instead. Every method returns the same records as with DSL: PPL rows are mapped back to the stored document shape (dotted attribute names under `attributes`, ISO 8601 timestamps, `events` and `links` lists), and `max_spans`, `max_traces` and `max_results` are kept (at most 10,000 rows per query, the OpenSearch default result window). Values are quoted, so ids and names with quotes cannot change the query.
+By default the retriever reads spans of a trace (`traceId`), spans of a session (`gen_ai.conversation.id`), recent agent roots and evaluated trace ids through PPL (`POST /_plugins/_ppl`), the query language OpenSearch Dashboards' Evaluations pages use. PPL also works on backends that read trace data through PPL only, such as domains on the optimized engine. PPL is served by the SQL plugin, which the OpenSearch distribution and Amazon OpenSearch Service include. On a cluster without it, a read raises `RuntimeError`: "OpenSearch has no PPL endpoint (/_plugins/_ppl). Install the SQL plugin, or pass query_language="dsl"" (the same text as the TypeScript SDK, which names `queryLanguage: 'dsl'`). Every method returns the same records as with DSL: PPL rows are mapped back to the stored document shape (dotted attribute names under `attributes`, ISO 8601 timestamps with 3, 6 or 9 fraction digits as Data Prepper writes them, `events` and `links` lists), and the limits are kept across pages (see [Paging](#paging)). Span ids and times are also read from snake_case fields (`trace_id`, `span_id`, `parent_span_id`, `start_time`, `end_time`) that some pipelines write. Values are quoted, so ids and names with quotes cannot change the query.
 
 A field that no document has yet is not mapped, and PPL rejects a query that names it. The retriever then builds the query again without that field, with the meaning DSL gives an unmapped field: an index without `derived.gen_ai.is_root` lists parentless agent operations only, one without `test.suite.run.id` has no test runs to leave out, and a filter on an unmapped field (`agent_name=` on an index without agent names, `evaluator=` on results without evaluator names) matches nothing. A missing evaluation index means nothing is evaluated yet; a missing span index, and any other error, raises.
 
