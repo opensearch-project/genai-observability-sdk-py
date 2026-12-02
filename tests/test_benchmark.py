@@ -392,7 +392,7 @@ class TestBenchmarkScoreEvents:
 
 
 class TestBenchmarkSummary:
-    def test_close_returns_summary(self):
+    def test_ut_ben_002_close_returns_summary(self):
         b = Benchmark(name="sum-test")
         b.log(input="q1", scores={"accuracy": 1.0, "relevance": 0.8})
         b.log(input="q2", scores={"accuracy": 0.5, "relevance": 0.9})
@@ -947,7 +947,7 @@ class TestBenchmarkEvents:
         assert summary.scored_count == 1
         _assert_only_evaluation_events(log_exporter)
 
-    def test_invalid_status_raises(self):
+    def test_ut_ben_003_invalid_status_raises(self):
         with Benchmark(name="b-bad-status") as b:
             with pytest.raises(ValueError, match="status must be one of"):
                 b.log(input="q1", status="skipped")
@@ -1062,7 +1062,7 @@ class TestScorerDecorator:
 
 
 class TestCaseStatusFromVerdicts:
-    def test_no_rules_case_is_scored(self, events):
+    def test_ut_ben_002_no_rules_case_is_scored(self, events):
         """No verdict: neither passed nor failed, as in OpenSearch Dashboards (#52)."""
         result = evaluate(
             name="no-rules", task=lambda x: x, data=[{"input": "q"}], scores=[lambda i, o, e: 0.0]
@@ -1590,6 +1590,23 @@ class TestRunLabels:
         a = events(EVALUATION)[0].log_record.attributes
         assert a[RUN_NAME_KEY] == "real"
         assert RUN_DESC_KEY not in a
+
+
+class TestRunLabelChecks:
+    def test_blank_run_labels_are_left_out(self, events):
+        with Benchmark(name="b", run_name="  ", run_description="\n") as b:
+            b.log(input="q", scores={"x": 1.0})
+        attrs = events("gen_ai.evaluation.result")[0].log_record.attributes
+        assert RUN_NAME_KEY not in attrs
+        assert "opensearch.test.suite.run.description" not in attrs
+
+    @pytest.mark.parametrize("kwargs", [{"run_name": 5}, {"run_description": ["x"]}])
+    def test_run_labels_must_be_strings(self, kwargs):
+        name = next(iter(kwargs))
+        with pytest.raises(ValueError, match=f"{name} must be a string"):
+            Benchmark(name="b", **kwargs)
+        with pytest.raises(ValueError, match=f"{name} must be a string"):
+            evaluate(name="e", task=lambda q: q, data=[{"input": "q"}], scores=[], **kwargs)
 
 
 class TestScorerJudgeContext:
@@ -2624,7 +2641,7 @@ class TestScoredStatus:
             (False, {}, "scored"),
         ],
     )
-    def test_case_status_order(self, errored, verdicts, expected):
+    def test_ut_ben_001_case_status_order(self, errored, verdicts, expected):
         from opensearch_genai_observability_sdk_py.benchmark import _case_status
 
         assert _case_status(errored=errored, verdicts=verdicts) == expected
@@ -2640,7 +2657,7 @@ class TestScoredStatus:
             )
         assert b._cases[0].status == "pass"
 
-    def test_summary_counts_and_pass_rate(self, events):
+    def test_ut_ben_001_summary_counts_and_pass_rate(self, events):
         with Benchmark(name="rate") as b:
             b.log(input="p1", scores=[EvalScore(name="x", value=1.0, threshold=0.5)])
             b.log(input="p2", scores=[EvalScore(name="x", value=0.9, threshold=0.5)])
@@ -2660,7 +2677,7 @@ class TestScoredStatus:
         assert summary.scores["x"].count == 5
         assert summary.scores["x"].avg == pytest.approx((1.0 + 0.9 + 0.8 + 0.1 + 0.42) / 5)
 
-    def test_explicit_scored_status(self, events):
+    def test_ut_ben_003_explicit_scored_status(self, events):
         with Benchmark(name="explicit") as b:
             b.log(input="q", scores=[EvalScore(name="x", value=1.0, passed=True)], status="scored")
         assert b._cases[0].status == "scored"

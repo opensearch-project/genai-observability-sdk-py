@@ -179,12 +179,19 @@ RUN_DESCRIPTION_MAX_CHARS = 1024
 def run_label_attributes(run_name: str | None, run_description: str | None) -> dict[str, Any]:
     """``opensearch.test.suite.run.name`` / ``.description`` (only set keys).
 
-    The description is cut to ``RUN_DESCRIPTION_MAX_CHARS`` characters.
+    The description is cut to ``RUN_DESCRIPTION_MAX_CHARS`` characters. A
+    blank name or description is left out. Same rule as the TypeScript SDK.
+
+    Raises:
+        ValueError: Either is given and is not a string.
     """
+    for name, value in (("run_name", run_name), ("run_description", run_description)):
+        if value is not None and not isinstance(value, str):
+            raise ValueError(f"{name} must be a string; got {type(value).__name__}")
     attrs: dict[str, Any] = {}
-    if run_name:
+    if run_name and run_name.strip():
         attrs[TEST_SUITE_RUN_NAME_KEY] = run_name
-    if run_description:
+    if run_description and run_description.strip():
         attrs[TEST_SUITE_RUN_DESCRIPTION_KEY] = run_description[:RUN_DESCRIPTION_MAX_CHARS]
     return attrs
 

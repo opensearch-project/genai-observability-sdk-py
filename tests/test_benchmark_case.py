@@ -50,7 +50,7 @@ def _hex(span):
 
 
 class TestCaseStamping:
-    def test_root_span_is_stamped_and_results_are_parented(self, exporter, results):
+    def test_ut_ben_004_root_span_is_stamped_and_results_are_parented(self, exporter, results):
         with Benchmark(name="suite", run_id="run-1", ci_pipeline=CI) as b:
             with b.case(case_id="c1", case_name="Paris") as case:
                 out = agent("q1")
@@ -79,7 +79,7 @@ class TestCaseStamping:
         assert (case.trace_id, case.span_id) == (trace_id, span_id)
         assert b._cases[0].trace_id == trace_id
 
-    def test_log_inside_the_block_defaults_to_the_case(self, exporter, results):
+    def test_ut_ben_006_log_inside_the_block_defaults_to_the_case(self, exporter, results):
         with Benchmark(name="suite") as b, b.case(case_id="c2", case_name="named"):
             out = agent("q")
             b.log(input="q", output=out, scores={"a": 0.5})
@@ -89,7 +89,7 @@ class TestCaseStamping:
         assert event.attributes["test.case.name"] == "named"
         assert format(event.span_id, "016x") == _hex(root)[1]
 
-    def test_log_after_the_block_by_case_id(self, exporter, results):
+    def test_ut_ben_007_log_after_the_block_by_case_id(self, exporter, results):
         b = Benchmark(name="suite")
         with b.case(case_id="c3"):
             agent("q")
@@ -113,7 +113,7 @@ class TestCaseStamping:
         (event,) = results()
         assert format(event.span_id, "016x") == "b7ad6b7169203331"
 
-    def test_case_without_spans_logs_without_trace_context(self, results):
+    def test_ut_ben_005_case_without_spans_logs_without_trace_context(self, results):
         with Benchmark(name="suite", agent_name="declared") as b:
             with b.case(case_id="c5") as case:
                 pass
@@ -162,7 +162,7 @@ class TestCaseStamping:
         ]
         assert stamped == [True, False]
 
-    def test_latest_run_of_a_case_id_is_used(self, exporter, results):
+    def test_ut_ben_008_latest_run_of_a_case_id_is_used(self, exporter, results):
         with Benchmark(name="suite") as b:
             with b.case(case_id="dup"):
                 agent("first")
@@ -190,7 +190,7 @@ class TestCaseStamping:
         (event,) = results()
         assert format(event.span_id, "016x") == _hex(root)[1]
 
-    def test_another_benchmarks_case_is_not_used(self, exporter, results):
+    def test_ut_ben_011_another_benchmarks_case_is_not_used(self, exporter, results):
         outer = Benchmark(name="outer")
         inner = Benchmark(name="inner")
         with outer.case(case_id="o1"):
@@ -209,7 +209,7 @@ class TestCaseStamping:
             case.log(scores=[EvalScore(name="ok", value=1.0, threshold=0.5)])
         assert b.close().pass_count == 1
 
-    def test_case_is_a_benchmark_case(self):
+    def test_ut_ben_005_case_is_a_benchmark_case(self):
         with Benchmark(name="suite") as b, b.case(case_id="x", case_name="n") as case:
             assert isinstance(case, BenchmarkCase)
             assert (case.case_id, case.case_name) == ("x", "n")
@@ -217,20 +217,20 @@ class TestCaseStamping:
 
 class TestCaseErrors:
     @pytest.mark.parametrize("case_id", ["", "  ", None, 3])
-    def test_invalid_case_id(self, case_id):
+    def test_ut_ben_010_invalid_case_id(self, case_id):
         b = Benchmark(name="suite")
         with pytest.raises(ValueError, match="case_id must be a non-empty string"):
             with b.case(case_id=case_id):
                 pass
 
-    def test_closed_benchmark(self):
+    def test_ut_ben_010_closed_benchmark(self):
         b = Benchmark(name="suite")
         b.close()
         with pytest.raises(RuntimeError, match="already closed"):
             with b.case(case_id="c"):
                 pass
 
-    def test_agent_error_propagates_and_the_case_can_log_it(self, exporter, results):
+    def test_ut_ben_009_agent_error_propagates_and_the_case_can_log_it(self, exporter, results):
         @observe(name="broken", op=Op.INVOKE_AGENT)
         def broken(q):
             raise TimeoutError("slow")
@@ -245,3 +245,31 @@ class TestCaseErrors:
         (event,) = results()
         assert event.attributes["error.type"] == "TimeoutError"
         assert format(event.span_id, "016x") == _hex(root)[1]
+
+
+class TestOverlappingCases:
+    def test_ut_ben_011_concurrent_async_cases_are_kept_apart(self, exporter, results):
+        @observe(name="slow_agent", op=Op.INVOKE_AGENT)
+        async def slow_agent(q):
+            await asyncio.sleep(0.01)
+            return q
+
+        async def one(bench, case_id):
+            with bench.case(case_id=case_id) as case:
+                await slow_agent(case_id)
+            case.log(scores={"a": 1.0})
+            return case
+
+        async def main(bench):
+            return await asyncio.gather(one(bench, "c1"), one(bench, "c2"))
+
+        with Benchmark(name="suite") as bench:
+            first, second = asyncio.run(main(bench))
+        roots = {
+            s.attributes["test.case.id"]: s for s in _spans(exporter, "invoke_agent slow_agent")
+        }
+        assert set(roots) == {"c1", "c2"}
+        assert first.span_id == _hex(roots["c1"])[1]
+        assert second.span_id == _hex(roots["c2"])[1]
+        by_case = {e.attributes["test.case.id"]: format(e.span_id, "016x") for e in results()}
+        assert by_case == {"c1": first.span_id, "c2": second.span_id}
