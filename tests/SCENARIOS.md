@@ -451,3 +451,17 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 |---|---|
 | UT-REG-040 | the service version is the option, else OTEL_SERVICE_VERSION |
 | UT-SCO-033 | the level defaults to span with an evaluated span, else trace with a trace id alone, else session with a conversation id alone; an explicit level wins |
+
+## Added in round 5 (retriever authentication, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| UT-RET-064 | static headers are sent on every request, in both query languages |
+| UT-RET-065 | a headers function is called for every request, so a token can refresh |
+| UT-RET-066 | an Authorization header cannot be combined with basic auth or SigV4 |
+| UT-RET-067 | SigV4 signs the final headers, the custom ones included |
+| UT-RET-068 | headers must be an object of strings, or a function returning one; client options cannot set headers |
+| UT-RET-069 | the CA, client certificate and client key files are read at construction and reach the client |
+| UT-RET-070 | an unreadable certificate file fails at construction, naming the option and path |
+| UT-RET-071 | TLS options are checked: paths, certificate and key together, no custom CA with certificate checks off |
+| UT-RET-072 | headers and certificate options cannot be combined with a given client |

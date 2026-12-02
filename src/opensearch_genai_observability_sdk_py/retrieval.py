@@ -437,8 +437,91 @@ _RESERVED_CLIENT_OPTIONS = frozenset(
         "timeout",
         "max_retries",
         "retry_on_timeout",
+        "headers",
+        "ca_certs",
+        "client_cert",
+        "client_key",
     }
 )
+
+RetrieverHeaders = dict[str, str] | Callable[[], dict[str, str]]
+AUTHORIZATION_CONFLICT_MESSAGE = (
+    "headers cannot set Authorization together with auth (basic or SigV4): "
+    "use one authentication method"
+)
+
+
+def _checked_headers(headers: Any, has_auth: bool) -> dict[str, str]:
+    """Headers as a dict of strings, without an Authorization header next to ``auth``."""
+    if not isinstance(headers, dict):
+        raise ValueError("headers must be a dict of string values, or a function returning one")
+    for name, value in headers.items():
+        if not isinstance(name, str) or not isinstance(value, str):
+            raise ValueError(f'headers: the value of "{name}" must be a string')
+    if has_auth and any(name.lower() == "authorization" for name in headers):
+        raise ValueError(AUTHORIZATION_CONFLICT_MESSAGE)
+    return dict(headers)
+
+
+def _check_tls(ca_certs: Any, client_cert: Any, client_key: Any, verify_certs: bool) -> None:
+    """TLS options: PEM paths, the certificate and key together, no CA with checks off.
+
+    Each file is read now, so an unreadable one fails at construction.
+    """
+    for option, value in (
+        ("ca_certs", ca_certs),
+        ("client_cert", client_cert),
+        ("client_key", client_key),
+    ):
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            raise ValueError(f"{option} must be the path of a PEM file")
+    if (client_cert is None) != (client_key is None):
+        raise ValueError("client_cert and client_key must be given together")
+    if ca_certs is not None and verify_certs is False:
+        raise ValueError(
+            "ca_certs cannot be combined with verify_certs=False "
+            "(a CA is for verifying the server certificate)"
+        )
+    for option, value in (
+        ("ca_certs", ca_certs),
+        ("client_cert", client_cert),
+        ("client_key", client_key),
+    ):
+        if value is None:
+            continue
+        try:
+            with open(value, encoding="utf-8") as fh:
+                fh.read()
+        except (OSError, UnicodeDecodeError) as e:
+            reason = e.strerror if isinstance(e, OSError) and e.strerror else str(e)
+            raise ValueError(f'Cannot read {option} "{value}": {reason}') from e
+
+
+def _headers_connection(base: Any, headers_fn: Callable[[], dict[str, str]], has_auth: bool) -> Any:
+    """``base`` (an opensearch-py connection class) that calls ``headers_fn`` for every request.
+
+    The function's headers go under the request's own; with SigV4 the signer
+    runs after, so they are signed too.
+    """
+
+    class HeadersConnection(base):  # type: ignore[misc, valid-type]
+        def perform_request(  # type: ignore[no-untyped-def]
+            self,
+            method,
+            url,
+            params=None,
+            body=None,
+            timeout=None,
+            ignore=(),
+            headers=None,
+            **kwargs,
+        ):
+            merged = {**_checked_headers(headers_fn(), has_auth), **(headers or {})}
+            return super().perform_request(
+                method, url, params, body, timeout=timeout, ignore=ignore, headers=merged, **kwargs
+            )
+
+    return HeadersConnection
 
 
 class OpenSearchTraceRetriever:
@@ -470,8 +553,22 @@ class OpenSearchTraceRetriever:
         client_options: Other keyword arguments for ``opensearchpy.OpenSearch``,
             for example ``{"pool_maxsize": 20}``. ``hosts``, ``use_ssl``,
             ``verify_certs``, ``http_auth``, ``connection_class``, ``timeout``,
-            ``max_retries`` and ``retry_on_timeout`` are set by the arguments
-            above and cannot be given here.
+            ``max_retries``, ``retry_on_timeout``, ``headers``, ``ca_certs``,
+            ``client_cert`` and ``client_key`` are set by the arguments of the
+            same name and cannot be given here.
+        headers: Headers sent with every request, for bearer tokens (JWT,
+            OIDC), API keys or a proxy's auth header: a dict of strings, or a
+            function returning one, called for every request so a
+            short-lived token can be refreshed. An ``Authorization`` header
+            cannot be combined with ``auth`` (basic or SigV4); with SigV4 the
+            other headers are signed too.
+        ca_certs: Path of a PEM file of CA certificates that verify the
+            server's certificate (a private CA). Not with ``verify_certs=False``.
+        client_cert: Path of a PEM client certificate, for TLS client
+            authentication (mTLS). Given together with ``client_key``.
+        client_key: Path of the PEM private key of ``client_cert``.
+            The three files are read at construction: an unreadable one
+            raises ``ValueError`` naming the option and the path.
         client: An ``opensearchpy.OpenSearch`` client to use as is, for full
             control. When given, ``host``, ``auth``, ``verify_certs`` and the
             other client arguments cannot be set: configure them on the client.
@@ -514,6 +611,10 @@ class OpenSearchTraceRetriever:
         client: Any = None,
         query_language: Literal["ppl", "dsl"] = "ppl",
         page_size: int = DEFAULT_PAGE_SIZE,
+        headers: RetrieverHeaders | None = None,
+        ca_certs: str | None = None,
+        client_cert: str | None = None,
+        client_key: str | None = None,
     ):
         if query_language not in QUERY_LANGUAGES:
             raise ValueError(
@@ -537,6 +638,10 @@ class OpenSearchTraceRetriever:
                 "max_retries": max_retries is not None,
                 "retry_on_timeout": retry_on_timeout is not None,
                 "client_options": client_options is not None,
+                "headers": headers is not None,
+                "ca_certs": ca_certs is not None,
+                "client_cert": client_cert is not None,
+                "client_key": client_key is not None,
             }
             conflicts = [name for name, is_set in configured.items() if is_set]
             if conflicts:
@@ -570,6 +675,10 @@ class OpenSearchTraceRetriever:
                     f"RequestsAWSV4SignerAuth; got {auth!r}"
                 )
             auth = AwsSigV4Auth()
+        has_auth = bool(auth)
+        if headers is not None and not callable(headers):
+            headers = _checked_headers(headers, has_auth)
+        _check_tls(ca_certs, client_cert, client_key, verify_certs)
         if isinstance(auth, AwsSigV4Auth):
             auth = _sigv4_signer(auth, host)
         reserved = sorted(set(client_options or {}) & _RESERVED_CLIENT_OPTIONS)
@@ -585,11 +694,29 @@ class OpenSearchTraceRetriever:
             use_ssl=host.startswith("https"),
             verify_certs=verify_certs,
         )
+        connection_class: Any = None
         if auth:
             kwargs["http_auth"] = auth
             # SigV4 auth requires the requests-based connection class.
             if not isinstance(auth, tuple):
-                kwargs["connection_class"] = self._get_requests_connection()
+                connection_class = self._get_requests_connection()
+        if callable(headers):
+            from opensearchpy import Urllib3HttpConnection
+
+            connection_class = _headers_connection(
+                connection_class or Urllib3HttpConnection, headers, has_auth
+            )
+        elif headers:
+            kwargs["headers"] = headers
+        if connection_class is not None:
+            kwargs["connection_class"] = connection_class
+        for option, value in (
+            ("ca_certs", ca_certs),
+            ("client_cert", client_cert),
+            ("client_key", client_key),
+        ):
+            if value is not None:
+                kwargs[option] = value
         if timeout is not None:
             kwargs["timeout"] = timeout
         if max_retries is not None:

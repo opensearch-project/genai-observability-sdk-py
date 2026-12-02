@@ -5,6 +5,7 @@ How `register()` finds its endpoints, how to set it up with environment variable
 - [Environment variables](#environment-variables)
 - [Endpoints: traces and evaluation logs](#endpoints-traces-and-evaluation-logs)
 - [AWS SigV4](#aws-sigv4)
+- [Authentication](#authentication)
 - [Ingestion pipelines](#ingestion-pipelines)
 - [Auto-instrumentation](#auto-instrumentation)
 
@@ -157,6 +158,29 @@ For `opensearch-genai-observability-sdk-py>=0.3.0`: `endpoint=` used to be the f
 `sigv4=` makes `register()` build an `AWSSigV4OTLPExporter` and an `AWSSigV4OTLPLogExporter`, signed with botocore credentials. `service` defaults to `"osis"` (use `"es"` for OpenSearch Service direct) and `region` to the botocore region. OpenSearch Ingestion (OSIS) accepts OTLP/HTTP only (protobuf), signed with SigV4 service `osis`; gRPC is not supported. `sigv4=` therefore signs HTTP only: if a signal resolves to gRPC (a `grpc://` / `grpcs://` URL, `protocol="grpc"`, or a gRPC protocol env var), `register()` raises `ValueError` when it builds that signal's exporter. The logs pipeline needs an OTLP logs source; Data Prepper routes the evaluation events to the `otel-v1-genai-evaluation` alias. The exporter parameters and errors are in [`AWSSigV4OTLPExporter` and `AWSSigV4OTLPLogExporter`](api-reference.md#awssigv4otlpexporter-and-awssigv4otlplogexporter).
 
 The runnable example is [`examples/basics/03_aws_sigv4.py`](../examples/basics/03_aws_sigv4.py). To read traces back from an AWS-hosted OpenSearch domain with SigV4, see [`OpenSearchTraceRetriever`](api-reference.md#opensearchtraceretriever).
+
+## Authentication
+
+**Reading** (`OpenSearchTraceRetriever`, see the [API reference](api-reference.md#opensearchtraceretriever)):
+
+| Method | Options |
+|---|---|
+| None | `host` only (a local or open cluster) |
+| HTTP basic (internal users, fine-grained access control) | `auth=("username", "password")` |
+| AWS SigV4 (Amazon OpenSearch Service and Serverless) | `auth="aws_sigv4"` or `auth=AwsSigV4Auth(region=, service=, credentials=)` (or an `opensearchpy.RequestsAWSV4SignerAuth`) |
+| Bearer token: JWT, OIDC access token, API key, a proxy's auth header | `headers={"Authorization": "Bearer <token>"}`, or `headers=lambda: {"Authorization": ...}`, called for every request so a short-lived token refreshes |
+| TLS client certificate (mTLS) | `client_cert=` and `client_key=` (PEM paths), with `ca_certs=` for a private CA |
+| Private CA, no client certificate | `ca_certs=` (PEM path), with any method above |
+
+`headers` with an `Authorization` header cannot be combined with `auth` (`ValueError`: "headers cannot set Authorization together with auth (basic or SigV4): use one authentication method"). With SigV4 the other headers are signed too. `client_cert` and `client_key` are given together; the three files are read when the retriever is created, and an unreadable one raises `ValueError` naming the option and the path. `verify_certs=False` turns off certificate checks (local stacks only) and cannot be combined with `ca_certs`. A `client=` you pass is used as is: set these options on it instead.
+
+The option names map to the clients: `headers`, `ca_certs`, `client_cert`, `client_key` and `verify_certs` are opensearch-py's own names, which the Python SDK passes through; in the TypeScript SDK they are `headers`, `caCerts`, `clientCert`, `clientKey` and `verifyCerts` (`@opensearch-project/opensearch`'s `headers` and `ssl.ca` / `ssl.cert` / `ssl.key` / `ssl.rejectUnauthorized`).
+
+**Writing** (OTLP export from `register()`):
+
+- Headers: `register(headers=...)`, `OTEL_EXPORTER_OTLP_HEADERS` and per signal `OTEL_EXPORTER_OTLP_TRACES_HEADERS` / `OTEL_EXPORTER_OTLP_LOGS_HEADERS`, merged per key (code wins), for a collector or gateway that takes a bearer token or an API key.
+- AWS SigV4 (OSIS): `register(sigv4=...)`, see [AWS SigV4](#aws-sigv4).
+- Certificates, over HTTP and gRPC: the OpenTelemetry Python exporters that `register()` builds read `OTEL_EXPORTER_OTLP_CERTIFICATE` (a CA file that verifies the endpoint), `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` and `OTEL_EXPORTER_OTLP_CLIENT_KEY` (mTLS), and the per-signal forms `OTEL_EXPORTER_OTLP_TRACES_*` / `OTEL_EXPORTER_OTLP_LOGS_*`, which win over the general ones. Over HTTP this applies to the SigV4 exporters too (they send through the same requests session). For other TLS settings, pass your own `exporter=` / `log_exporter=`.
 
 ## Ingestion pipelines
 
