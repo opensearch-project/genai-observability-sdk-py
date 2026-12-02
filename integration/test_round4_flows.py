@@ -30,6 +30,7 @@ from opentelemetry import propagate, trace
 from sigv4_proxy import SigV4Proxy
 
 from opensearch_genai_observability_sdk_py import (
+    AwsSigV4Auth,
     AWSSigV4OTLPExporter,
     AWSSigV4OTLPLogExporter,
     Benchmark,
@@ -97,7 +98,18 @@ def custom_index() -> Iterator[str]:
 def test_it_cfg_011_benchmark_log_rejects_invalid_scores_before_sending(sdk, uid):
     sdk(batch=False)
     with Benchmark(name=f"bad-{uid}") as bench:
-        for bad in ({"x": "high"}, [EvalScore(name="", value=1.0)], ["not a score"]):
+        bad_scores: list[Any] = [
+            {"x": "high"},
+            {"": 1.0},
+            "x",
+            ["not a score"],
+            [EvalScore(name="", value=1.0)],
+            [EvalScore(name="x", value="1")],  # type: ignore[arg-type]
+            [EvalScore(name="x", value=1.0, passed="yes")],  # type: ignore[arg-type]
+            [EvalScore(name="x", value=1.0, direction="up")],
+            [EvalScore(name="x", value=1.0, evaluator_type="robot")],
+        ]
+        for bad in bad_scores:
             with pytest.raises(ValueError):
                 bench.log(input="q", scores=bad)
         with pytest.raises(ValueError, match="evaluator_type"):
@@ -294,6 +306,7 @@ def test_it_evl_018_metadata_keeps_scalar_values_and_reserved_keys_warn_once(sdk
     caplog.set_level(logging.WARNING)
     reset_warnings()
     metadata = {"team": "search", "attempt": 2, "nested": {"a": 1}, "test.suite.name": "spoofed"}
+    score(f"meta-online-{uid}", 1.0, trace_id=uuid.uuid4().hex, attributes={"ok": 1, "bad": [1]})
     for _ in range(2):
         with Benchmark(name=f"meta-{uid}", metadata=metadata) as bench:
             bench.log(input="q", scores={"x": 1.0})
@@ -305,6 +318,10 @@ def test_it_evl_018_metadata_keeps_scalar_values_and_reserved_keys_warn_once(sdk
     assert attrs["test.suite.name"] == f"meta-{uid}"
     assert caplog.text.count("'test.suite.name'") == 1
     assert caplog.text.count("'nested'") == 1
+    (online,) = wait_for_events(
+        {"term": {"attributes.gen_ai.evaluation.name": f"meta-online-{uid}"}}, 1
+    )
+    assert _attrs(online)["ok"] == 1 and "bad" not in _attrs(online)
 
 
 def test_it_evl_019_a_failing_task_gets_an_error_result_per_scorer(sdk, uid):
@@ -504,6 +521,8 @@ def test_it_sig_011_the_sigv4_service_is_inferred_from_the_host(fake_aws, host, 
     retriever = OpenSearchTraceRetriever(host=host, auth="aws_sigv4")
     signer = retriever._client.transport.kwargs["http_auth"]  # the RequestsAWSV4SignerAuth
     assert signer.service == service
+    with pytest.raises(ValueError, match="auth.service"):
+        OpenSearchTraceRetriever(host=host, auth=AwsSigV4Auth(service="s3"))
 
 
 # ---------------------------------------------------------------------------
