@@ -267,6 +267,11 @@ def test_it_ret_025_an_index_with_no_genai_fields_at_all():
             r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, index=index, query_language=language)
             assert r.list_root_spans(since=datetime(2025, 1, 1)) == []
             assert r.get_traces("missing").traces == []
+            # The same index configured as the evaluation index: nothing was evaluated.
+            judged = OpenSearchTraceRetriever(
+                host=OPENSEARCH_URL, evaluation_index=index, query_language=language
+            )
+            assert judged.find_evaluated_trace_ids([uuid.uuid4().hex]) == set()
     finally:
         requests.delete(f"{OPENSEARCH_URL}/{index}", timeout=30)
     assert search(index, {"match_all": {}}) == []

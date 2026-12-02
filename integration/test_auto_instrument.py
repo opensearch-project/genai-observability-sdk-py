@@ -217,6 +217,45 @@ class Plain:
         self.called = True
 
 
+class AnyMissing(BaseInstrumentor):
+    """Needs any one of several libraries (instruments-any), none installed."""
+
+    def instrumentation_dependencies(self):
+        return []
+
+    def _check_dependency_conflicts(self):
+        from opentelemetry.instrumentation.dependencies import get_dependency_conflicts
+
+        return get_dependency_conflicts([], ["sdkpy-it-any-a >= 1", "sdkpy-it-any-b >= 1"])
+
+    def _instrument(self, **kwargs):
+        raise AssertionError("not called")
+
+    def _uninstrument(self, **kwargs):
+        pass
+
+
+class AnyTooOld(BaseInstrumentor):
+    """One of the libraries it accepts is installed, at a version it does not support.
+
+    Not a subclass of AnyMissing: a BaseInstrumentor is one instance per class tree.
+    """
+
+    def instrumentation_dependencies(self):
+        return []
+
+    def _check_dependency_conflicts(self):
+        from opentelemetry.instrumentation.dependencies import get_dependency_conflicts
+
+        return get_dependency_conflicts([], ["pytest >= 999", "sdkpy-it-any-b >= 1"])
+
+    def _instrument(self, **kwargs):
+        raise AssertionError("not called")
+
+    def _uninstrument(self, **kwargs):
+        pass
+
+
 def broken_constructor():
     raise RuntimeError("cannot construct")
 '''
@@ -229,6 +268,8 @@ sdkpy_it_failing = sdkpy_it_instrumentors:Failing
 sdkpy_it_declining = sdkpy_it_instrumentors:Declining
 sdkpy_it_plain = sdkpy_it_instrumentors:Plain
 sdkpy_it_broken_constructor = sdkpy_it_instrumentors:broken_constructor
+sdkpy_it_any_missing = sdkpy_it_instrumentors:AnyMissing
+sdkpy_it_any_too_old = sdkpy_it_instrumentors:AnyTooOld
 sdkpy_it_not_importable = sdkpy_it_module_that_does_not_exist:Instrumentor
 """
 
@@ -268,6 +309,13 @@ def test_it_auto_003_discovered_instrumentors(sdk, service, fake_instrumentors, 
     assert "Skipped instrumentor sdkpy_it_declining: not activated" in log
     assert "Skipped instrumentor sdkpy_it_broken_constructor: cannot construct" in log
     assert "Skipped instrumentor sdkpy_it_not_importable: library not importable" in log
+    assert (
+        "Skipped instrumentor sdkpy_it_any_missing: it requires sdkpy-it-any-a >= 1 or "
+        "sdkpy-it-any-b >= 1, none of which is installed" in log
+    )
+    too_old = [r for r in caplog.records if "sdkpy_it_any_too_old" in r.getMessage()]
+    assert too_old and too_old[0].levelname == "WARNING"
+    assert "it requires pytest >= 999 or sdkpy-it-any-b >= 1, but pytest" in too_old[0].getMessage()
 
     import sdkpy_it_fake_llm
 

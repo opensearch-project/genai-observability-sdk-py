@@ -156,3 +156,25 @@ def test_it_auth_006_a_server_certificate_from_another_ca_fails_tls_verification
         with pytest.raises(SSLError) as info:
             _retriever(language, ca_certs=ca_certs, auth=READER).get_traces(TRACE_ID)
         assert "certificate" in str(info.value).lower()
+
+
+def test_it_auth_006_an_unreadable_ca_file_fails_at_construction(tmp_path):
+    missing = str(tmp_path / "missing-ca.pem")
+    with pytest.raises(ValueError, match=f'Cannot read ca_certs "{missing}": '):
+        OpenSearchTraceRetriever(host=SECURE_URL, index=INDEX, ca_certs=missing, auth=READER)
+
+
+@LANGUAGES
+def test_it_auth_005_a_headers_function_returning_bad_values_fails_the_read(language):
+    for bad, message in (
+        (lambda: "Bearer x", "headers must be a dict"),
+        (lambda: {"Authorization": 1}, 'the value of "Authorization" must be a string'),
+    ):
+        retriever = _retriever(language, ca_certs=CA, headers=bad)
+        with pytest.raises(ValueError, match=message):
+            retriever.get_traces(TRACE_ID)
+    with_auth = _retriever(
+        language, ca_certs=CA, auth=READER, headers=lambda: {"Authorization": "Bearer x"}
+    )
+    with pytest.raises(ValueError, match="headers cannot set Authorization together with auth"):
+        with_auth.get_traces(TRACE_ID)

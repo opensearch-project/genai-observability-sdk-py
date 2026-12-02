@@ -296,8 +296,10 @@ def test_it_edge_003_scorer_shapes_in_an_offline_run(sdk, service, uid, caplog):
     docs = wait_for_events({"term": {"attributes.test.suite.run.id": run_id}}, 2 * 11)
     case = result.cases[0]
     assert case.status == "error"
-    assert len(case.scorer_errors or []) == 5
+    # The async scorer is awaited; the awaitable resolves to None, an error.
+    assert len(case.scorer_errors or []) == 4
     keys = set(case.scores)
+    assert case.scores["async_scorer"] == 1.0
     assert {"faith", "faith (ragas)", "faith (7)"} <= keys
     assert case.verdicts["bare"] == "fail"
     errors = {
@@ -305,7 +307,8 @@ def test_it_edge_003_scorer_shapes_in_an_offline_run(sdk, service, uid, caplog):
         for d in docs
         if "error.type" in d["attributes"]
     }
-    assert errors["async_scorer"] == errors["wrong_type"] == "TypeError"
+    assert errors["awaitable"] == errors["wrong_type"] == "TypeError"
+    assert "async_scorer" not in errors
     first = [d for d in docs if d["attributes"]["test.case.id"] == case.case_id]
     expected = first[0]["attributes"]
     assert expected["opensearch.test.case.expected_truncated"] is True
