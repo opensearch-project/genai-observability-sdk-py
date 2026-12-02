@@ -21,7 +21,15 @@ PPL_PATH = "/_plugins/_ppl"
 _ATTRIBUTE_CONTAINERS = ("attributes",)
 _NESTED_WITH_ATTRIBUTES = ("resource", "instrumentationScope")
 _LISTS_WITH_ATTRIBUTES = ("events", "links")
-_TIME_FIELDS = ("startTime", "endTime", "time", "observedTime", "@timestamp")
+_TIME_FIELDS = (
+    "startTime",
+    "endTime",
+    "start_time",
+    "end_time",
+    "time",
+    "observedTime",
+    "@timestamp",
+)
 
 # "2026-12-02 00:35:01.490194281" (PPL) -> "2026-12-02T00:35:01.490194281Z" (_source).
 _PPL_TIMESTAMP = re.compile(r"^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}(?:\.\d+)?)$")
@@ -80,14 +88,25 @@ def missing_field(error: Any) -> str | None:
 
 def is_index_not_found(error: Any) -> bool:
     """Whether a PPL error says the index (or pattern) matches no index."""
-    text = str(error)
-    return "INDEX_NOT_FOUND" in text or "no such index" in text
+    return (
+        re.search(r"index_not_found|no such index|IndexNotFoundException", str(error), re.I)
+        is not None
+    )
 
 
-def is_ppl_unavailable(error: Any) -> bool:
-    """Whether a PPL error says the cluster has no PPL endpoint (no SQL plugin)."""
+def is_ppl_unavailable(status: Any, error: Any) -> bool:
+    """Whether a PPL error says the cluster has no PPL endpoint (no SQL plugin).
+
+    OpenSearch answers ``no handler found for uri [/_plugins/_ppl]`` (400 or
+    405); a proxy or a service without the route answers 404, which is not
+    about a missing index. The same rule as the TypeScript SDK.
+    """
+    if status not in (400, 404, 405):
+        return False
     text = str(error)
-    return "no handler found for uri" in text and PPL_PATH in text
+    if "no handler found for uri" in text.lower():
+        return True
+    return status == 404 and not is_index_not_found(error)
 
 
 def rows(response: dict[str, Any]) -> list[dict[str, Any]]:

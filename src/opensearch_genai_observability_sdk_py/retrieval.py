@@ -41,7 +41,11 @@ _AGENT_NAME_FIELD = "attributes.gen_ai.agent.name"
 # Stamped on the agent root spans of evaluate() cases and Benchmark.case().
 _TEST_RUN_FIELD = "attributes.test.suite.run.id"
 _CONVERSATION_FIELD = "attributes.gen_ai.conversation.id"
+# Conversation id attribute names written by older SDK versions, also looked up.
+_LEGACY_CONVERSATION_FIELDS = ("attributes.conversation_id", "attributes.gen_ai.conversation_id")
+_CONVERSATION_FIELDS = (_CONVERSATION_FIELD, *_LEGACY_CONVERSATION_FIELDS)
 _TRACE_ID_FIELD = "traceId"
+_SPAN_ID_FIELD = "spanId"
 _SERVICE_FIELD = "serviceName"
 _PARENT_FIELD = "parentSpanId"
 _START_FIELD = "startTime"
@@ -50,8 +54,24 @@ _EVALUATOR_FIELD = f"attributes.{EVAL_EVALUATOR_NAME_KEY}"
 _EVALUATION_NAME_FIELD = "attributes.gen_ai.evaluation.name"
 
 QUERY_LANGUAGES = ("ppl", "dsl")
-# Upper bound on the rows one query returns (the OpenSearch default result window).
+# Ceiling on what one call returns: spans of get_traces(), traces of a
+# conversation, roots of list_root_spans(). Larger limits are cut to it.
 _MAX_ROWS = 10000
+# Rows per request (``page_size=``): every read pages, keyset on
+# (startTime, traceId, spanId), with search_after (DSL) or where (PPL).
+DEFAULT_PAGE_SIZE = 1000
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _limit(name: str, value: Any) -> int:
+    """A limit argument: a positive integer, cut to ``_MAX_ROWS`` (same rule as TypeScript)."""
+    if not _is_int(value) or value <= 0:
+        raise ValueError(f"{name} must be a positive integer; got {value!r}")
+    return min(int(value), _MAX_ROWS)
+
 
 _ROOT_RULE_HINT = (
     "list_root_spans() found no agent roots. A root is a span without a parent whose "
@@ -179,18 +199,35 @@ def _extract_messages_from_doc(doc: dict[str, Any]) -> tuple[list[Message], list
     return input_msgs, output_msgs
 
 
+def _field_of(doc: dict[str, Any], camel: str, snake: str) -> str:
+    """A span id or time field, by its Data Prepper (camelCase) or snake_case name."""
+    value = doc.get(camel)
+    if value is None:
+        value = doc.get(snake)
+    return "" if value is None else str(value)
+
+
+def _parent_of(doc: dict[str, Any]) -> str:
+    return _field_of(doc, "parentSpanId", "parent_span_id")
+
+
 def map_span_doc(doc: dict[str, Any]) -> SpanRecord:
-    """Convert a raw OpenSearch span document to a SpanRecord."""
+    """Convert a raw OpenSearch span document to a SpanRecord.
+
+    Ids and times are read from the Data Prepper names (``traceId``,
+    ``spanId``, ``parentSpanId``, ``startTime``, ``endTime``), else from
+    their snake_case forms (``trace_id`` ...), which some pipelines write.
+    """
     attrs = doc.get("attributes", {})
     input_msgs, output_msgs = _extract_messages_from_doc(doc)
 
     return SpanRecord(
-        trace_id=doc.get("traceId", ""),
-        span_id=doc.get("spanId", ""),
-        parent_span_id=doc.get("parentSpanId", ""),
+        trace_id=_field_of(doc, "traceId", "trace_id"),
+        span_id=_field_of(doc, "spanId", "span_id"),
+        parent_span_id=_parent_of(doc),
         name=doc.get("name", ""),
-        start_time=doc.get("startTime", ""),
-        end_time=doc.get("endTime", ""),
+        start_time=_field_of(doc, "startTime", "start_time"),
+        end_time=_field_of(doc, "endTime", "end_time"),
         operation_name=attrs.get("gen_ai.operation.name", ""),
         agent_name=attrs.get("gen_ai.agent.name", ""),
         agent_version=str(attrs.get("gen_ai.agent.version", "") or ""),
@@ -269,13 +306,23 @@ def _ppl_root_condition(missing: frozenset[str]) -> str | None:
             agent_op = f"isnull({op}) or {op} in {_ppl.quote_list(_AGENT_OPERATIONS)}"
             marked = f"{marked} and ({agent_op})"
         branches.append(f"({marked})")
-    if _OPERATION_FIELD not in missing:
+    if _OPERATION_FIELD not in missing and _PARENT_FIELD not in missing:
         branches.append(
             f"({_ppl.field(_PARENT_FIELD)} = '' and {op} in {_ppl.quote_list(_AGENT_OPERATIONS)})"
         )
     if not branches:
         return None
     return "(" + " or ".join(branches) + ")"
+
+
+def _keyset_after(keys: list[tuple[str, bool]], last: dict[str, Any]) -> str:
+    """PPL condition for rows after *last* in the order of *keys* (``(column, descending)``)."""
+    (name, desc), rest = keys[0], keys[1:]
+    value = _ppl.quote(last[name])
+    beyond = f"{_ppl.field(name)} {'<' if desc else '>'} {value}"
+    if not rest:
+        return f"({beyond})"
+    return f"({beyond} or ({_ppl.field(name)} = {value} and {_keyset_after(rest, last)}))"
 
 
 def _utc(value: datetime) -> datetime:
@@ -304,6 +351,74 @@ def _log_root_hint_once() -> None:
 
 _DEFAULT_HOST = "https://localhost:9200"
 
+# Error texts shared with the TypeScript SDK.
+MISSING_PPL_MESSAGE = (
+    "OpenSearch has no PPL endpoint (/_plugins/_ppl). Install the SQL plugin, "
+    'or pass query_language="dsl"'
+)
+NO_REGION_MESSAGE = (
+    "No AWS region found. Set the region via the 'region' parameter, "
+    "AWS_DEFAULT_REGION or AWS_REGION environment variable."
+)
+NO_CREDENTIALS_MESSAGE = (
+    "No AWS credentials found. Configure credentials via environment variables "
+    "(AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY), ~/.aws/credentials, or an IAM role."
+)
+AWS_SIGV4 = "aws_sigv4"
+_SIGV4_SERVICES = ("es", "aoss")
+
+
+@dataclass(frozen=True)
+class AwsSigV4Auth:
+    """SigV4 signing of the retriever's requests (Amazon OpenSearch Service and Serverless).
+
+    ``auth="aws_sigv4"`` is the same as ``AwsSigV4Auth()``.
+
+    Args:
+        region: AWS region. Default: ``AWS_DEFAULT_REGION``, else ``AWS_REGION``.
+        service: ``"aoss"`` (OpenSearch Serverless) or ``"es"`` (OpenSearch
+            Service). Default: ``"aoss"`` when the host ends in
+            ``.aoss.amazonaws.com``, else ``"es"``.
+        credentials: botocore credentials. Default: the botocore session's
+            (environment, shared files, IAM role).
+    """
+
+    region: str | None = None
+    service: str | None = None
+    credentials: Any = None
+
+
+def sigv4_service_for_host(host: str) -> str:
+    """The SigV4 service of a host: ``"aoss"`` for OpenSearch Serverless, else ``"es"``."""
+    from urllib.parse import urlparse
+
+    hostname = (urlparse(host if "://" in host else f"//{host}").hostname or "").rstrip(".")
+    return "aoss" if hostname.lower().endswith(".aoss.amazonaws.com") else "es"
+
+
+def _sigv4_signer(auth: AwsSigV4Auth, host: str) -> Any:
+    """A ``RequestsAWSV4SignerAuth`` for *auth*, with its defaults resolved."""
+    import os
+
+    if auth.service is not None and auth.service not in _SIGV4_SERVICES:
+        raise ValueError(f'auth.service must be "es" or "aoss"; got {auth.service!r}')
+    region = auth.region or os.environ.get("AWS_DEFAULT_REGION") or os.environ.get("AWS_REGION")
+    if not region:
+        raise RuntimeError(NO_REGION_MESSAGE)
+    credentials = auth.credentials
+    if credentials is None:
+        import botocore.session
+
+        credentials = botocore.session.get_session().get_credentials()
+        if credentials is None:
+            raise RuntimeError(NO_CREDENTIALS_MESSAGE)
+    from opensearchpy import RequestsAWSV4SignerAuth
+
+    return RequestsAWSV4SignerAuth(
+        credentials, region, auth.service or sigv4_service_for_host(host)
+    )
+
+
 # Client arguments that OpenSearchTraceRetriever sets from its own parameters.
 _RESERVED_CLIENT_OPTIONS = frozenset(
     {
@@ -327,8 +442,11 @@ class OpenSearchTraceRetriever:
         index: Index pattern for span data.
         evaluation_index: Index pattern for evaluation results
             (``gen_ai.evaluation.result`` events routed by Data Prepper).
-        auth: Authentication: either a ``(username, password)`` tuple for
-            basic auth, or a ``RequestsAWSV4SignerAuth`` instance for SigV4.
+        auth: Authentication: a ``(username, password)`` tuple for basic
+            auth; or SigV4: ``"aws_sigv4"`` (region from ``AWS_DEFAULT_REGION``
+            / ``AWS_REGION``, service from the host, botocore credentials), an
+            ``AwsSigV4Auth`` to set the region, service or credentials, or an
+            ``opensearchpy.RequestsAWSV4SignerAuth``.
         verify_certs: Whether to verify TLS certificates.
         timeout: Seconds to wait for each request (opensearch-py's ``timeout``).
             ``None`` keeps the opensearch-py default, 10 seconds. Raise it for a
@@ -337,8 +455,11 @@ class OpenSearchTraceRetriever:
         max_retries: Retries per request on a connection error, and on a timeout
             when ``retry_on_timeout`` is ``True``. ``None`` keeps the
             opensearch-py default, 3.
-        retry_on_timeout: Whether a timed-out request is retried. ``None`` keeps
-            the opensearch-py default, ``False``.
+        retry_on_timeout: Whether a timed-out request is retried, up to
+            ``max_retries`` times. ``None`` (default) means ``True``, so a
+            cold-starting OpenSearch Serverless collection does not fail the
+            first read. With ``False`` a timeout fails at once; other
+            connection errors are still retried.
         client_options: Other keyword arguments for ``opensearchpy.OpenSearch``,
             for example ``{"pool_maxsize": 20}``. ``hosts``, ``use_ssl``,
             ``verify_certs``, ``http_auth``, ``connection_class``, ``timeout``,
@@ -355,9 +476,16 @@ class OpenSearchTraceRetriever:
             the SQL plugin. Both return the same records. A filter on a field
             that no document has yet matches nothing in both.
 
+        page_size: Rows per request, 1 to 10000 (default 1000). Every read pages until
+            its limit is reached or a page comes back empty, on the keyset
+            ``(startTime, traceId, spanId)``: ``search_after`` with DSL,
+            ``where`` conditions with PPL. A PPL page is also cut by the
+            cluster's ``plugins.query.size_limit``; paging reads past it.
+
     Raises:
-        ValueError: ``query_language`` is not ``"ppl"`` or ``"dsl"``, or a
-            client option is invalid.
+        ValueError: ``query_language`` is not ``"ppl"`` or ``"dsl"``,
+            ``page_size`` is not an integer from 1 to 10000, or a client
+            option is invalid.
 
     With ``"ppl"``, a read on a cluster without the SQL plugin (which serves
     ``/_plugins/_ppl``) raises ``RuntimeError`` naming
@@ -369,7 +497,7 @@ class OpenSearchTraceRetriever:
         host: str = _DEFAULT_HOST,
         index: str = "otel-v1-apm-span-*",
         evaluation_index: str = "otel-v1-genai-evaluation*",
-        auth: tuple[str, str] | RequestsAWSV4SignerAuth | None = None,
+        auth: tuple[str, str] | str | AwsSigV4Auth | RequestsAWSV4SignerAuth | None = None,
         verify_certs: bool = True,
         *,
         timeout: float | None = None,
@@ -378,12 +506,18 @@ class OpenSearchTraceRetriever:
         client_options: dict[str, Any] | None = None,
         client: Any = None,
         query_language: Literal["ppl", "dsl"] = "ppl",
+        page_size: int = DEFAULT_PAGE_SIZE,
     ):
         if query_language not in QUERY_LANGUAGES:
             raise ValueError(
                 f"query_language must be one of {', '.join(QUERY_LANGUAGES)}; "
                 f"got {query_language!r}"
             )
+        if not _is_int(page_size) or not 1 <= page_size <= _MAX_ROWS:
+            raise ValueError(
+                f"page_size must be an integer from 1 to {_MAX_ROWS}; got {page_size!r}"
+            )
+        self._page_size = page_size
         self._index = index
         self._evaluation_index = evaluation_index
         self._query_language = query_language
@@ -418,6 +552,19 @@ class OpenSearchTraceRetriever:
             raise ValueError(f"timeout must be greater than 0, got {timeout}")
         if max_retries is not None and max_retries < 0:
             raise ValueError(f"max_retries must be 0 or more, got {max_retries}")
+        if retry_on_timeout is None:
+            retry_on_timeout = True
+        if not isinstance(retry_on_timeout, bool):
+            raise ValueError(f"retry_on_timeout must be a boolean; got {retry_on_timeout!r}")
+        if isinstance(auth, str):
+            if auth != AWS_SIGV4:
+                raise ValueError(
+                    f'auth must be (username, password), "{AWS_SIGV4}", AwsSigV4Auth or '
+                    f"RequestsAWSV4SignerAuth; got {auth!r}"
+                )
+            auth = AwsSigV4Auth()
+        if isinstance(auth, AwsSigV4Auth):
+            auth = _sigv4_signer(auth, host)
         reserved = sorted(set(client_options or {}) & _RESERVED_CLIENT_OPTIONS)
         if reserved:
             raise ValueError(
@@ -440,8 +587,7 @@ class OpenSearchTraceRetriever:
             kwargs["timeout"] = timeout
         if max_retries is not None:
             kwargs["max_retries"] = max_retries
-        if retry_on_timeout is not None:
-            kwargs["retry_on_timeout"] = retry_on_timeout
+        kwargs["retry_on_timeout"] = retry_on_timeout
 
         self._client = OpenSearch(**kwargs)
 
@@ -474,12 +620,20 @@ class OpenSearchTraceRetriever:
 
         Args:
             identifier: A conversation/session ID or a trace ID.
-            max_spans: Maximum spans to fetch, over all traces.
+            max_spans: Maximum spans to fetch, over all traces: a positive
+                integer, at most 10000.
             max_traces: Maximum traces to collect for a conversation (the
-                earliest ones).
+                earliest ones): a positive integer, at most 10000.
+
+        Both limits hold across pages: no page reads past them.
+
+        Raises:
+            ValueError: ``max_spans`` or ``max_traces`` is not a positive integer.
 
         ``SessionRecord.truncated`` is ``True`` when either limit was reached.
         """
+        max_spans = _limit("max_spans", max_spans)
+        max_traces = _limit("max_traces", max_traces)
         trace_ids, more_traces = self._conversation_trace_ids(identifier, max_traces)
         if trace_ids:
             docs = self._query_by_trace_ids(trace_ids, max_spans)
@@ -530,7 +684,8 @@ class OpenSearchTraceRetriever:
             services: Only return traces from these service names.
             since: Only return traces with an agent root started after this
                 time. Defaults to 15 minutes ago. A naive datetime is UTC.
-            max_results: Maximum number of traces (root spans) to return.
+            max_results: Maximum number of traces (root spans) to return, at
+                most 10000; 0 or less returns ``[]`` without a query.
             agent_name: Only return roots of this agent, or of these agents
                 (``gen_ai.agent.name`` of the root span).
             exclude_test_runs: Leave out roots that carry
@@ -539,8 +694,11 @@ class OpenSearchTraceRetriever:
                 evaluation judges real traffic only. Pass ``False`` to list
                 them too.
         """
+        if isinstance(max_results, bool) or not isinstance(max_results, (int, float)):
+            raise ValueError(f"max_results must be a number; got {max_results!r}")
         if max_results <= 0:
             return []
+        max_results = int(max_results)
         if since is None:
             since = datetime.now(timezone.utc) - timedelta(minutes=15)
         service_names = _names(services)
@@ -567,9 +725,11 @@ class OpenSearchTraceRetriever:
 
         # 1. Up to `limit` distinct traces with an agent root since `since`.
         traces_body = {
-            "size": limit,
             "_source": [_TRACE_ID_FIELD],
-            "sort": [{_START_FIELD: "desc"}],
+            "sort": [
+                {_START_FIELD: {"order": "desc", "unmapped_type": "date"}},
+                {_TRACE_ID_FIELD: {"order": "desc", "unmapped_type": "keyword"}},
+            ],
             "collapse": {"field": _TRACE_ID_FIELD},
             "query": {
                 "bool": {
@@ -578,7 +738,7 @@ class OpenSearchTraceRetriever:
                 }
             },
         }
-        found = (d.get(_TRACE_ID_FIELD) for d in self._search(traces_body))
+        found = (d.get(_TRACE_ID_FIELD) for d in self._search_collapsed(traces_body, limit))
         trace_ids = [t for t in dict.fromkeys(found) if t]
         if not trace_ids:
             return []
@@ -586,8 +746,11 @@ class OpenSearchTraceRetriever:
         # 2. The root of each of those traces, at any time: the parentless
         # agent root (scores 1) first, else the earliest marked span.
         roots_body = {
-            "size": len(trace_ids),
-            "sort": [{"_score": "desc"}, {_START_FIELD: "asc"}],
+            "sort": [
+                {"_score": "desc"},
+                {_START_FIELD: {"order": "asc", "unmapped_type": "date"}},
+                {_SPAN_ID_FIELD: {"order": "asc", "unmapped_type": "keyword"}},
+            ],
             "collapse": {"field": _TRACE_ID_FIELD},
             "query": {
                 "bool": {
@@ -597,7 +760,8 @@ class OpenSearchTraceRetriever:
                 }
             },
         }
-        by_trace = {d.get(_TRACE_ID_FIELD): d for d in self._search(roots_body)}
+        roots = self._search_collapsed(roots_body, len(trace_ids))
+        by_trace = {d.get(_TRACE_ID_FIELD): d for d in roots}
         return [by_trace[t] for t in trace_ids if t in by_trace]
 
     def _ppl_root_conditions(
@@ -635,37 +799,49 @@ class OpenSearchTraceRetriever:
         optional = (
             _AI_ROOT_FIELD,
             _OPERATION_FIELD,
+            _PARENT_FIELD,
             _SERVICE_FIELD,
             _AGENT_NAME_FIELD,
             _TEST_RUN_FIELD,
         )
 
-        # 1. Up to `limit` distinct traces with an agent root since `since`, by
-        # their newest root. PPL aggregates timestamps to the millisecond: when
-        # the page is full, every trace tied with the last one at that
-        # millisecond is fetched too, ordered to the nanosecond below, and the
-        # page is cut to `limit` again.
-        def traces_query(cutoff: str | None) -> Callable[[frozenset[str]], str | None]:
-            def build(missing: frozenset[str]) -> str | None:
-                conditions = self._ppl_root_conditions(
-                    missing, services, agent_names, exclude_test_runs
-                )
-                if conditions is None:
-                    return None
-                conditions.append(f"{_ppl.field(_START_FIELD)} >= {_ppl_time(since)}")
-                tail = f" | where latest >= {_ppl.quote(cutoff)}" if cutoff else ""
-                return (
-                    f"{_ppl.source(self._index)} | where {' and '.join(conditions)}"
-                    f" | stats max({_ppl.field(_START_FIELD)}) as latest by {_TRACE_ID_FIELD}"
-                    f"{tail} | sort - latest | head {_MAX_ROWS if cutoff else limit}"
-                )
-
-            return build
-
         learned: set[str] = set()
-        rows = self._ppl_rows(traces_query(None), optional, learned=learned)
+
+        def where(missing: frozenset[str], *extra: str) -> str | None:
+            conditions = self._ppl_root_conditions(
+                missing, services, agent_names, exclude_test_runs
+            )
+            if conditions is None:
+                return None
+            return " and ".join([*conditions, *extra])
+
+        def traces_base(missing: frozenset[str]) -> str | None:
+            condition = where(missing, f"{_ppl.field(_START_FIELD)} >= {_ppl_time(since)}")
+            if condition is None:
+                return None
+            return (
+                f"{_ppl.source(self._index)} | where {condition}"
+                f" | stats max({_ppl.field(_START_FIELD)}) as latest by {_TRACE_ID_FIELD}"
+            )
+
+        # 1. Up to `limit` distinct traces with an agent root since `since`, by
+        # their newest root, paged. PPL aggregates timestamps to the
+        # millisecond: when the page is full, every trace tied with the last
+        # one at that millisecond is fetched too, ordered to the nanosecond
+        # below, and the page is cut to `limit` again.
+        keys = [("latest", True), (_TRACE_ID_FIELD, True)]
+        rows = self._ppl_paged_aggregates(traces_base, keys, limit, optional, learned)
         if len(rows) >= limit and rows[-1].get("latest"):
-            rows = self._ppl_rows(traces_query(str(rows[-1]["latest"])), optional, learned=learned)
+            cutoff = str(rows[-1]["latest"])
+            ties = self._ppl_paged_aggregates(
+                traces_base,
+                [(_TRACE_ID_FIELD, True)],
+                _MAX_ROWS,
+                optional,
+                learned,
+                having=f"latest = {_ppl.quote(cutoff)}",
+            )
+            rows = [r for r in rows if str(r.get("latest")) != cutoff] + ties
         found = (r.get(_TRACE_ID_FIELD) for r in rows)
         trace_ids = [t for t in dict.fromkeys(found) if t]
         if not trace_ids:
@@ -673,31 +849,23 @@ class OpenSearchTraceRetriever:
 
         # 2. The matching spans of those traces, at any time; the root of
         # each is its parentless agent root, else its earliest marked span.
-        def roots_query(missing: frozenset[str]) -> str | None:
-            conditions = self._ppl_root_conditions(
-                missing, services, agent_names, exclude_test_runs
-            )
-            if conditions is None:
-                return None
-            conditions.append(f"{_TRACE_ID_FIELD} in {_ppl.quote_list(trace_ids)}")
-            return (
-                f"{_ppl.source(self._index)} | where {' and '.join(conditions)}"
-                f" | sort {_ppl.field(_START_FIELD)} | head {_MAX_ROWS}"
-            )
+        def roots_condition(missing: frozenset[str]) -> str | None:
+            return where(missing, f"{_TRACE_ID_FIELD} in {_ppl.quote_list(trace_ids)}")
 
         by_trace: dict[str, dict] = {}
         newest: dict[str, str] = {}
-        for doc in map(_ppl.to_document, self._ppl_rows(roots_query, optional, learned=learned)):
+        for doc in self._ppl_span_docs(roots_condition, _MAX_ROWS, optional, learned):
             tid = doc.get(_TRACE_ID_FIELD, "")
             newest[tid] = max(newest.get(tid, ""), _ppl.time_key(doc.get(_START_FIELD)))
             current = by_trace.get(tid)
-            # Rows come earliest first: keep the first, unless a parentless one follows.
-            if current is None or (current.get(_PARENT_FIELD) and not doc.get(_PARENT_FIELD)):
+            # Docs come earliest first: keep the first, unless a parentless one follows.
+            if current is None or (_parent_of(current) and not _parent_of(doc)):
                 by_trace[tid] = doc
         # PPL aggregates timestamps to the millisecond: order the traces by
-        # their newest matching span to the nanosecond, as DSL does.
+        # their newest matching span to the nanosecond, ties by trace id
+        # (descending), as DSL does.
         found_ids = [t for t in trace_ids if t in by_trace]
-        found_ids.sort(key=lambda t: newest[t], reverse=True)
+        found_ids.sort(key=lambda t: (newest[t], t), reverse=True)
         return [by_trace[t] for t in found_ids[:limit]]
 
     def find_evaluated_trace_ids(
@@ -726,16 +894,28 @@ class OpenSearchTraceRetriever:
             evaluation_name: Only count results with this name
                 (``gen_ai.evaluation.name``, the ``name`` of ``score()``).
 
+        The ids are looked up ``page_size`` at a time.
+
         Raises:
             Exception: Any other search error (connection, auth, mapping) from
                 the OpenSearch client. It is not turned into an empty set, so
                 a failed lookup never looks like "nothing evaluated" and
                 callers do not re-run judges and write duplicate results.
         """
-        if not trace_ids:
-            return set()
-        if self._query_language == "ppl":
-            return self._ppl_evaluated_trace_ids(trace_ids, evaluator, evaluation_name)
+        wanted = list(dict.fromkeys(trace_ids))
+        found: set[str] = set()
+        # page_size trace ids per request.
+        for i in range(0, len(wanted), self._page_size):
+            chunk = wanted[i : i + self._page_size]
+            if self._query_language == "ppl":
+                found |= self._ppl_evaluated_trace_ids(chunk, evaluator, evaluation_name)
+            else:
+                found |= self._dsl_evaluated_trace_ids(chunk, evaluator, evaluation_name)
+        return found
+
+    def _dsl_evaluated_trace_ids(
+        self, trace_ids: list[str], evaluator: str | None, evaluation_name: str | None
+    ) -> set[str]:
         filters: list[dict] = [
             {"term": {"eventName": EVALUATION_EVENT_NAME}},
             {"terms": {"traceId": trace_ids}},
@@ -759,14 +939,13 @@ class OpenSearchTraceRetriever:
             allow_no_indices=True,
         )
         aggs = resp.get("aggregations", {})
-        wanted = set(trace_ids)
         found = {b["key"] for b in aggs.get("by_trace", {}).get("buckets", [])}
-        return found & wanted
+        return found & set(trace_ids)
 
     def _ppl_evaluated_trace_ids(
         self, trace_ids: list[str], evaluator: str | None, evaluation_name: str | None
     ) -> set[str]:
-        def query(missing: frozenset[str]) -> str | None:
+        def base(missing: frozenset[str]) -> str | None:
             filters = [(_EVENT_NAME_FIELD, EVALUATION_EVENT_NAME)]
             if evaluator:
                 filters.append((_EVALUATOR_FIELD, evaluator))
@@ -778,11 +957,18 @@ class OpenSearchTraceRetriever:
             conditions.append(f"{_TRACE_ID_FIELD} in {_ppl.quote_list(trace_ids)}")
             return (
                 f"{_ppl.source(self._evaluation_index)} | where {' and '.join(conditions)}"
-                f" | stats count() as results by {_TRACE_ID_FIELD} | head {len(trace_ids)}"
+                f" | stats count() as results by {_TRACE_ID_FIELD}"
             )
 
         optional = (_TRACE_ID_FIELD, _EVENT_NAME_FIELD, _EVALUATOR_FIELD, _EVALUATION_NAME_FIELD)
-        rows = self._ppl_rows(query, optional, missing_index_ok=True)
+        rows = self._ppl_paged_aggregates(
+            base,
+            [(_TRACE_ID_FIELD, False)],
+            len(trace_ids),
+            optional,
+            set(),
+            missing_index_ok=True,
+        )
         return {str(r.get(_TRACE_ID_FIELD)) for r in rows} & set(trace_ids)
 
     # --- queries ---
@@ -795,25 +981,32 @@ class OpenSearchTraceRetriever:
         Returns the ids and whether more traces exist than *max_traces*.
         """
         if self._query_language == "ppl":
-            if max_traces <= 0:
-                return [], False
 
-            def query(missing: frozenset[str]) -> str | None:
-                if _CONVERSATION_FIELD in missing:
+            def base(missing: frozenset[str]) -> str | None:
+                fields = [f for f in _CONVERSATION_FIELDS if f not in missing]
+                if not fields:
                     return None  # no span has a conversation id yet
+                match = " or ".join(
+                    f"{_ppl.field(f)} = {_ppl.quote(conversation_id)}" for f in fields
+                )
                 return (
-                    f"{_ppl.source(self._index)}"
-                    f" | where {_ppl.field(_CONVERSATION_FIELD)} = {_ppl.quote(conversation_id)}"
+                    f"{_ppl.source(self._index)} | where {match}"
                     f" | stats min({_ppl.field(_START_FIELD)}) as first_start by {_TRACE_ID_FIELD}"
-                    f" | sort first_start | head {min(max_traces, _MAX_ROWS - 1) + 1}"
                 )
 
-            rows = self._ppl_rows(query, (_CONVERSATION_FIELD,))
+            keys = [("first_start", False), (_TRACE_ID_FIELD, False)]
+            wanted = min(max_traces, _MAX_ROWS - 1) + 1
+            rows = self._ppl_paged_aggregates(base, keys, wanted, _CONVERSATION_FIELDS, set())
             ids = [r[_TRACE_ID_FIELD] for r in rows if r.get(_TRACE_ID_FIELD)]
             return ids[:max_traces], len(ids) > max_traces
         body = {
             "size": 0,
-            "query": {"term": {_CONVERSATION_FIELD: conversation_id}},
+            "query": {
+                "bool": {
+                    "should": [{"term": {f: conversation_id}} for f in _CONVERSATION_FIELDS],
+                    "minimum_should_match": 1,
+                }
+            },
             "aggs": {
                 "by_trace": {
                     "terms": {
@@ -833,44 +1026,194 @@ class OpenSearchTraceRetriever:
     def _query_by_trace_ids(self, trace_ids: list[str], size: int) -> list[dict]:
         if self._query_language == "ppl":
             return self._ppl_spans(f"{_TRACE_ID_FIELD} in {_ppl.quote_list(trace_ids)}", size)
-        body = {
-            "size": size,
-            "query": {"terms": {"traceId": trace_ids}},
-            "sort": [{"startTime": "asc"}],
-        }
-        return self._search(body)
+        return self._dsl_span_docs({"terms": {_TRACE_ID_FIELD: trace_ids}}, size)
 
     def _query_by_trace_id(self, trace_id: str, size: int) -> list[dict]:
         if self._query_language == "ppl":
             return self._ppl_spans(f"{_TRACE_ID_FIELD} = {_ppl.quote(trace_id)}", size)
-        body = {
-            "size": size,
-            "query": {"term": {"traceId": trace_id}},
-            "sort": [{"startTime": "asc"}],
-        }
-        return self._search(body)
+        return self._dsl_span_docs({"term": {_TRACE_ID_FIELD: trace_id}}, size)
 
-    def _search(self, body: dict) -> list[dict]:
-        resp = self._client.search(index=self._index, body=body)
-        return [hit["_source"] for hit in resp.get("hits", {}).get("hits", [])]
+    def _dsl_span_docs(self, query: dict[str, Any], limit: int) -> list[dict]:
+        """Up to *limit* spans matching *query*, earliest first, paged with ``search_after``.
+
+        Sorted by ``(startTime, traceId, spanId)``, the same key as PPL, so
+        the read is not bounded by the index's ``max_result_window``. Pages
+        of ``page_size`` are read until one is empty or *limit* is reached;
+        spans are deduplicated by ``(traceId, spanId)``.
+        """
+        sort = [
+            {_START_FIELD: {"order": "asc", "unmapped_type": "date"}},
+            {_TRACE_ID_FIELD: {"order": "asc", "unmapped_type": "keyword"}},
+            {_SPAN_ID_FIELD: {"order": "asc", "unmapped_type": "keyword"}},
+        ]
+        docs: dict[tuple[str, str], dict] = {}
+        after: list[Any] | None = None
+        while len(docs) < limit:
+            body: dict[str, Any] = {
+                "size": min(self._page_size, limit - len(docs)),
+                "query": query,
+                "sort": sort,
+            }
+            if after is not None:
+                body["search_after"] = after
+            hits = self._client.search(index=self._index, body=body).get("hits", {}).get("hits", [])
+            before = len(docs)
+            for hit in hits:
+                src = hit["_source"]
+                key = (str(src.get(_TRACE_ID_FIELD, "")), str(src.get(_SPAN_ID_FIELD, "")))
+                docs.setdefault(key, src)
+            if not hits or len(docs) == before or "sort" not in hits[-1]:
+                break
+            after = hits[-1]["sort"]
+        return list(docs.values())[:limit]
+
+    def _search_collapsed(self, body: dict[str, Any], limit: int) -> list[dict]:
+        """Up to *limit* hits of a ``collapse`` query, paged with ``from`` / ``size``.
+
+        A collapsed search cannot use ``search_after`` on another field; its
+        limits stay within the result window (``_MAX_ROWS``).
+        """
+        docs: list[dict] = []
+        while len(docs) < limit:
+            size = min(self._page_size, limit - len(docs))
+            resp = self._client.search(
+                index=self._index, body={**body, "from": len(docs), "size": size}
+            )
+            hits = resp.get("hits", {}).get("hits", [])
+            docs.extend(hit["_source"] for hit in hits)
+            if not hits:
+                break
+        return docs[:limit]
 
     def _ppl_spans(self, condition: str, size: int) -> list[dict]:
         """Spans matching a PPL condition, earliest first, as span documents."""
-        if size <= 0:
-            return []
-        query = (
-            f"{_ppl.source(self._index)} | where {condition}"
-            f" | sort {_ppl.field(_START_FIELD)} | head {min(size, _MAX_ROWS)}"
-        )
-        return [_ppl.to_document(r) for r in self._ppl_rows(lambda _missing: query, ())]
+        return self._ppl_span_docs(lambda _missing: condition, min(size, _MAX_ROWS), (), set())
+
+    def _ppl_span_docs(
+        self,
+        build: Callable[[frozenset[str]], str | None],
+        limit: int,
+        optional_fields: tuple[str, ...],
+        learned: set[str],
+    ) -> list[dict]:
+        """Up to *limit* spans matching ``build(missing)``, earliest first, keyset paged.
+
+        PPL caps every answer at the cluster's ``plugins.query.size_limit``
+        without an error, so a short page may be a cap, not the end: pages of
+        ``page_size`` are read until one comes back empty or *limit* is
+        reached. Spans sort by ``(startTime, traceId, spanId)``; the next page
+        starts after the last span read. The start time is compared as
+        ``cast(startTime as string)``: a timestamp literal compares only to the
+        millisecond, its text to the nanosecond, so no span is skipped or read
+        twice. Spans are also deduplicated by ``(traceId, spanId)``.
+        """
+        span = _ppl.field(_SPAN_ID_FIELD)
+        start_text = f"cast({_ppl.field(_START_FIELD)} as string)"
+        key_fields = (_START_FIELD, _TRACE_ID_FIELD, _SPAN_ID_FIELD)
+        optional = (*optional_fields, *key_fields)
+        sort = f"{_ppl.field(_START_FIELD)}, {_TRACE_ID_FIELD}, {span}"
+        docs: dict[tuple[str, str], dict] = {}
+        after: tuple[str, str, str] | None = None
+        while len(docs) < limit:
+            keyset = None
+            if after is not None:
+                start, trace_id, span_id = (_ppl.quote(v) for v in after)
+                keyset = (
+                    f"({start_text} > {start} or ({start_text} = {start} and "
+                    f"({_TRACE_ID_FIELD} > {trace_id} or "
+                    f"({_TRACE_ID_FIELD} = {trace_id} and {span} > {span_id}))))"
+                )
+            head = min(self._page_size, limit - len(docs))
+
+            def query(
+                missing: frozenset[str], keyset: str | None = keyset, head: int = head
+            ) -> str | None:
+                if any(f in missing for f in key_fields):
+                    return None  # not a span index: no spans
+                condition = build(missing)
+                if condition is None:
+                    return None
+                where = f"({condition})" + (f" and {keyset}" if keyset else "")
+                return f"{_ppl.source(self._index)} | where {where} | sort {sort} | head {head}"
+
+            rows = self._ppl_rows(query, optional, learned=learned)
+            before = len(docs)
+            for row in rows:
+                key = (str(row.get(_TRACE_ID_FIELD, "")), str(row.get(_SPAN_ID_FIELD, "")))
+                docs.setdefault(key, _ppl.to_document(row))
+            last = rows[-1] if rows else {}
+            if len(docs) == before or last.get(_START_FIELD) is None:
+                break  # an empty page, nothing new, or no start time to page on
+            after = (
+                str(last[_START_FIELD]),
+                str(last.get(_TRACE_ID_FIELD, "")),
+                str(last.get(_SPAN_ID_FIELD, "")),
+            )
+        return list(docs.values())[:limit]
+
+    def _ppl_paged_aggregates(
+        self,
+        build_base: Callable[[frozenset[str]], str | None],
+        keys: list[tuple[str, bool]],
+        limit: int,
+        optional_fields: tuple[str, ...],
+        learned: set[str],
+        *,
+        having: str | None = None,
+        missing_index_ok: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Up to *limit* rows of a ``stats ... by`` query, keyset paged on *keys*.
+
+        *keys* are ``(column, descending)`` pairs, the last one unique per
+        row (``traceId``). The aggregated values are what the keyset compares,
+        at the precision PPL computes them, so no row is skipped or read
+        twice; rows are also deduplicated on the last key. Pages are read
+        until one is empty or *limit* is reached (a short page may be the
+        cluster's ``plugins.query.size_limit``).
+        """
+        sort = ", ".join(f"- {name}" if desc else name for name, desc in keys)
+        rows: list[dict[str, Any]] = []
+        seen: set[Any] = set()
+        last: dict[str, Any] | None = None
+        while len(rows) < limit:
+            conditions = [having] if having else []
+            if last is not None:
+                if any(last.get(name) is None for name, _ in keys):
+                    break  # a null key cannot be paged past
+                conditions.append(_keyset_after(keys, last))
+            tail = f" | where {' and '.join(conditions)}" if conditions else ""
+            head = min(self._page_size, limit - len(rows))
+
+            def query(missing: frozenset[str], tail: str = tail, head: int = head) -> str | None:
+                if _START_FIELD in missing or _TRACE_ID_FIELD in missing:
+                    return None  # not a span (or result) index
+                base = build_base(missing)
+                if base is None:
+                    return None
+                return f"{base}{tail} | sort {sort} | head {head}"
+
+            page = self._ppl_rows(
+                query,
+                (*optional_fields, _START_FIELD, _TRACE_ID_FIELD),
+                learned=learned,
+                missing_index_ok=missing_index_ok,
+            )
+            fresh = [r for r in page if r.get(keys[-1][0]) not in seen]
+            if not fresh:
+                break
+            for row in fresh[: limit - len(rows)]:
+                seen.add(row.get(keys[-1][0]))
+                rows.append(row)
+            last = page[-1]
+        return rows
 
     def _ppl_rows(
         self,
         build: Callable[[frozenset[str]], str | None],
         optional_fields: tuple[str, ...],
         *,
+        learned: set[str],
         missing_index_ok: bool = False,
-        learned: set[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Run the PPL query ``build(missing)`` and return its rows.
 
@@ -884,7 +1227,7 @@ class OpenSearchTraceRetriever:
         """
         from opensearchpy.exceptions import TransportError
 
-        missing: frozenset[str] = frozenset(learned or ())
+        missing: frozenset[str] = frozenset(learned)
         while True:
             query = build(missing)
             if query is None:
@@ -898,18 +1241,12 @@ class OpenSearchTraceRetriever:
                 name = _ppl.missing_field(body)
                 if name in optional_fields and name not in missing:
                     missing = missing | {name}
-                    if learned is not None:
-                        learned.add(name)
+                    learned.add(name)
                     continue
                 if missing_index_ok and _ppl.is_index_not_found(body):
                     return []
-                if _ppl.is_ppl_unavailable(body):
-                    raise RuntimeError(
-                        "OpenSearchTraceRetriever reads with PPL by default, but this "
-                        f"cluster does not serve POST {_ppl.PPL_PATH} (the SQL plugin is "
-                        "not installed or not enabled). Install the SQL plugin, or pass "
-                        'query_language="dsl" to read with the _search API.'
-                    ) from e
+                if _ppl.is_ppl_unavailable(e.status_code, body):
+                    raise RuntimeError(MISSING_PPL_MESSAGE) from e
                 raise
             return _ppl.rows(resp)
 

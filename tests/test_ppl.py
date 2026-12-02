@@ -16,6 +16,8 @@ from opensearch_genai_observability_sdk_py import _ppl
 from opensearch_genai_observability_sdk_py import retrieval as retrieval_mod
 from opensearch_genai_observability_sdk_py.retrieval import OpenSearchTraceRetriever
 
+from .ppl_fake import FakePpl
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -166,7 +168,7 @@ class TestPplHelpers:
         ]
         assert _ppl.rows({}) == []
 
-    def test_to_document_matches_source_shape(self):
+    def test_ut_ret_029_to_document_matches_source_shape(self):
         doc = _ppl.to_document(_span_row())
         assert doc["startTime"] == "2026-12-02T00:35:01.490194281Z"
         assert doc["endTime"] == "2026-12-02T00:35:02Z"
@@ -257,7 +259,7 @@ class TestPplHelpers:
 
 
 class TestQueryLanguage:
-    def test_default_is_ppl(self):
+    def test_ut_ret_012_default_is_ppl(self):
         client = unittest.mock.MagicMock()
         client.transport.perform_request.return_value = _resp(["first_start", "traceId"])
         r = OpenSearchTraceRetriever(client=client)
@@ -289,10 +291,16 @@ class TestQueryLanguage:
 
 class TestGetTracesPpl:
     def test_conversation_then_full_traces(self, retriever):
-        retriever._ppl_mock.side_effect = [
-            _resp(["first_start", "traceId"], ["2026-12-02 00:00:00", "t1"], ["x", "t2"]),
-            _rows_resp(_span_row("t1", "s1"), _span_row("t2", "s2")),
-        ]
+        fake = FakePpl(
+            aggregates={
+                "first_start": [
+                    {"first_start": "2026-12-02 00:00:00.000", "traceId": "t1"},
+                    {"first_start": "2026-12-02 00:00:01.000", "traceId": "t2"},
+                ]
+            },
+            spans=[_span_row("t1", "s1"), _span_row("t2", "s2")],
+        )
+        retriever._ppl_mock.side_effect = fake
         session = retriever.get_traces("conv'1")
         assert [t.trace_id for t in session.traces] == ["t1", "t2"]
         assert session.truncated is False
@@ -301,53 +309,82 @@ class TestGetTracesPpl:
         assert span.agent_version == "v2"
         assert span.input_messages[0].content == "hi"
         assert span.start_time == "2026-12-02T00:35:01.490194281Z"
-        lookup, fetch = _queries(retriever)
-        assert lookup == (
+        assert fake.queries[0] == (
             "source=`otel-v1-apm-span-*` | where `attributes.gen_ai.conversation.id` = 'conv''1'"
-            " | stats min(`startTime`) as first_start by traceId | sort first_start | head 1001"
+            " or `attributes.conversation_id` = 'conv''1'"
+            " or `attributes.gen_ai.conversation_id` = 'conv''1'"
+            " | stats min(`startTime`) as first_start by traceId"
+            " | sort first_start, traceId | head 1000"  # page_size
         )
-        assert fetch == (
-            "source=`otel-v1-apm-span-*` | where traceId in ('t1', 't2')"
-            " | sort `startTime` | head 10000"
+        # The lookup pages until a page is empty.
+        assert fake.queries[1].endswith(
+            "by traceId | where (`first_start` > '2026-12-02 00:00:01.000' or"
+            " (`first_start` = '2026-12-02 00:00:01.000' and (`traceId` > 't2')))"
+            " | sort first_start, traceId | head 999"  # 1001 wanted, 2 read
+        )
+        assert fake.queries[2] == (
+            "source=`otel-v1-apm-span-*` | where (traceId in ('t1', 't2'))"
+            " | sort `startTime`, traceId, `spanId` | head 1000"
         )
 
     def test_conversation_lookup_is_bounded(self, retriever):
-        retriever._ppl_mock.side_effect = [
-            _resp(["first_start", "traceId"], ["a", "t1"], ["b", "t2"], ["c", "t3"]),
-            _rows_resp(_span_row("t1"), _span_row("t2", "s2")),
-        ]
+        rows = [{"first_start": f"2026-12-02 00:00:0{i}.000", "traceId": f"t{i}"} for i in range(4)]
+        fake = FakePpl(aggregates={"first_start": rows}, spans=[_span_row("t0"), _span_row("t1")])
+        retriever._ppl_mock.side_effect = fake
         session = retriever.get_traces("conv", max_traces=2)
         assert session.truncated is True
-        assert "head 3" in _queries(retriever)[0]
-        assert "('t1', 't2')" in _queries(retriever)[1]
+        assert fake.queries[0].endswith("| head 3")
+        assert "('t0', 't1')" in fake.queries[1]
 
     def test_no_conversation_falls_back_to_trace_id(self, retriever):
-        retriever._ppl_mock.side_effect = [
-            _resp(["first_start", "traceId"]),
-            _rows_resp(_span_row("t1")),
-        ]
+        fake = FakePpl(spans=[_span_row("t1")])
+        retriever._ppl_mock.side_effect = fake
         session = retriever.get_traces("t1", max_spans=5)
         assert len(session.traces) == 1
-        assert _queries(retriever)[1] == (
-            "source=`otel-v1-apm-span-*` | where traceId = 't1' | sort `startTime` | head 5"
+        assert fake.queries[1] == (
+            "source=`otel-v1-apm-span-*` | where (traceId = 't1')"
+            " | sort `startTime`, traceId, `spanId` | head 5"
         )
 
-    def test_unmapped_conversation_field_falls_back_to_trace_id(self, retriever):
-        retriever._ppl_mock.side_effect = [
-            _field_error("attributes.gen_ai.conversation.id"),
-            _rows_resp(_span_row("t1")),
-        ]
+    def test_unmapped_conversation_fields_fall_back_to_trace_id(self, retriever):
+        fake = FakePpl(
+            spans=[_span_row("t1")],
+            errors=[
+                _field_error("attributes.gen_ai.conversation.id"),
+                _field_error("attributes.conversation_id"),
+                _field_error("attributes.gen_ai.conversation_id"),
+            ],
+        )
+        retriever._ppl_mock.side_effect = fake
         session = retriever.get_traces("t1")
         assert len(session.traces) == 1
-        assert len(_queries(retriever)) == 2  # no retry of the lookup without the field
+        # Three tries of the lookup, one field fewer each, then the trace id read.
+        assert "attributes.conversation_id" not in fake.queries[2].split("|")[1]
+        assert fake.queries[3].startswith("source=`otel-v1-apm-span-*` | where (traceId = 't1')")
 
-    def test_zero_limits(self, retriever):
-        session = retriever.get_traces("t1", max_spans=0, max_traces=0)
-        assert session.traces == []
+    def test_a_legacy_conversation_field_is_found(self, retriever):
+        fake = FakePpl(
+            aggregates={
+                "first_start": [{"first_start": "2026-12-02 00:00:00.000", "traceId": "t9"}]
+            },
+            spans=[_span_row("t9")],
+            errors=[_field_error("attributes.gen_ai.conversation.id")],
+        )
+        retriever._ppl_mock.side_effect = fake
+        assert [t.trace_id for t in retriever.get_traces("old-conv").traces] == ["t9"]
+        assert fake.queries[1].startswith(
+            "source=`otel-v1-apm-span-*` | where `attributes.conversation_id` = 'old-conv'"
+        )
+
+    @pytest.mark.parametrize("kwargs", [{"max_spans": 0}, {"max_traces": 0}, {"max_spans": True}])
+    def test_ut_ret_025_limits_must_be_positive_integers(self, retriever, kwargs):
+        name = next(iter(kwargs))
+        with pytest.raises(ValueError, match=f"{name} must be a positive integer"):
+            retriever.get_traces("t1", **kwargs)
         retriever._ppl_mock.assert_not_called()
 
     def test_unknown_field_error_of_a_span_query_is_raised(self, retriever):
-        retriever._ppl_mock.side_effect = [_resp(["traceId"]), _field_error("traceId")]
+        retriever._ppl_mock.side_effect = [_resp(["traceId"]), _field_error("attributes.other")]
         with pytest.raises(RequestError):
             retriever.get_traces("t1")
 
@@ -381,73 +418,93 @@ class TestListRootSpansPpl:
         marked_early = _span_row("t1", "early", parent="http", start="2026-12-02 00:00:01")
         parentless = _span_row("t2", "root", start="2026-12-02 00:00:03")
         child_marked = _span_row("t2", "child", parent="root", start="2026-12-02 00:00:04")
-        retriever._ppl_mock.side_effect = [
-            _resp(["latest", "traceId"], ["x", "t2"], ["y", "t1"], ["z", None]),
-            _rows_resp(marked_early, marked_late, parentless, child_marked),
-        ]
+        fake = FakePpl(
+            aggregates={
+                "latest": [
+                    {"latest": "2026-12-02 00:00:04.000", "traceId": "t2"},
+                    {"latest": "2026-12-02 00:00:02.000", "traceId": "t1"},
+                ]
+            },
+            spans=[marked_early, marked_late, parentless, child_marked],
+        )
+        retriever._ppl_mock.side_effect = fake
         roots = retriever.list_root_spans(since=_SINCE, max_results=7)
         assert [(r.trace_id, r.span_id) for r in roots] == [("t2", "root"), ("t1", "early")]
-        traces, spans = _queries(retriever)
-        assert traces == (
+        assert fake.queries[0] == (
             f"source=`otel-v1-apm-span-*` | where {_ROOT_RULE}"
             " and isnull(`attributes.test.suite.run.id`)"
             " and `startTime` >= '2026-12-02 00:00:00.000'"
-            " | stats max(`startTime`) as latest by traceId | sort - latest | head 7"
+            " | stats max(`startTime`) as latest by traceId | sort - latest, - traceId | head 7"
         )
-        assert spans == (
-            f"source=`otel-v1-apm-span-*` | where {_ROOT_RULE}"
+        spans = [q for q in fake.queries if "| stats " not in q]
+        assert spans[0] == (
+            f"source=`otel-v1-apm-span-*` | where ({_ROOT_RULE}"
             " and isnull(`attributes.test.suite.run.id`)"
-            " and traceId in ('t2', 't1') | sort `startTime` | head 10000"
+            " and traceId in ('t2', 't1')) | sort `startTime`, traceId, `spanId` | head 1000"
         )
 
-    def test_traces_are_ordered_by_newest_span_to_the_nanosecond(self, retriever):
+    def test_ut_ret_022_traces_are_ordered_by_newest_span_to_the_nanosecond(self, retriever):
         """PPL stats round to the millisecond: the order comes from the spans."""
-        a = _span_row("ta", "a", start="2026-12-02 00:00:00.000000001")
-        b = _span_row("tb", "b", start="2026-12-02 00:00:00.000000002")
-        retriever._ppl_mock.side_effect = [
-            _resp(["latest", "traceId"], ["2026-12-02 00:00:00", "ta"], ["2026-12-02", "tb"]),
-            _rows_resp(a, b),
-        ]
+        fake = FakePpl(
+            aggregates={
+                "latest": [
+                    {"latest": "2026-12-02 00:00:00.000", "traceId": "ta"},
+                    {"latest": "2026-12-02 00:00:00.000", "traceId": "tb"},
+                ]
+            },
+            spans=[
+                _span_row("ta", "a", start="2026-12-02 00:00:00.000000001"),
+                _span_row("tb", "b", start="2026-12-02 00:00:00.000000002"),
+            ],
+        )
+        retriever._ppl_mock.side_effect = fake
         roots = retriever.list_root_spans(since=_SINCE)
         assert [r.trace_id for r in roots] == ["tb", "ta"]
 
     def test_millisecond_ties_are_cut_to_the_nanosecond(self, retriever):
         """A full page fetches every trace tied with its last one at that millisecond."""
-        a = _span_row("ta", "a", start="2026-12-02 00:00:00.000000001")
-        b = _span_row("tb", "b", start="2026-12-02 00:00:00.000000002")
-        retriever._ppl_mock.side_effect = [
-            _resp(["latest", "traceId"], ["2026-12-02 00:00:00", "ta"]),
-            _resp(["latest", "traceId"], ["2026-12-02 00:00:00", "ta"], ["2026-12-02", "tb"]),
-            _rows_resp(a, b),
-        ]
+        fake = FakePpl(
+            aggregates={
+                "latest": [
+                    {"latest": "2026-12-02 00:00:00.000", "traceId": "ta"},
+                    {"latest": "2026-12-02 00:00:00.000", "traceId": "tb"},
+                ]
+            },
+            spans=[
+                _span_row("ta", "a", start="2026-12-02 00:00:00.000000001"),
+                _span_row("tb", "b", start="2026-12-02 00:00:00.000000002"),
+            ],
+        )
+        retriever._ppl_mock.side_effect = fake
         (root,) = retriever.list_root_spans(since=_SINCE, max_results=1)
         assert root.trace_id == "tb"
-        first, ties, _spans = _queries(retriever)
-        assert first.endswith("| sort - latest | head 1")
-        assert ties.endswith(
-            "by traceId | where latest >= '2026-12-02 00:00:00' | sort - latest | head 10000"
+        assert fake.queries[0].endswith("| sort - latest, - traceId | head 1")
+        assert fake.queries[1].endswith(
+            "by traceId | where latest = '2026-12-02 00:00:00.000' | sort - traceId | head 1000"
         )
 
     def test_full_page_without_a_timestamp_is_not_refetched(self, retriever):
-        retriever._ppl_mock.side_effect = [
-            _resp(["latest", "traceId"], [None, "ta"]),
-            _rows_resp(_span_row("ta")),
-        ]
+        fake = FakePpl(
+            aggregates={"latest": [{"latest": None, "traceId": "ta"}]}, spans=[_span_row("ta")]
+        )
+        retriever._ppl_mock.side_effect = fake
         assert [r.trace_id for r in retriever.list_root_spans(since=_SINCE, max_results=1)] == [
             "ta"
         ]
-        assert len(_queries(retriever)) == 2
+        assert sum("| stats " in q for q in fake.queries) == 1
 
-    def test_parentless_root_after_marked_span_wins(self, retriever):
-        marked = _span_row("t1", "marked", parent="x", start="2026-12-02 00:00:01")
-        root = _span_row("t1", "root", start="2026-12-02 00:00:02")
-        retriever._ppl_mock.side_effect = [
-            _resp(["latest", "traceId"], ["x", "t1"]),
-            _rows_resp(marked, root),
-        ]
+    def test_ut_ret_021_parentless_root_after_marked_span_wins(self, retriever):
+        fake = FakePpl(
+            aggregates={"latest": [{"latest": "2026-12-02 00:00:02.000", "traceId": "t1"}]},
+            spans=[
+                _span_row("t1", "marked", parent="x", start="2026-12-02 00:00:01"),
+                _span_row("t1", "root", start="2026-12-02 00:00:02"),
+            ],
+        )
+        retriever._ppl_mock.side_effect = fake
         assert [r.span_id for r in retriever.list_root_spans(since=_SINCE)] == ["root"]
 
-    def test_filters(self, retriever):
+    def test_ut_ret_020_filters(self, retriever):
         retriever._ppl_mock.return_value = _resp(["latest", "traceId"])
         retriever.list_root_spans(
             since=_SINCE,
@@ -460,25 +517,27 @@ class TestListRootSpansPpl:
         assert "`attributes.gen_ai.agent.name` in ('travel''planner')" in query
         assert "test.suite.run.id" not in query
 
-    def test_unmapped_fields_are_dropped_one_by_one(self, retriever):
-        retriever._ppl_mock.side_effect = [
-            _field_error("attributes.derived.gen_ai.is_root"),
-            _field_error("attributes.test.suite.run.id"),
-            _resp(["latest", "traceId"], ["x", "t1"]),
-            _rows_resp(_span_row("t1")),
-        ]
+    def test_ut_ret_028_unmapped_fields_are_dropped_one_by_one(self, retriever):
+        fake = FakePpl(
+            aggregates={"latest": [{"latest": "2026-12-02 00:00:00.000", "traceId": "t1"}]},
+            spans=[_span_row("t1")],
+            errors=[
+                _field_error("attributes.derived.gen_ai.is_root"),
+                _field_error("attributes.test.suite.run.id"),
+            ],
+        )
+        retriever._ppl_mock.side_effect = fake
         roots = retriever.list_root_spans(since=_SINCE)
         assert [r.span_id for r in roots] == ["s1"]
-        queries = _queries(retriever)
+        queries = fake.queries
         assert "is_root" in queries[0]
         assert "is_root" not in queries[1] and "test.suite.run.id" in queries[1]
         assert "is_root" not in queries[2] and "test.suite.run.id" not in queries[2]
         assert queries[2].startswith(
             "source=`otel-v1-apm-span-*` | where ((`parentSpanId` = '' and"
         )
-        # Step 2 starts from the fields step 1 found missing.
-        assert "is_root" not in queries[3] and "test.suite.run.id" not in queries[3]
-        assert len(queries) == 4
+        # Later pages and step 2 start from the fields step 1 found missing.
+        assert not any("is_root" in q or "test.suite.run.id" in q for q in queries[3:])
 
     def test_unmapped_operation_keeps_the_marker_branch(self, retriever):
         retriever._ppl_mock.side_effect = [
@@ -527,7 +586,10 @@ class TestListRootSpansPpl:
         with pytest.raises(RequestError):
             retriever.list_root_spans(since=_SINCE, exclude_test_runs=True)
 
-    def test_default_since_and_max_results_cap(self, retriever):
+    def test_ut_ret_030_default_since_and_max_results_cap(self):
+        client = unittest.mock.MagicMock()
+        retriever = OpenSearchTraceRetriever(client=client, page_size=10000)
+        retriever._ppl_mock = client.transport.perform_request
         retriever._ppl_mock.return_value = _resp(["latest", "traceId"])
         retriever.list_root_spans(max_results=50000)
         (query,) = _queries(retriever)
@@ -542,22 +604,28 @@ class TestListRootSpansPpl:
 
 class TestFindEvaluatedPpl:
     def test_query_and_result(self, retriever):
-        retriever._ppl_mock.return_value = _resp(
-            ["results", "traceId"], [2, "t1"], [1, "other"], [1, None]
+        fake = FakePpl(
+            aggregates={
+                "results": [
+                    {"results": 2, "traceId": "t1"},
+                    {"results": 1, "traceId": "other"},
+                ]
+            }
         )
+        retriever._ppl_mock.side_effect = fake
         found = retriever.find_evaluated_trace_ids(
             ["t1", "t2"], evaluator="judge", evaluation_name="relevance"
         )
         assert found == {"t1"}
-        (query,) = _queries(retriever)
-        assert query == (
+        assert fake.queries[0] == (
             "source=`otel-v1-genai-evaluation*` | where `eventName` = 'gen_ai.evaluation.result'"
             " and `attributes.opensearch.gen_ai.evaluation.evaluator.name` = 'judge'"
             " and `attributes.gen_ai.evaluation.name` = 'relevance'"
-            " and traceId in ('t1', 't2') | stats count() as results by traceId | head 2"
+            " and traceId in ('t1', 't2') | stats count() as results by traceId"
+            " | sort traceId | head 2"
         )
 
-    def test_missing_index_is_nothing_evaluated(self, retriever):
+    def test_ut_ret_027_missing_index_is_nothing_evaluated(self, retriever):
         retriever._ppl_mock.side_effect = _index_error()
         assert retriever.find_evaluated_trace_ids(["t1"]) == set()
 
@@ -574,7 +642,7 @@ class TestFindEvaluatedPpl:
         retriever._ppl_mock.side_effect = [_field_error(field)]
         assert retriever.find_evaluated_trace_ids(["t1"], **kwargs) == set()
 
-    def test_other_errors_are_raised(self, retriever):
+    def test_ut_ret_031_other_errors_are_raised(self, retriever):
         retriever._ppl_mock.side_effect = RequestError(400, "bad", {"error": "syntax error"})
         with pytest.raises(RequestError):
             retriever.find_evaluated_trace_ids(["t1"])
@@ -606,14 +674,20 @@ class TestNoPplEndpoint:
         ],
         ids=["get_traces", "list_root_spans", "find_evaluated_trace_ids"],
     )
-    def test_points_to_dsl(self, retriever, read):
+    def test_ut_ret_013_points_to_dsl(self, retriever, read):
         retriever._ppl_mock.side_effect = _NO_PPL
-        with pytest.raises(RuntimeError, match='query_language="dsl"') as info:
+        with pytest.raises(RuntimeError) as info:
             read(retriever)
-        assert "SQL plugin" in str(info.value)
+        assert str(info.value) == (
+            "OpenSearch has no PPL endpoint (/_plugins/_ppl). Install the SQL plugin, "
+            'or pass query_language="dsl"'
+        )
         assert info.value.__cause__ is _NO_PPL
 
     def test_detection(self):
-        assert _ppl.is_ppl_unavailable(_NO_PPL.info)
-        assert not _ppl.is_ppl_unavailable({"error": "no handler found for uri [/_search]"})
-        assert not _ppl.is_ppl_unavailable({"error": {"code": "INDEX_NOT_FOUND"}})
+        assert _ppl.is_ppl_unavailable(400, _NO_PPL.info)
+        assert _ppl.is_ppl_unavailable(405, "No handler found for uri [/_plugins/_ppl]")
+        assert _ppl.is_ppl_unavailable(404, "Not Found")  # a proxy without the route
+        assert not _ppl.is_ppl_unavailable(404, {"error": {"code": "INDEX_NOT_FOUND"}})
+        assert not _ppl.is_ppl_unavailable(400, {"error": {"code": "FIELD_NOT_FOUND"}})
+        assert not _ppl.is_ppl_unavailable(500, "no handler found for uri")
