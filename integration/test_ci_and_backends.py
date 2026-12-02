@@ -226,33 +226,35 @@ def plain(plain_indices, request) -> OpenSearchTraceRetriever:
 
 
 class TestIndicesWithoutNewerFields:
-    def test_roots_without_marker_or_test_run_fields(self, plain_indices, plain):
+    def test_it_ret_020_roots_without_marker_or_test_run_fields(self, plain_indices, plain):
         roots = plain.list_root_spans(since=plain_indices["since"])
         assert [r.trace_id for r in roots] == [plain_indices["traces"]["agent"]]
         assert roots[0].name == "invoke_agent legacy"
         assert plain.list_root_spans(since=plain_indices["since"], exclude_test_runs=False)
 
-    def test_agent_name_filter_on_an_index_without_agent_names(self, plain_indices, plain):
+    def test_it_ret_021_agent_name_filter_on_an_index_without_agent_names(
+        self, plain_indices, plain
+    ):
         assert plain.list_root_spans(since=plain_indices["since"], agent_name="legacy") == []
 
-    def test_service_filter(self, plain_indices, plain):
+    def test_it_ret_022_service_filter(self, plain_indices, plain):
         since = plain_indices["since"]
         assert len(plain.list_root_spans(since=since, services=["plain-svc"])) == 1
         assert plain.list_root_spans(since=since, services=["other"]) == []
 
-    def test_conversation_lookup(self, plain_indices, plain):
+    def test_it_ret_023_conversation_lookup(self, plain_indices, plain):
         session = plain.get_traces(f"legacy-{plain_indices['uid']}")
         assert [t.trace_id for t in session.traces] == [plain_indices["traces"]["agent"]]
         assert len(session.traces[0].spans) == 2
 
-    def test_evaluation_index_without_evaluator_names(self, plain_indices, plain):
+    def test_it_ret_024_evaluation_index_without_evaluator_names(self, plain_indices, plain):
         agent_trace = plain_indices["traces"]["agent"]
         assert plain.find_evaluated_trace_ids([agent_trace]) == {agent_trace}
         assert plain.find_evaluated_trace_ids([agent_trace], evaluator="judge") == set()
         assert plain.find_evaluated_trace_ids([agent_trace], evaluation_name="x") == set()
 
 
-def test_an_index_with_no_genai_fields_at_all():
+def test_it_ret_025_an_index_with_no_genai_fields_at_all():
     """PPL on an index that has no GenAI field: nothing matches, nothing fails."""
     index = f"sdkpy-it-bare-{uuid.uuid4().hex[:12]}"
     mapping = {"traceId": {"type": "keyword"}, "parentSpanId": {"type": "keyword"}}

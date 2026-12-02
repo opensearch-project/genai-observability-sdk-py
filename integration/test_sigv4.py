@@ -102,7 +102,7 @@ def test_it_sig_001_register_signs_traces_and_logs(
     _assert_signed(collector_proxy, expected_service, {"/v1/traces", "/v1/logs"})
 
 
-def test_signed_exporters_passed_to_register(sdk, service, uid, collector_proxy):
+def test_it_sig_005_signed_exporters_passed_to_register(sdk, service, uid, collector_proxy):
     sdk(
         exporter=AWSSigV4OTLPExporter(
             endpoint=f"{collector_proxy.url}/v1/traces", service="osis", region=REGION
@@ -117,7 +117,7 @@ def test_signed_exporters_passed_to_register(sdk, service, uid, collector_proxy)
     _assert_signed(collector_proxy, "osis", {"/v1/traces", "/v1/logs"})
 
 
-def test_a_wrong_secret_is_rejected(sdk, uid, monkeypatch, collector_proxy):
+def test_it_sig_006_a_wrong_secret_is_rejected(sdk, uid, monkeypatch, collector_proxy):
     """The proxy really verifies: a signature made with another secret fails."""
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "not-the-secret")
     sdk(endpoint=collector_proxy.url, sigv4={"service": "osis"}, batch=False)
@@ -127,14 +127,16 @@ def test_a_wrong_secret_is_rejected(sdk, uid, monkeypatch, collector_proxy):
     assert {r.reason for r in collector_proxy.requests_seen} == {"bad signature"}
 
 
-def test_an_unsigned_request_is_rejected(sdk, uid, collector_proxy):
+def test_it_sig_007_an_unsigned_request_is_rejected(sdk, uid, collector_proxy):
     sdk(endpoint=collector_proxy.url, batch=False)
     _send(uid)
     assert {r.reason for r in collector_proxy.requests_seen} == {"no SigV4 Authorization header"}
 
 
 @pytest.mark.parametrize("language", ["dsl", "ppl"])
-def test_retriever_signs_its_reads(sdk, service, uid, opensearch_proxy, fake_aws, language):
+def test_it_sig_008_retriever_signs_its_reads(
+    sdk, service, uid, opensearch_proxy, fake_aws, language
+):
     sdk(endpoint=OTLP_HTTP_URL, batch=False)
     trace_id = _send(uid)
     wait_for_spans(service, 1)
@@ -184,7 +186,7 @@ def test_it_sig_003_retriever_aws_sigv4_object_for_aoss(sdk, service, uid, opens
     }
 
 
-def test_an_unsigned_retriever_is_rejected(opensearch_proxy):
+def test_it_sig_009_an_unsigned_retriever_is_rejected(opensearch_proxy):
     from opensearchpy.exceptions import AuthorizationException
 
     retriever = OpenSearchTraceRetriever(host=opensearch_proxy.url, query_language="dsl")

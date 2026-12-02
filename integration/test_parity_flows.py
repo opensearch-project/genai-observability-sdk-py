@@ -40,7 +40,7 @@ from opensearch_genai_observability_sdk_py import (
 RUN = "attributes.test.suite.run.id"
 
 
-def test_same_run_id_reports_into_one_run(sdk, uid):
+def test_it_run_001_same_run_id_reports_into_one_run(sdk, uid):
     sdk(batch=False)
     run_id = f"shared-run-{uid}"
     for shard in ("a", "b"):
@@ -56,7 +56,7 @@ def test_same_run_id_reports_into_one_run(sdk, uid):
     assert {d["attributes"]["test.case.id"] for d in docs} == {"a-case", "b-case"}
 
 
-def test_server_span_with_a_remote_parent_is_the_case_root(sdk, service, uid):
+def test_it_run_002_server_span_with_a_remote_parent_is_the_case_root(sdk, service, uid):
     """An HTTP handler in a case: its server span (remote parent) is stamped and parents results."""
     sdk(batch=False)
     tracer = trace.get_tracer("integration.http")
@@ -79,7 +79,7 @@ def test_server_span_with_a_remote_parent_is_the_case_root(sdk, service, uid):
     assert event["spanId"] == span["spanId"]
 
 
-def test_run_labels_capped_and_blank_left_out(sdk, uid):
+def test_it_run_003_run_labels_capped_and_blank_left_out(sdk, uid):
     sdk(batch=False)
     with Benchmark(name=f"labels-{uid}", run_name="   ", run_description="d" * 2000) as bench:
         bench.log(input="q", scores={"x": 1.0})
@@ -89,7 +89,7 @@ def test_run_labels_capped_and_blank_left_out(sdk, uid):
     assert len(event["attributes"]["opensearch.test.suite.run.description"]) == 1024
 
 
-def test_enable_logs_false_exports_spans_only(sdk, service, uid):
+def test_it_trn_005_enable_logs_false_exports_spans_only(sdk, service, uid):
     sdk(batch=False, enable_logs=False)
 
     @observe(name="spans_only", op=Op.INVOKE_AGENT)
@@ -107,7 +107,7 @@ def test_enable_logs_false_exports_spans_only(sdk, service, uid):
     )
 
 
-def test_a_provider_the_app_built_is_stamped(uid):
+def test_it_run_004_a_provider_the_app_built_is_stamped(uid):
     """No register(): evaluate() adds its stamping to the application's own provider."""
     reset_otel()
     service = f"sdkpy-it-own-{uid}"
@@ -132,7 +132,7 @@ def test_a_provider_the_app_built_is_stamped(uid):
 
 
 @pytest.mark.parametrize("language", ["ppl", "dsl"])
-def test_the_logs_index_has_no_roots_traces_or_results(language):
+def test_it_ret_027_the_logs_index_has_no_roots_traces_or_results(language):
     retriever = OpenSearchTraceRetriever(
         host=OPENSEARCH_URL, index=LOGS_INDEX, evaluation_index=LOGS_INDEX, query_language=language
     )
@@ -202,7 +202,7 @@ def test_it_ret_019_parentless_root_wins_over_an_earlier_marked_span(language):
         requests.delete(f"{OPENSEARCH_URL}/{index}", timeout=30)
 
 
-def test_a_minimize_rule_fails_a_value_above_the_threshold(sdk, uid):
+def test_it_evl_011_a_minimize_rule_fails_a_value_above_the_threshold(sdk, uid):
     sdk(batch=False)
     score(f"latency-{uid}", 3.0, trace_id=uuid.uuid4().hex, direction="minimize", threshold=2.0)
     flush()

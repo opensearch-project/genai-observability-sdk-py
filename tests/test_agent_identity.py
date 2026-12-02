@@ -52,7 +52,7 @@ class TestResolveAgent:
         assert agent_defaults() == ("travel_planner", "v3")
         assert resolve_agent() == {NAME: "travel_planner", VERSION: "v3"}
 
-    def test_explicit_beats_span_beats_default(self):
+    def test_ut_agt_001_explicit_beats_span_beats_default(self):
         set_agent_defaults("default_agent", "v1")
         tracer = trace.get_tracer("t")
         with tracer.start_as_current_span("invoke_agent", attributes={NAME: "span_agent"}) as span:
@@ -165,7 +165,7 @@ class TestEvaluate:
         assert events(EVALUATION)[0][NAME] == "support_bot"
         assert events(EVALUATION)[0][VERSION] == "v1"
 
-    def test_each_case_reports_its_own_agent(self, events):
+    def test_ut_agt_002_each_case_reports_its_own_agent(self, events):
         tracer = trace.get_tracer("agent")
         agents = iter(["a1", "a2"])
 

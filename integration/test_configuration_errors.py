@@ -49,18 +49,18 @@ def _fresh_globals():
         ),
     ],
 )
-def test_register_rejects(kwargs, message):
+def test_it_cfg_001_register_rejects(kwargs, message):
     with pytest.raises(ValueError, match=message):
         register(auto_instrument=False, **kwargs)
 
 
-def test_env_base_url_with_signal_path_is_rejected(monkeypatch):
+def test_it_cfg_002_env_base_url_with_signal_path_is_rejected(monkeypatch):
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", f"{OTLP_HTTP_URL}/v1/logs")
     with pytest.raises(ValueError, match="OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"):
         register(auto_instrument=False)
 
 
-def test_sigv4_needs_credentials_and_a_region(monkeypatch, tmp_path):
+def test_it_cfg_003_sigv4_needs_credentials_and_a_region(monkeypatch, tmp_path):
     for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIDSDKPYINTEGRATION")
@@ -78,7 +78,7 @@ def test_sigv4_needs_credentials_and_a_region(monkeypatch, tmp_path):
         register(endpoint=OTLP_HTTP_URL, sigv4={"region": "us-east-1"}, auto_instrument=False)
 
 
-def test_custom_exporter_without_a_logs_destination_warns(caplog):
+def test_it_cfg_004_custom_exporter_without_a_logs_destination_warns(caplog):
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
     caplog.set_level(logging.WARNING)
@@ -87,7 +87,7 @@ def test_custom_exporter_without_a_logs_destination_warns(caplog):
     provider.shutdown()
 
 
-def test_existing_logger_provider_is_reused(caplog):
+def test_it_cfg_005_existing_logger_provider_is_reused(caplog):
     from opentelemetry import _logs
     from opentelemetry.sdk._logs import LoggerProvider
 
@@ -109,7 +109,7 @@ def test_existing_logger_provider_is_reused(caplog):
         ({"client_options": {"hosts": ["x"]}}, "client_options cannot set hosts"),
     ],
 )
-def test_retriever_rejects(kwargs, message):
+def test_it_cfg_006_retriever_rejects(kwargs, message):
     with pytest.raises(ValueError, match=message):
         OpenSearchTraceRetriever(host=OPENSEARCH_URL, **kwargs)
 
@@ -124,7 +124,7 @@ def test_it_ret_017_retriever_with_a_configured_client():
         OpenSearchTraceRetriever(host=OPENSEARCH_URL, client=client, timeout=5)
 
 
-def test_retriever_options_reach_the_client():
+def test_it_cfg_007_retriever_options_reach_the_client():
     retriever = OpenSearchTraceRetriever(
         host=OPENSEARCH_URL,
         query_language="dsl",
@@ -140,7 +140,7 @@ def test_retriever_options_reach_the_client():
     assert ppl.get_traces("sdkpy-it-nobody", max_spans=1, max_traces=1).traces == []
 
 
-def test_retriever_without_opensearch_py(monkeypatch):
+def test_it_cfg_008_retriever_without_opensearch_py(monkeypatch):
     monkeypatch.setitem(sys.modules, "opensearchpy", None)
     with pytest.raises(ImportError, match="opensearch-py is required"):
         OpenSearchTraceRetriever(host=OPENSEARCH_URL)
@@ -154,12 +154,12 @@ def test_retriever_without_opensearch_py(monkeypatch):
         ({"threshold": "high"}, TypeError),
     ],
 )
-def test_scorer_declarations_are_checked(kwargs, error):
+def test_it_cfg_009_scorer_declarations_are_checked(kwargs, error):
     with pytest.raises(error):
         scorer(**kwargs)
 
 
-def test_benchmark_misuse():
+def test_it_cfg_010_benchmark_misuse():
     with pytest.raises(ValueError, match="run_id must be a non-empty string"):
         Benchmark(name="b", run_id=" ")
     b = Benchmark(name="b")

@@ -50,7 +50,7 @@ def _trace_id() -> str:
     return format(trace.get_current_span().get_span_context().trace_id, "032x")
 
 
-def test_failing_and_unusual_agents(sdk, service):
+def test_it_edge_001_failing_and_unusual_agents(sdk, service):
     sdk(batch=False)
 
     @observe
@@ -146,7 +146,7 @@ class BadName:
         raise RuntimeError("no name")
 
 
-def test_every_score_shape_lands(sdk, uid, caplog):
+def test_it_edge_002_every_score_shape_lands(sdk, uid, caplog):
     sdk(batch=False, agent_name="scored_agent")
     caplog.set_level(logging.WARNING)
     run = f"scores-{uid}"
@@ -214,7 +214,7 @@ def test_every_score_shape_lands(sdk, uid, caplog):
     assert "reserved" in caplog.text
 
 
-def test_scorer_shapes_in_an_offline_run(sdk, service, uid, caplog):
+def test_it_edge_003_scorer_shapes_in_an_offline_run(sdk, service, uid, caplog):
     sdk(batch=False, agent_name="declared_agent", agent_version="9")
     caplog.set_level(logging.WARNING)
 
@@ -319,7 +319,7 @@ def test_scorer_shapes_in_an_offline_run(sdk, service, uid, caplog):
     assert "is not one of" in caplog.text  # the unknown ci_pipeline key
 
 
-def test_benchmark_log_shapes(sdk, uid, caplog):
+def test_it_edge_004_benchmark_log_shapes(sdk, uid, caplog):
     sdk(batch=False)
     caplog.set_level(logging.WARNING)
     with Benchmark(name=f"log-shapes-{uid}", metadata={"test.suite.run.id": "reserved"}) as b:
@@ -349,7 +349,7 @@ def test_benchmark_log_shapes(sdk, uid, caplog):
     assert "invalid trace_id/span_id" in caplog.text
 
 
-def test_evaluate_without_a_tracer_provider():
+def test_it_edge_005_evaluate_without_a_tracer_provider():
     """No register(): evaluate() still runs and returns local results."""
     reset_otel()
     result = evaluate(name="no-provider", task=lambda q: q, data=[{"input": "q"}], scores=[])

@@ -41,7 +41,7 @@ def _ids(record):
 
 
 class TestEventEmission:
-    def test_event_name_is_top_level_field(self, eval_events):
+    def test_ut_sco_001_event_name_is_top_level_field(self, eval_events):
         score(name="relevance", value=0.9)
         lr = _one_event(eval_events).log_record
         assert lr.event_name == "gen_ai.evaluation.result"
@@ -112,11 +112,11 @@ class TestEventParenting:
         assert _ids(rec) == (TRACE_ID, SPAN_ID)
         assert rec.log_record.attributes["opensearch.gen_ai.evaluation.level"] == "span"
 
-    def test_explicit_ids_accept_0x_and_uppercase(self, eval_events):
+    def test_ut_sco_003_explicit_ids_accept_0x_and_uppercase(self, eval_events):
         score(name="accuracy", trace_id="0x" + TRACE_ID.upper(), span_id=SPAN_ID.upper())
         assert _ids(_one_event(eval_events)) == (TRACE_ID, SPAN_ID)
 
-    def test_active_span(self, eval_events):
+    def test_ut_sco_002_active_span(self, eval_events):
         tracer = trace.get_tracer("test")
         with tracer.start_as_current_span("chat gpt-4o") as span:
             score(name="relevance", value=0.92)
@@ -132,7 +132,7 @@ class TestEventParenting:
             score(name="relevance", trace_id=TRACE_ID, span_id=SPAN_ID)
         assert _ids(_one_event(eval_events)) == (TRACE_ID, SPAN_ID)
 
-    def test_trace_only_sets_the_record_trace_id_and_no_span_id(self, eval_events):
+    def test_ut_sco_004_trace_only_sets_the_record_trace_id_and_no_span_id(self, eval_events):
         score(name="relevance", value=0.92, trace_id=TRACE_ID)
         lr = _one_event(eval_events).log_record
         assert format(lr.trace_id, "032x") == TRACE_ID
@@ -168,14 +168,14 @@ class TestEventParenting:
         lr = _one_event(eval_events).log_record
         assert lr.trace_id == 0
 
-    def test_invalid_span_id_falls_back_to_trace_level(self, eval_events):
+    def test_ut_sco_005_invalid_span_id_falls_back_to_trace_level(self, eval_events):
         score(name="test", value=0.5, trace_id=TRACE_ID, span_id="not-hex!")
         lr = _one_event(eval_events).log_record
         assert lr.span_id == 0
         assert format(lr.trace_id, "032x") == TRACE_ID
         assert lr.attributes["opensearch.gen_ai.evaluation.level"] == "trace"
 
-    def test_span_id_without_trace_id_ignored(self, eval_events):
+    def test_ut_sco_006_span_id_without_trace_id_ignored(self, eval_events):
         tracer = trace.get_tracer("test")
         with tracer.start_as_current_span("unrelated"):
             score(name="test", span_id=SPAN_ID)
@@ -250,7 +250,7 @@ class TestEventAttributes:
         assert a["error.type"] == "timeout"
         assert "gen_ai.evaluation.score.value" not in a
 
-    def test_session_level_default(self, eval_events):
+    def test_ut_sco_007_session_level_default(self, eval_events):
         score(name="user_satisfaction", value=0.9, conversation_id="session-456")
         a = _one_event(eval_events).log_record.attributes
         assert a["opensearch.gen_ai.evaluation.level"] == "session"
@@ -272,7 +272,7 @@ class TestEventAttributes:
         a = _one_event(eval_events).log_record.attributes
         assert len(a["gen_ai.evaluation.explanation"]) == 5000
 
-    def test_explanation_safety_cap(self, eval_events):
+    def test_ut_sco_009_explanation_safety_cap(self, eval_events):
         score(name="t", explanation="x" * (EXPLANATION_MAX_CHARS * 2))
         expl = _one_event(eval_events).log_record.attributes["gen_ai.evaluation.explanation"]
         assert len(expl) == EXPLANATION_MAX_CHARS == 8192
@@ -327,7 +327,7 @@ class TestEventAttributes:
         assert "error.type" not in a
         assert caplog.text.count("reserved by the SDK") == 1
 
-    def test_response_conversation_agent_keys_dropped(self, eval_events, caplog):
+    def test_ut_sco_008_response_conversation_agent_keys_dropped(self, eval_events, caplog):
         score(
             name="relevance",
             value=0.9,
@@ -378,7 +378,7 @@ class TestVerdict:
         assert a[LABEL] == "pass"
         assert b[LABEL] == "fail"
 
-    def test_threshold_minimize(self, eval_events):
+    def test_ut_sco_010_threshold_minimize(self, eval_events):
         score(name="latency", value=12.0, threshold=12, direction="minimize")
         score(name="latency", value=12.5, threshold=12, direction="minimize")
         a, b = (r.log_record.attributes for r in eval_events())
@@ -397,7 +397,7 @@ class TestVerdict:
         a = _one_event(eval_events).log_record.attributes
         assert a["gen_ai.evaluation.score.label"] == "pass"
 
-    def test_verdict_wins_and_judge_label_is_kept(self, eval_events, caplog):
+    def test_ut_sco_011_verdict_wins_and_judge_label_is_kept(self, eval_events, caplog):
         score(name="q", value=2.0, threshold=4, label="partially_correct")
         a = _one_event(eval_events).log_record.attributes
         assert a[LABEL] == "fail"
@@ -427,7 +427,7 @@ class TestVerdict:
         assert JUDGE_LABEL not in a
         assert "Warned once" not in caplog.text
 
-    def test_label_verdict_beats_threshold_with_warning(self, eval_events, caplog):
+    def test_ut_sco_012_label_verdict_beats_threshold_with_warning(self, eval_events, caplog):
         score(name="q", value=2.0, threshold=4, label="Pass")
         a = _one_event(eval_events).log_record.attributes
         assert a[LABEL] == "pass"
@@ -525,7 +525,7 @@ class TestResolveVerdict:
 
 
 class TestJudgeContext:
-    def test_judge_context_attributes(self, eval_events):
+    def test_ut_sco_013_judge_context_attributes(self, eval_events):
         score(
             "answer_quality",
             4.0,

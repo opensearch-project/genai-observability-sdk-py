@@ -73,7 +73,7 @@ def kwargs_fn(*, key: str, value: int) -> dict:
 
 
 class TestDecoratorSync:
-    def test_invoke_agent_span(self, exporter):
+    def test_ut_trc_001_invoke_agent_span(self, exporter):
         result = sync_invoke_agent("test")
         assert result == "answer to test"
 
@@ -123,7 +123,7 @@ class TestDecoratorSync:
         assert span.name == "plain_fn"
         assert "gen_ai.operation.name" not in span.attributes
 
-    def test_bare_observe_without_parens(self, exporter):
+    def test_ut_trc_002_bare_observe_without_parens(self, exporter):
         result = bare_observe(5)
         assert result == 10
 
@@ -137,7 +137,7 @@ class TestDecoratorSync:
         spans = exporter.get_finished_spans()
         assert spans[0].name == "bare_observe"
 
-    def test_input_capture(self, exporter):
+    def test_ut_trc_003_input_capture(self, exporter):
         sync_invoke_agent("test query")
         spans = exporter.get_finished_spans()
         span = spans[0]
@@ -172,7 +172,7 @@ class TestDecoratorSync:
         captured = json.loads(span.attributes["gen_ai.input.messages"])
         assert captured == {"key": "x", "value": 99}
 
-    def test_error_sets_span_status(self, exporter):
+    def test_ut_trc_004_error_sets_span_status(self, exporter):
         with pytest.raises(ValueError, match="something went wrong"):
             sync_error_fn()
 
@@ -296,7 +296,7 @@ class TestGenerators:
         assert span.name == "execute_tool gen_tool"
         assert span.attributes["gen_ai.operation.name"] == "execute_tool"
 
-    def test_sync_generator_output(self, exporter):
+    def test_ut_trc_005_sync_generator_output(self, exporter):
         items = list(generator_fn(3))
         assert items == [0, 1, 2]
         span = exporter.get_finished_spans()[0]
@@ -362,7 +362,7 @@ class TestContextManager:
         assert span.name == "plain_block"
         assert "gen_ai.operation.name" not in span.attributes
 
-    def test_context_manager_error(self, exporter):
+    def test_ut_trc_006_context_manager_error(self, exporter):
         with pytest.raises(ValueError, match="ctx error"):
             with observe("error_block", op=Op.CHAT):
                 raise ValueError("ctx error")
@@ -469,7 +469,7 @@ class TestEdgeCases:
         assert len(captured) <= 10_100
         assert "truncated" in captured
 
-    def test_large_output_is_truncated(self, exporter):
+    def test_ut_trc_007_large_output_is_truncated(self, exporter):
         @observe(name="big_output", op=Op.INVOKE_AGENT)
         def big_output_fn() -> str:
             return "y" * 20_000
@@ -493,7 +493,7 @@ class TestEdgeCases:
         spans = exporter.get_finished_spans()
         assert len(spans) == 1
 
-    def test_non_serializable_output_does_not_crash(self, exporter):
+    def test_ut_trc_008_non_serializable_output_does_not_crash(self, exporter):
         @observe(name="non_serial_out", op=Op.INVOKE_AGENT)
         def returns_weird():
             class Weird:
@@ -522,7 +522,7 @@ class TestEdgeCases:
 
 
 class TestNameFrom:
-    def test_name_from_parameter(self, exporter):
+    def test_ut_trc_009_name_from_parameter(self, exporter):
         @observe(op=Op.EXECUTE_TOOL, name_from="tool_name")
         def run_tool(tool_name: str, args: dict) -> str:
             return "result"
@@ -551,7 +551,7 @@ class TestNameFrom:
         span = exporter.get_finished_spans()[0]
         assert span.name == "execute_tool dispatcher"
 
-    def test_name_from_none_value_uses_static_name(self, exporter):
+    def test_ut_trc_010_name_from_none_value_uses_static_name(self, exporter):
         @observe(name="dispatcher", op=Op.EXECUTE_TOOL, name_from="tool_name")
         def run_tool(tool_name: str = None) -> str:
             return "result"
@@ -609,7 +609,7 @@ class TestAgentNameOnlyForAgentOps:
         "op",
         [Op.CHAT, Op.RETRIEVAL, Op.EMBEDDINGS, Op.GENERATE_CONTENT, Op.TEXT_COMPLETION],
     )
-    def test_non_agent_ops_do_not(self, exporter, op):
+    def test_ut_trc_011_non_agent_ops_do_not(self, exporter, op):
         with observe("judge", op=op):
             pass
         attrs = exporter.get_finished_spans()[0].attributes

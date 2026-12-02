@@ -66,7 +66,7 @@ def test_it_ret_015_no_ppl_endpoint_points_to_dsl_which_still_works(sdk, service
         assert dsl.get_traces(trace_id).traces[0].trace_id == trace_id
 
 
-def test_a_tiny_timeout_times_out():
+def test_it_ret_028_a_tiny_timeout_times_out():
     retriever = OpenSearchTraceRetriever(host=OPENSEARCH_URL, timeout=0.0001, max_retries=0)
     with pytest.raises(ConnectionTimeout):
         retriever.list_root_spans(services=["sdkpy-it-nobody"])
@@ -111,7 +111,7 @@ def snake_case_index() -> Iterator[str]:
 
 
 @pytest.mark.parametrize("language", ["ppl", "dsl"])
-def test_snake_case_ids(snake_case_index, language):
+def test_it_ret_029_snake_case_ids(snake_case_index, language):
     retriever = OpenSearchTraceRetriever(
         host=OPENSEARCH_URL, index=snake_case_index, query_language=language
     )
@@ -123,7 +123,7 @@ def test_snake_case_ids(snake_case_index, language):
 
 
 @pytest.mark.parametrize("language", ["ppl", "dsl"])
-def test_conversation_by_the_older_attribute(language):
+def test_it_ret_030_conversation_by_the_older_attribute(language):
     index = f"sdkpy-it-legacy-{uuid.uuid4().hex[:10]}"
     keyword = {"type": "keyword"}
     requests.put(

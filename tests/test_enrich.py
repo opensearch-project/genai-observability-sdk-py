@@ -35,7 +35,7 @@ class TestEnrichInDecorator:
         assert span.attributes["gen_ai.request.model"] == "gpt-4.1"
         assert span.attributes["gen_ai.provider.name"] == "openai"
 
-    def test_token_usage(self, exporter):
+    def test_ut_trc_012_token_usage(self, exporter):
         @observe(name="agent", op=Op.INVOKE_AGENT)
         def fn():
             enrich(input_tokens=1500, output_tokens=200, total_tokens=1700)
@@ -132,7 +132,7 @@ class TestEnrichInDecorator:
         assert span.attributes["destination"] == "Paris"
         assert span.attributes["customer_tier"] == "premium"
 
-    def test_none_values_are_skipped(self, exporter):
+    def test_ut_trc_013_none_values_are_skipped(self, exporter):
         @observe(name="agent", op=Op.INVOKE_AGENT)
         def fn():
             enrich(model="gpt-4.1", provider=None, input_tokens=None)
@@ -180,7 +180,7 @@ class TestEnrichInContextManager:
 
 
 class TestEnrichNoSpan:
-    def test_enrich_without_span_does_not_crash(self, exporter):
+    def test_ut_trc_014_enrich_without_span_does_not_crash(self, exporter):
         # No active span — enrich should silently no-op
         enrich(model="gpt-4.1", input_tokens=100)
         spans = exporter.get_finished_spans()
@@ -193,7 +193,7 @@ class TestEnrichNoSpan:
 
 
 class TestMarkAgentRoot:
-    def test_marks_the_current_span(self, exporter):
+    def test_ut_trc_015_marks_the_current_span(self, exporter):
         @observe(name="planner", op=Op.INVOKE_AGENT)
         def fn():
             mark_agent_root()

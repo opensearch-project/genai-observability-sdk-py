@@ -113,7 +113,7 @@ def test_it_auto_001_openai_calls_are_traced(
     assert (chat_span.input_tokens, chat_span.output_tokens) == (11, 4)
 
 
-def test_register_twice_keeps_the_instrumentation(
+def test_it_auto_002_register_twice_keeps_the_instrumentation(
     sdk, service, openai, fake_openai, uninstrument, caplog
 ):
     sdk(endpoint=OTLP_HTTP_URL, auto_instrument=True, batch=False)
@@ -255,7 +255,7 @@ def fake_instrumentors(tmp_path, monkeypatch):
         sys.modules.pop(name, None)
 
 
-def test_discovered_instrumentors(sdk, service, fake_instrumentors, caplog):
+def test_it_auto_003_discovered_instrumentors(sdk, service, fake_instrumentors, caplog):
     caplog.set_level(logging.DEBUG, logger="opensearch_genai_observability_sdk_py.register")
     sdk(endpoint=OTLP_HTTP_URL, auto_instrument=True, batch=False)
     log = caplog.text

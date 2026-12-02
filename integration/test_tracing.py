@@ -185,7 +185,7 @@ def app() -> Any:
 
 
 class TestStoredSpans:
-    def test_spans_carry_the_genai_attributes(self, app):
+    def test_it_trc_002_spans_carry_the_genai_attributes(self, app):
         by_name = {d["name"]: d for d in app["spans"]}
         chat = by_name["chat gpt-test"]["attributes"]
         assert chat["gen_ai.request.model"] == "gpt-test"
@@ -237,7 +237,7 @@ class TestGetTraces:
         tool = next(s for s in session.traces[0].spans if s.operation_name == "execute_tool")
         assert tool.tool_name == "get_weather"
 
-    def test_by_trace_id(self, app, retriever):
+    def test_it_ret_031_by_trace_id(self, app, retriever):
         session = retriever.get_traces(app["http_trace"])
         assert [t.trace_id for t in session.traces] == [app["http_trace"]]
         names = sorted(s.name for s in session.traces[0].spans)
@@ -257,7 +257,7 @@ class TestGetTraces:
             ("assistant", "event answer")
         ]
 
-    def test_unknown_identifier(self, retriever):
+    def test_it_ret_032_unknown_identifier(self, retriever):
         assert retriever.get_traces(uuid.uuid4().hex).traces == []
 
 
@@ -319,7 +319,7 @@ class TestListRootSpans:
         assert self._roots(app, retriever, since=later) == []
         assert self._roots(app, retriever, since=app["since"])
 
-    def test_other_services(self, app, retriever):
+    def test_it_ret_033_other_services(self, app, retriever):
         assert self._roots(app, retriever, services=[f"{app['service']}-other"]) == []
 
 

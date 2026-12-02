@@ -264,7 +264,7 @@ class TestPplPaging:
 
 class TestIndicesWithoutSpanKeys:
     @pytest.mark.parametrize("missing", ["startTime", "traceId", "spanId"])
-    def test_an_index_without_span_keys_has_no_spans(self, missing):
+    def test_ut_ret_041_an_index_without_span_keys_has_no_spans(self, missing):
         from .test_ppl import _field_error
 
         fake = FakePpl(
@@ -272,7 +272,7 @@ class TestIndicesWithoutSpanKeys:
         )
         assert _ppl_retriever(fake).get_traces("t1").traces == []
 
-    def test_aggregates_without_a_start_time_have_no_rows(self):
+    def test_ut_ret_041_aggregates_without_a_start_time_have_no_rows(self):
         from .test_ppl import _field_error
 
         fake = FakePpl(errors=[_field_error("startTime")])

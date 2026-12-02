@@ -115,7 +115,7 @@ def _queries(retriever) -> list[str]:
 
 
 class TestPplHelpers:
-    def test_quote_escapes_backslash_and_quote(self):
+    def test_ut_ret_039_quote_escapes_backslash_and_quote(self):
         assert _ppl.quote("it's") == "'it''s'"
         assert _ppl.quote("a\\b") == "'a\\\\b'"
         assert _ppl.quote(3) == "'3'"
@@ -362,7 +362,7 @@ class TestGetTracesPpl:
         assert "attributes.conversation_id" not in fake.queries[2].split("|")[1]
         assert fake.queries[3].startswith("source=`otel-v1-apm-span-*` | where (traceId = 't1')")
 
-    def test_a_legacy_conversation_field_is_found(self, retriever):
+    def test_ut_ret_038_a_legacy_conversation_field_is_found(self, retriever):
         fake = FakePpl(
             aggregates={
                 "first_start": [{"first_start": "2026-12-02 00:00:00.000", "traceId": "t9"}]

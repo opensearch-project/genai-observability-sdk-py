@@ -172,7 +172,7 @@ class TestCaseStamping:
         (event,) = results()
         assert format(event.span_id, "016x") == second.span_id
 
-    def test_async_agent(self, exporter, results):
+    def test_ut_ben_024_async_agent(self, exporter, results):
         @observe(name="async_agent", op=Op.INVOKE_AGENT)
         async def async_agent(q):
             await asyncio.sleep(0)

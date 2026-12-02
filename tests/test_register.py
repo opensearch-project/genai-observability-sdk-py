@@ -53,7 +53,7 @@ class TestInferProtocol:
     def test_explicit_http_protobuf_accepted(self):
         assert _infer_protocol("http://localhost:4318/v1/traces", "http/protobuf") == "http"
 
-    def test_contradicting_http_on_grpc_scheme_raises(self):
+    def test_ut_reg_006_contradicting_http_on_grpc_scheme_raises(self):
         """grpc:// unambiguously means gRPC — contradicting it is an error."""
         with pytest.raises(ValueError, match="Conflicting protocol"):
             _infer_protocol("grpc://localhost:4317", "http")
@@ -62,7 +62,7 @@ class TestInferProtocol:
         with pytest.raises(ValueError, match="Conflicting protocol"):
             _infer_protocol("grpcs://localhost:4317", "http/protobuf")
 
-    def test_http_json_raises(self):
+    def test_ut_reg_005_http_json_raises(self):
         with pytest.raises(ValueError, match="http/json.*not supported"):
             _infer_protocol("http://localhost:4318/v1/traces", "http/json")
 
@@ -103,7 +103,7 @@ class TestResolveSignal:
     """Endpoint and protocol resolution per signal."""
 
     @pytest.mark.parametrize("signal", ["traces", "logs"])
-    def test_signal_param_wins(self, signal, clean_otlp_env, monkeypatch):
+    def test_ut_reg_001_signal_param_wins(self, signal, clean_otlp_env, monkeypatch):
         monkeypatch.setenv(f"OTEL_EXPORTER_OTLP_{signal.upper()}_ENDPOINT", "http://env:1/x")
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://base-env:4318")
         assert _resolve(signal, "http://p:1/full", "http://base:4318") == (
@@ -130,7 +130,7 @@ class TestResolveSignal:
         assert _resolve(signal)[0] == "http://env:1/x"
 
     @pytest.mark.parametrize("signal", ["traces", "logs"])
-    def test_base_param_appends_signal_path(self, signal, clean_otlp_env, monkeypatch):
+    def test_ut_reg_002_base_param_appends_signal_path(self, signal, clean_otlp_env, monkeypatch):
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://base-env:4318")
         assert _resolve(signal, None, "http://base:4318/")[0] == f"http://base:4318/v1/{signal}"
 
@@ -249,7 +249,7 @@ class TestBaseValidation:
             ("http://localhost:21890/opentelemetry/v1/traces", "/v1/traces"),
         ],
     )
-    def test_signal_path_in_endpoint_raises(self, base, suffix, clean_otlp_env):
+    def test_ut_reg_003_signal_path_in_endpoint_raises(self, base, suffix, clean_otlp_env):
         message = (
             "endpoint= is the OTLP base URL (e.g. http://host:4318). "
             f"Remove '{suffix}', or pass traces_endpoint= and logs_endpoint=."
@@ -296,7 +296,7 @@ class TestSignalPair:
             ),
         ],
     )
-    def test_one_without_the_other_raises(self, kwargs, match, clean_otlp_env):
+    def test_ut_reg_004_one_without_the_other_raises(self, kwargs, match, clean_otlp_env):
         from opensearch_genai_observability_sdk_py.register import register
 
         with pytest.raises(ValueError, match=match):
@@ -450,7 +450,7 @@ class TestRegister:
         mock_create_grpc.assert_called_once()
 
     @patch.object(_register_mod, "_create_http_exporter")
-    def test_register_sets_service_version(self, mock_create_http):
+    def test_ut_reg_016_register_sets_service_version(self, mock_create_http):
         from opentelemetry.sdk.trace import TracerProvider
 
         from opensearch_genai_observability_sdk_py.register import register
@@ -489,7 +489,7 @@ class TestRegister:
         custom_exporter.export.assert_not_called()  # accepted but not called
 
     @patch.object(_register_mod, "_create_http_exporter")
-    def test_register_passes_headers(self, mock_create_http, monkeypatch):
+    def test_ut_reg_017_register_passes_headers(self, mock_create_http, monkeypatch):
         from opensearch_genai_observability_sdk_py.register import register
 
         monkeypatch.delenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", raising=False)
@@ -552,7 +552,7 @@ class TestCompression:
         assert self._c("traces", value) == value.strip().lower()
 
     @pytest.mark.parametrize("signal", ["traces", "logs"])
-    def test_signal_env_beats_general_env(self, signal, clean_otlp_env, monkeypatch):
+    def test_ut_reg_007_signal_env_beats_general_env(self, signal, clean_otlp_env, monkeypatch):
         monkeypatch.setenv(f"OTEL_EXPORTER_OTLP_{signal.upper()}_COMPRESSION", "gzip")
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_COMPRESSION", "none")
         assert self._c(signal) == "gzip"
@@ -570,7 +570,7 @@ class TestCompression:
         assert self._c(signal, "none") == "none"
 
     @pytest.mark.parametrize("value", ["deflate", "zstd", "br", ""])
-    def test_bad_param_raises(self, value, clean_otlp_env):
+    def test_ut_reg_008_bad_param_raises(self, value, clean_otlp_env):
         from opensearch_genai_observability_sdk_py.register import register
 
         with pytest.raises(ValueError, match="Supported values: 'none', 'gzip'"):
@@ -675,7 +675,7 @@ class TestCreateLogExporter:
         assert isinstance(exp, OTLPLogExporter)
         exp.shutdown()
 
-    def test_grpc_headers_lowercased(self):
+    def test_ut_reg_015_grpc_headers_lowercased(self):
         """gRPC rejects uppercase metadata keys ("Invalid metadata")."""
         assert _register_mod._grpc_headers({"Authorization": "Basic x", "X-Tenant": "t"}) == {
             "authorization": "Basic x",
@@ -903,7 +903,9 @@ class TestRegisterLogs:
         assert _log_target(mock_log).url == "http://base:4318/v1/logs"
 
     @patch.object(_register_mod, "_create_http_exporter")
-    def test_events_flow_and_flush_through_tracer_provider(self, mock_http, fresh_globals):
+    def test_ut_reg_012_events_flow_and_flush_through_tracer_provider(
+        self, mock_http, fresh_globals
+    ):
         from opensearch_genai_observability_sdk_py.register import register
 
         mock_http.return_value = MagicMock()
@@ -941,7 +943,7 @@ class TestRegisterLogs:
         simple.assert_called_once_with(log_exp)
 
     @patch.object(_register_mod, "_create_http_exporter")
-    def test_existing_global_logger_provider_untouched(self, mock_http):
+    def test_ut_reg_010_existing_global_logger_provider_untouched(self, mock_http):
         """conftest installs a global LoggerProvider: register() must reuse it."""
         from opensearch_genai_observability_sdk_py.register import register
 
@@ -966,7 +968,7 @@ class TestRegisterLogs:
             assert _register_mod._global_logger_provider_is_set() is False
 
     @patch.object(_register_mod, "_create_http_exporter")
-    def test_enable_logs_false(self, mock_http, fresh_globals):
+    def test_ut_reg_009_enable_logs_false(self, mock_http, fresh_globals):
         from opensearch_genai_observability_sdk_py.register import register
 
         mock_http.return_value = MagicMock()
@@ -983,7 +985,7 @@ class TestRegisterLogs:
         fresh_globals.assert_not_called()
         mock_log.assert_not_called()
 
-    def test_custom_exporter_without_logs_destination_warns(
+    def test_ut_reg_011_custom_exporter_without_logs_destination_warns(
         self, fresh_globals, clean_otlp_env, caplog
     ):
         from opensearch_genai_observability_sdk_py.register import register
@@ -1102,7 +1104,7 @@ class TestSigV4:
             {"traces_endpoint": "grpcs://c:4317"},
         ],
     )
-    def test_sigv4_rejects_grpc_traces(self, kwargs, fake_aws, clean_otlp_env):
+    def test_ut_reg_013_sigv4_rejects_grpc_traces(self, kwargs, fake_aws, clean_otlp_env):
         from opensearch_genai_observability_sdk_py.register import register
 
         with pytest.raises(ValueError, match="sigv4= signs HTTP requests only"):
@@ -1137,7 +1139,7 @@ class TestSigV4:
         assert _register_mod._sigv4_options(value) == expected
 
     @pytest.mark.parametrize("value", [{"profile": "x"}, "osis"])
-    def test_bad_options(self, value):
+    def test_ut_reg_014_bad_options(self, value):
         with pytest.raises(ValueError, match="sigv4="):
             _register_mod._sigv4_options(value)
 
@@ -1196,7 +1198,7 @@ class TestAutoInstrument:
     def _messages(records, level=None):
         return [r.getMessage() for r in records if level is None or r.levelname == level]
 
-    def test_installed_library_is_instrumented_and_counted(self, caplog):
+    def test_ut_auto_001_installed_library_is_instrumented_and_counted(self, caplog):
         cls = _instrumentor_class(_SATISFIED)
         records = self._run([_FakeEntryPoint("present", lambda: cls)], caplog)
         assert len(cls.calls) == 1
@@ -1237,7 +1239,7 @@ class TestAutoInstrument:
         # BaseInstrumentor.instrument() would have logged "... only instruments ..." at ERROR.
         assert not [r for r in records if r.levelname == "ERROR"]
 
-    def test_import_error_on_load_is_skipped(self, caplog):
+    def test_ut_auto_002_import_error_on_load_is_skipped(self, caplog):
         def load():
             raise ModuleNotFoundError("No module named 'google.genai'")
 
@@ -1279,12 +1281,12 @@ class TestAutoInstrument:
         assert "google_generativeai, vertexai" in warnings_[0]
         assert "No instrumentor packages found" not in warnings_[0]
 
-    def test_no_instrumentor_packages(self, caplog):
+    def test_ut_auto_005_no_instrumentor_packages(self, caplog):
         warnings_ = self._messages(self._run([], caplog), "WARNING")
         assert len(warnings_) == 1
         assert warnings_[0].startswith("No instrumentor packages found")
 
-    def test_already_instrumented_counts_without_instrumenting_again(self, caplog):
+    def test_ut_auto_004_already_instrumented_counts_without_instrumenting_again(self, caplog):
         cls = _instrumentor_class(_SATISFIED)
         cls().instrument()
         records = self._run([_FakeEntryPoint("present", lambda: cls)], caplog)
@@ -1306,7 +1308,7 @@ class TestAutoInstrument:
         assert any("inert: not activated" in m for m in self._messages(records, "DEBUG"))
         assert self._messages(records, "WARNING")[0].startswith("No instrumented libraries found")
 
-    def test_version_conflict_is_a_warning_naming_library_and_version(self, caplog):
+    def test_ut_auto_003_version_conflict_is_a_warning_naming_library_and_version(self, caplog):
         """openai 0.28 installed, instrumentor needs openai >= 1.0: WARNING, not DEBUG."""
         cls = _instrumentor_class(["opentelemetry-api >= 999.0"])
         records = self._run([_FakeEntryPoint("openai", lambda: cls)], caplog)
@@ -1456,7 +1458,7 @@ class TestAutoInstrumentEdges:
             _register_mod._auto_instrument(MagicMock())
         assert any("Skipped instrumentor broken: boom" in r.getMessage() for r in caplog.records)
 
-    def test_instrumentor_whose_instrument_raises_is_skipped(self, caplog):
+    def test_ut_auto_006_instrumentor_whose_instrument_raises_is_skipped(self, caplog):
         class Raises:
             def instrument(self, **kwargs):
                 raise RuntimeError("instrument failed")

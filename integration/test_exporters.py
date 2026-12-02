@@ -134,7 +134,7 @@ GRPC_CONFIGS = [c for c in CONFIGS if c.startswith("grpc")]
 
 
 @pytest.mark.parametrize("config", [c for c in CONFIGS if c not in GRPC_CONFIGS])
-def test_transport_delivers_spans_and_events(config, sdk, service, uid, clean_env):
+def test_it_trn_001_transport_delivers_spans_and_events(config, sdk, service, uid, clean_env):
     _deliver(config, sdk, service, uid, clean_env)
 
 
@@ -144,7 +144,7 @@ def test_it_otlp_001_grpc_export_lands(config, sdk, service, uid, clean_env):
     _deliver(config, sdk, service, uid, clean_env)
 
 
-def test_service_name_from_the_environment(sdk, clean_env):
+def test_it_trn_002_service_name_from_the_environment(sdk, clean_env):
     service = f"sdkpy-it-env-{uuid.uuid4().hex[:8]}"
     clean_env.setenv("OTEL_SERVICE_NAME", service)
     sdk(endpoint=OTLP_HTTP_URL, service_name=None, batch=False)
@@ -152,14 +152,14 @@ def test_service_name_from_the_environment(sdk, clean_env):
     assert wait_for_spans(service, 1)
 
 
-def test_project_name_alias(sdk):
+def test_it_trn_003_project_name_alias(sdk):
     service = f"sdkpy-it-project-{uuid.uuid4().hex[:8]}"
     sdk(endpoint=OTLP_HTTP_URL, service_name=None, project_name=service, batch=False)
     _send_one(uuid.uuid4().hex[:8])
     assert wait_for_spans(service, 1)
 
 
-def test_non_global_provider(sdk, service, uid):
+def test_it_trn_004_non_global_provider(sdk, service, uid):
     """set_global=False: the returned provider exports; no logs pipeline is set up."""
     provider = sdk(endpoint=OTLP_HTTP_URL, set_global=False, batch=False)
     tracer = provider.get_tracer("integration")
@@ -171,7 +171,7 @@ def test_non_global_provider(sdk, service, uid):
     assert doc["traceId"] == trace_id
 
 
-def test_auto_instrument_with_no_instrumentors(sdk, service, caplog):
+def test_it_auto_004_auto_instrument_with_no_instrumentors(sdk, service, caplog):
     """auto_instrument=True with no GenAI instrumentor installed still traces."""
     sdk(endpoint=OTLP_HTTP_URL, auto_instrument=True, batch=False)
     _send_one(uuid.uuid4().hex[:8])
@@ -179,7 +179,7 @@ def test_auto_instrument_with_no_instrumentors(sdk, service, caplog):
 
 
 @pytest.mark.parametrize("status", [503, 429])
-def test_a_retryable_status_is_retried(sdk, service, uid, status):
+def test_it_exp_002_a_retryable_status_is_retried(sdk, service, uid, status):
     """The OTLP exporter retries 429 / 5xx; the span lands after the endpoint recovers."""
     with ForwardProxy(OTLP_HTTP_URL, faults=[(status, {"Retry-After": "1"})]) as proxy:
         sdk(
@@ -193,7 +193,7 @@ def test_a_retryable_status_is_retried(sdk, service, uid, status):
         assert [s for _, s in proxy.seen][:2] == [status, 200]
 
 
-def test_a_client_error_is_not_retried(sdk, service, uid):
+def test_it_exp_003_a_client_error_is_not_retried(sdk, service, uid):
     with ForwardProxy(OTLP_HTTP_URL, faults=[(400, {})]) as proxy:
         sdk(
             traces_endpoint=f"{proxy.url}/v1/traces",

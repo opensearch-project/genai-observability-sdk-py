@@ -16,11 +16,11 @@ GITHUB = {
 }
 
 
-def test_outside_ci_sets_nothing():
+def test_ut_ci_004_outside_ci_sets_nothing():
     assert ci_pipeline_attributes(environ={}) == {}
 
 
-def test_github_actions():
+def test_ut_ci_001_github_actions():
     assert ci_pipeline_attributes(environ=GITHUB) == {
         "cicd.pipeline.name": "agent-evals",
         "cicd.pipeline.run.id": "120912",
@@ -28,7 +28,7 @@ def test_github_actions():
     }
 
 
-def test_gitlab_ci():
+def test_ut_ci_002_gitlab_ci():
     env = {
         "GITLAB_CI": "true",
         "CI_PIPELINE_NAME": "evals",
@@ -42,7 +42,7 @@ def test_gitlab_ci():
     }
 
 
-def test_jenkins():
+def test_ut_ci_003_jenkins():
     env = {
         "JENKINS_URL": "https://ci",
         "BUILD_ID": "42",
@@ -52,7 +52,7 @@ def test_jenkins():
     assert ci_pipeline_attributes(environ=env)["cicd.pipeline.run.id"] == "42"
 
 
-def test_override_and_unknown_keys(caplog):
+def test_ut_ci_005_override_and_unknown_keys(caplog):
     out = ci_pipeline_attributes({"cicd.pipeline.run.id": "x1", "cicd.bogus": "y"}, environ={})
     assert out == {"cicd.pipeline.run.id": "x1"}
     assert "cicd.bogus" in caplog.text

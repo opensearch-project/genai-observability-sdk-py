@@ -131,7 +131,7 @@ class TestBenchmarkRun:
         assert len(recs) == 2
         assert all(r.log_record.attributes["model"] == "gpt-4" for r in recs)
 
-    def test_reserved_metadata_filtered(self, events):
+    def test_ut_ben_018_reserved_metadata_filtered(self, events):
         with Benchmark(name="reserved-bench", metadata={"test.suite.name": "oops", "m": "x"}) as b:
             b.log(input="q1", scores={"a": 1.0})
         a = events(EVALUATION)[0].log_record.attributes
@@ -197,7 +197,7 @@ class TestRunId:
         assert _spans_named(exporter, "agent")[0].attributes["test.suite.run.id"] == "ci-456"
 
     @pytest.mark.parametrize("bad", ["", "   ", "\t\n"])
-    def test_empty_run_id_raises(self, bad):
+    def test_ut_ben_012_empty_run_id_raises(self, bad):
         with pytest.raises(ValueError, match="run_id"):
             Benchmark(name="b", run_id=bad)
         with pytest.raises(ValueError, match="run_id"):
@@ -286,13 +286,13 @@ class TestBenchmarkLog:
             with pytest.raises(TypeError):
                 b.log(input="q1", duration_ms=1.0)
 
-    def test_log_after_close_raises(self):
+    def test_ut_ben_014_log_after_close_raises(self):
         b = Benchmark(name="closed")
         b.close()
         with pytest.raises(RuntimeError, match="already closed"):
             b.log(input="q1")
 
-    def test_close_is_idempotent(self, capsys):
+    def test_ut_ben_015_close_is_idempotent(self, capsys):
         b = Benchmark(name="double")
         first = b.close()
         second = b.close()
@@ -306,7 +306,7 @@ class TestBenchmarkLog:
         assert summary.total_cases == 1
         assert capsys.readouterr().out.count("BENCHMARK: inside-with") == 1
 
-    def test_trace_id_without_span_id_raises(self):
+    def test_ut_ben_013_trace_id_without_span_id_raises(self):
         with Benchmark(name="link-no-span") as b:
             with pytest.raises(ValueError, match="Both trace_id and span_id"):
                 b.log(input="q1", trace_id=TRACE_ID)
@@ -322,7 +322,7 @@ class TestBenchmarkLog:
         lr = events(EVALUATION)[0].log_record
         assert lr.trace_id == 0 and lr.span_id == 0
 
-    def test_error_type_makes_error_results(self, events):
+    def test_ut_ben_016_error_type_makes_error_results(self, events):
         b = Benchmark(name="err-type")
         b.log(
             input="q1",
@@ -370,7 +370,7 @@ class TestBenchmarkScoreEvents:
         assert a["test.case.name"] == "greeting"
         assert not [k for k in a if k.startswith("opensearch.test_case.")]
 
-    def test_event_parented_to_linked_agent_span(self, eval_events):
+    def test_ut_ben_017_event_parented_to_linked_agent_span(self, eval_events):
         with Benchmark(name="evt-link") as b:
             b.log(input="q1", scores={"accuracy": 1.0}, trace_id=TRACE_ID, span_id=SPAN_ID)
         lr = eval_events()[0].log_record
@@ -478,7 +478,7 @@ class TestEventScope:
 
 
 class TestEvaluate:
-    def test_basic_evaluate(self):
+    def test_ut_evl_001_basic_evaluate(self):
         def my_task(input_val):
             return f"answer to {input_val}"
 
@@ -497,7 +497,7 @@ class TestEvaluate:
         assert result.summary.scores["accuracy"].avg == 1.0
         assert len(result.cases) == 2
 
-    def test_evaluate_task_error(self):
+    def test_ut_evl_002_evaluate_task_error(self):
         def failing_task(x):
             raise ValueError("boom")
 
@@ -660,7 +660,7 @@ class TestEvaluateEvents:
         # Each case's agent run is its own trace
         assert agents[0].context.trace_id != agents[1].context.trace_id
 
-    def test_root_span_stamped_children_not(self, exporter):
+    def test_ut_evl_003_root_span_stamped_children_not(self, exporter):
         result = evaluate(
             name="stamp",
             task=_traced_agent(),
@@ -687,7 +687,7 @@ class TestEvaluateEvents:
         assert "test.case.name" not in root.attributes
         assert "test.case.name" not in events(EVALUATION)[0].log_record.attributes
 
-    def test_events_parented_to_agent_root(self, exporter, events):
+    def test_ut_evl_004_events_parented_to_agent_root(self, exporter, events):
         def judge(i, o, e):
             return EvalScore(name="relevance", value=0.7, label="relevant", explanation="ok")
 
@@ -849,7 +849,7 @@ class TestEvaluateEvents:
         lr = events(EVALUATION)[0].log_record
         assert lr.trace_id == 0 and lr.span_id == 0
 
-    def test_agent_run_is_own_trace_inside_active_span(self, exporter):
+    def test_ut_evl_005_agent_run_is_own_trace_inside_active_span(self, exporter):
         tracer = trace.get_tracer("test")
         with tracer.start_as_current_span("outer") as outer:
             evaluate(name="nested", task=_traced_agent(), data=[{"input": "q1"}], scores=[])
@@ -994,7 +994,7 @@ class TestScorerDecorator:
         with pytest.raises(TypeError):
             scorer(threshold="4")
 
-    def test_float_result_uses_declared_name_and_rule(self, events):
+    def test_ut_evl_006_float_result_uses_declared_name_and_rule(self, events):
         @scorer(
             name="answer_quality",
             threshold=4,
@@ -1050,7 +1050,7 @@ class TestScorerDecorator:
         assert grades["d"].log_record.attributes[LABEL] == "pass"  # label wins
         assert result.cases[0].scores == {"a": 0.5, "b": 0.5, "d": 0.5}
 
-    def test_bool_result_is_a_verdict(self, events):
+    def test_ut_evl_007_bool_result_is_a_verdict(self, events):
         @scorer(name="tool_selection")
         def tools_ok(i, o, e):
             return False
@@ -1238,7 +1238,7 @@ class TestExpectedOutput:
         assert a[EXPECTED] == '{"city":"Paris","n":1}'
         assert EXPECTED_TRUNCATED not in a
 
-    def test_truncated_at_8192(self, events):
+    def test_ut_ben_019_truncated_at_8192(self, events):
         with Benchmark(name="exp-long") as b:
             b.log(input="q", expected="x" * 40000, scores={"a": 1.0})
         a = events(EVALUATION)[0].log_record.attributes
@@ -1330,7 +1330,7 @@ class TestRecordExpected:
         assert records[0].log_record.attributes[EXPECTED_TRUNCATED] is True
         assert records[1].log_record.attributes[EXPECTED] == "Paris"
 
-    def test_benchmark_off_writes_neither(self, events):
+    def test_ut_ben_020_benchmark_off_writes_neither(self, events):
         with Benchmark(name="rec-off", record_expected=False) as b:
             b.log(input="q", expected="x" * 40000, scores={"a": 1.0, "b": 0.5})
             b.log(input="q2", expected="short", scores={"a": 1.0}, error_type="ValueError")
@@ -1443,7 +1443,7 @@ class TestScorerReturnTypes:
         ],
         ids=["bool-like", "decimal", "none", "dict", "str", "mixed-list", "str-value"],
     )
-    def test_unsupported_returns_error_result(self, value, events, caplog):
+    def test_ut_evl_008_unsupported_returns_error_result(self, value, events, caplog):
         @scorer(name="s", threshold=0.5)
         def s(i, o, e):
             return value
@@ -1566,7 +1566,7 @@ class TestRunLabels:
         assert RUN_NAME_KEY not in a
         assert RUN_DESC_KEY not in a
 
-    def test_description_truncated_to_1024(self, events):
+    def test_ut_ben_021_description_truncated_to_1024(self, events):
         evaluate(
             "suite",
             task=lambda x: x,
@@ -1593,7 +1593,7 @@ class TestRunLabels:
 
 
 class TestRunLabelChecks:
-    def test_blank_run_labels_are_left_out(self, events):
+    def test_ut_ben_022_blank_run_labels_are_left_out(self, events):
         with Benchmark(name="b", run_name="  ", run_description="\n") as b:
             b.log(input="q", scores={"x": 1.0})
         attrs = events("gen_ai.evaluation.result")[0].log_record.attributes
@@ -1601,7 +1601,7 @@ class TestRunLabelChecks:
         assert "opensearch.test.suite.run.description" not in attrs
 
     @pytest.mark.parametrize("kwargs", [{"run_name": 5}, {"run_description": ["x"]}])
-    def test_run_labels_must_be_strings(self, kwargs):
+    def test_ut_ben_023_run_labels_must_be_strings(self, kwargs):
         name = next(iter(kwargs))
         with pytest.raises(ValueError, match=f"{name} must be a string"):
             Benchmark(name="b", **kwargs)
@@ -2107,7 +2107,7 @@ class TestScorerOwnership:
         assert self._by_name(events)["q2"]["gen_ai.evaluation.score.label"] == "fail"
         assert result.cases[0].status == "fail"
 
-    def test_warns_once_when_a_rule_reaches_no_result(self, events, caplog):
+    def test_ut_evl_010_warns_once_when_a_rule_reaches_no_result(self, events, caplog):
         @scorer(threshold=0.7)
         def deepeval_wrap(i, o, e):
             return [EvalScore(name="faithfulness", value=0.2, evaluator="deepeval.faithfulness")]
@@ -2175,7 +2175,7 @@ class TestLocalResultsByEvaluator:
     ``"<name> (<evaluator>)"``. A case fails when any result fails.
     """
 
-    def test_foreign_pass_does_not_hide_an_own_fail(self, events):
+    def test_ut_evl_009_foreign_pass_does_not_hide_an_own_fail(self, events):
         # Review repro: the own 0.2 fail used to be overwritten by DeepEval's pass.
         @scorer(name="faithfulness", threshold=0.7)
         def faith(i, o, e):

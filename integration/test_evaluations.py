@@ -195,7 +195,7 @@ class TestEvaluateResults:
         assert result.cases[1].verdicts["contains_answer"] == "fail"
         assert result.cases[0].scorer_errors
 
-    def test_events_land_in_the_evaluation_index_only(self, runs):
+    def test_it_evl_008_events_land_in_the_evaluation_index_only(self, runs):
         docs = runs["evaluate_events"]
         # 3 cases x 5 scorers: one error result per scorer for the failed task,
         # judged() gives two results and broken() an error result.
@@ -278,7 +278,7 @@ class TestBenchmarkResults:
             runs["bench_case_span"],
         )
 
-    def test_log_inside_a_case_and_errors(self, runs):
+    def test_it_evl_009_log_inside_a_case_and_errors(self, runs):
         by_case = {_attrs(d)["test.case.id"]: d for d in runs["bench_events"]}
         relevance = _attrs(by_case["b2"])
         assert relevance[EVALUATOR] == "external-judge"
@@ -296,7 +296,7 @@ class TestBenchmarkResults:
 
 
 class TestOnlineEvaluation:
-    def test_score_events(self, runs):
+    def test_it_evl_010_score_events(self, runs):
         root = runs["online_root"]
         by_name = {_attrs(d)[NAME]: d for d in runs["online_events"]}
         quality = by_name["online_quality"]
@@ -327,7 +327,7 @@ class TestOnlineEvaluation:
         assert retriever.find_evaluated_trace_ids([root.trace_id], evaluator="someone") == set()
         assert retriever.find_evaluated_trace_ids([]) == set()
 
-    def test_offline_runs_are_not_listed_as_traffic(self, runs, retriever):
+    def test_it_ret_026_offline_runs_are_not_listed_as_traffic(self, runs, retriever):
         roots = retriever.list_root_spans(services=[runs["service"]], since=runs["since"])
         assert [r.trace_id for r in roots] == [runs["online_root"].trace_id]
         everything = retriever.list_root_spans(

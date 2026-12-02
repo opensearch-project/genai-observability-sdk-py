@@ -78,7 +78,7 @@ class TestSigV4AuthSessionHeaders:
         assert "X-Amz-Date" in headers
 
     @patch("requests.Session.request")
-    def test_security_token_injected_for_temp_credentials(self, mock_request):
+    def test_ut_exp_001_security_token_injected_for_temp_credentials(self, mock_request):
         """X-Amz-Security-Token must be present when using temporary credentials."""
         mock_request.return_value = MagicMock(status_code=200)
         _make_session(FAKE_CREDS).request("POST", ENDPOINT, data=b"payload")
@@ -118,7 +118,7 @@ class TestSigV4AuthSessionHeaders:
         assert "Authorization" in headers
 
     @patch("requests.Session.request")
-    def test_real_data_forwarded_to_parent(self, mock_request):
+    def test_ut_exp_002_real_data_forwarded_to_parent(self, mock_request):
         """The real payload must be forwarded to requests.Session.request unchanged."""
         mock_request.return_value = MagicMock(status_code=200)
         payload = b"this-is-real-protobuf"

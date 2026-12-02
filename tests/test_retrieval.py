@@ -35,7 +35,7 @@ def _msgs(*pairs: tuple[str, str]) -> str:
 
 
 class TestParseMessages:
-    def test_valid_message(self):
+    def test_ut_ret_033_valid_message(self):
         result = _parse_messages(_msg("user", "hello"))
         assert result == [Message(role="user", content="hello")]
 
@@ -138,7 +138,7 @@ class TestExtractMessagesFromDoc:
         assert inp[0].content == "q"
         assert out[0].content == "a"
 
-    def test_events_take_priority_over_attrs(self):
+    def test_ut_ret_034_events_take_priority_over_attrs(self):
         doc = {
             "attributes": {
                 "gen_ai.input.messages": _msg("user", "attr"),
@@ -246,7 +246,7 @@ class TestMapSpanDoc:
     def test_agent_version_missing_is_empty(self):
         assert map_span_doc({"attributes": {"gen_ai.agent.name": "Weather"}}).agent_version == ""
 
-    def test_snake_case_ids_and_times(self):
+    def test_ut_ret_032_snake_case_ids_and_times(self):
         span = map_span_doc(
             {
                 "trace_id": "t",
@@ -344,7 +344,7 @@ class TestRetrieverConstructor:
             "retry_on_timeout": True,
         }
 
-    def test_retry_on_timeout_must_be_a_boolean(self):
+    def test_ut_ret_037_retry_on_timeout_must_be_a_boolean(self):
         with pytest.raises(ValueError, match="retry_on_timeout must be a boolean; got 'yes'"):
             OpenSearchTraceRetriever(retry_on_timeout="yes")
 
@@ -431,12 +431,12 @@ class TestRetrieverConstructor:
                 OpenSearchTraceRetriever(client_options={"verify_certs": False, "timeout": 5})
 
     @pytest.mark.parametrize("timeout", [0, -1, -0.5])
-    def test_timeout_must_be_positive(self, timeout):
+    def test_ut_ret_035_timeout_must_be_positive(self, timeout):
         with unittest.mock.patch("opensearchpy.OpenSearch"):
             with pytest.raises(ValueError, match="timeout must be greater than 0"):
                 OpenSearchTraceRetriever(timeout=timeout)
 
-    def test_max_retries_cannot_be_negative(self):
+    def test_ut_ret_036_max_retries_cannot_be_negative(self):
         with unittest.mock.patch("opensearchpy.OpenSearch"):
             with pytest.raises(ValueError, match="max_retries must be 0 or more"):
                 OpenSearchTraceRetriever(max_retries=-1)
@@ -1117,11 +1117,11 @@ class TestSigV4Auth:
             ("sigv4", 'auth must be \\(username, password\\), "aws_sigv4"'),
         ],
     )
-    def test_invalid_auth(self, auth, message):
+    def test_ut_ret_040_invalid_auth(self, auth, message):
         with pytest.raises(ValueError, match=message):
             OpenSearchTraceRetriever(auth=auth)
 
-    def test_invalid_service(self, aws_env):
+    def test_ut_ret_040_invalid_service(self, aws_env):
         from opensearch_genai_observability_sdk_py import AwsSigV4Auth
 
         with pytest.raises(ValueError, match='auth.service must be "es" or "aoss"; got \'s3\''):
