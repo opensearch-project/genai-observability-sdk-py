@@ -96,30 +96,6 @@
     ],
     "reason": "Protobuf integer encoding: Python has no score re-encoding step."
   },
-  "UT-EXP-010": {
-    "languages": [
-      "ts"
-    ],
-    "reason": "TypeScript exporter: Python's SigV4 exporters sign the content type, host and date (and the session token), not custom headers; header merging is UT-REG-039."
-  },
-  "UT-EXP-011": {
-    "languages": [
-      "ts"
-    ],
-    "reason": "TypeScript exporter: the Python SigV4 exporters use the OTel exporter's own timeout handling (UT-REG-038)."
-  },
-  "UT-EXP-012": {
-    "languages": [
-      "ts"
-    ],
-    "reason": "TypeScript exporter: the Python SigV4 exporters use the OTel exporter's own retry policy (IT-EXP-002, IT-EXP-001)."
-  },
-  "UT-EXP-013": {
-    "languages": [
-      "ts"
-    ],
-    "reason": "TypeScript exporter: the OTel Python exporter's retry policy decides the backoff."
-  },
   "UT-EXP-014": {
     "languages": [
       "ts"
@@ -209,24 +185,6 @@
       "ts"
     ],
     "reason": "OTel Python keeps the trace id of a trace-level result natively; there is no trace-only context processor."
-  },
-  "IT-EXP-004": {
-    "languages": [
-      "ts"
-    ],
-    "reason": "TypeScript exporter: the Python SigV4 exporters use the OTel exporter's own retry policy (IT-EXP-001, IT-EXP-002)."
-  },
-  "IT-EXP-005": {
-    "languages": [
-      "ts"
-    ],
-    "reason": "TypeScript exporter: the OTel Python exporter does not retry a 4xx (IT-EXP-003) and has no batch size warning."
-  },
-  "IT-EXP-006": {
-    "languages": [
-      "ts"
-    ],
-    "reason": "TypeScript exporter: the OTel Python exporter's retry policy handles network errors and timeouts."
   },
   "IT-EXP-007": {
     "languages": [

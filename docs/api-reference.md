@@ -514,6 +514,10 @@ register(
 
 The constructor raises `RuntimeError` if botocore finds no credentials, or if no region is given and botocore has none configured. Both exporters are HTTP only; there is no gRPC variant.
 
+**Signing.** Every header sent is signed: `Content-Type` (always `application/x-protobuf`), `Content-Encoding` with compression, `Host`, and your headers (`headers=`, over `OTEL_EXPORTER_OTLP_HEADERS` / `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS`). Your `Content-Type`, `Host`, `Content-Length`, `Authorization` and `X-Amz-*` headers are ignored: the exporter and the signature set them. The signature covers the exact bytes sent, gzip bytes included.
+
+**Retries** (the same policy as the TypeScript SDK). A 408, 429 or 5xx, a network error (refused or dropped connection) and a timed-out attempt are retried with exponential backoff (1 s, then 2 s, +/-20% jitter), up to 3 attempts, each signed again. A valid `Retry-After` in seconds is waited for instead, capped at 5 s; any other `Retry-After` (an HTTP date, a negative number) is ignored. Every other status (400, 401, 403, 413, 415...) fails the export at once; a 413 also logs a warning to raise the pipeline source's `max_request_length` or lower the batch size (`OTEL_BSP_MAX_EXPORT_BATCH_SIZE` for spans, `OTEL_BLRP_MAX_EXPORT_BATCH_SIZE` for evaluation events). `timeout=` (seconds; default `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT`, then `OTEL_EXPORTER_OTLP_TIMEOUT`, else 10) applies to each attempt. When the attempts are used up the export fails with an error log, `Export failed: 503 Service Unavailable` for example, and the OTel exporter does not retry it again. The plain OTLP exporters (without `sigv4=`) keep the OTel Python retry policy: 429, 502, 503 and 504 and connection errors, within one overall timeout.
+
 ## `OpenSearchTraceRetriever`
 
 Retrieves GenAI trace spans from OpenSearch. Works with any agent library that emits OTel GenAI semantic convention spans indexed by Data Prepper into `otel-v1-apm-span-*`.

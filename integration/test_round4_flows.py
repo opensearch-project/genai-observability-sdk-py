@@ -508,6 +508,10 @@ def test_it_sig_010_signed_gzipped_spans_with_headers_from_env_and_code(
         "code",
         "code",
     )
+    # Every header sent is signed, the custom ones and the encoding included.
+    assert {"content-encoding", "content-type", "x-both", "x-from-code", "x-from-env"} <= set(
+        traces[0].signed_headers
+    )
 
 
 @pytest.mark.parametrize(
@@ -672,11 +676,15 @@ def test_it_trc_004_generators_record_what_they_yielded_also_when_closed_early(s
 
     async def consume():
         assert [i async for i in agen()] == ["x", "y"]
+        # A streaming consumer that stops after the first chunk.
+        stream = agen()
+        assert await stream.__anext__() == "x"
+        await stream.aclose()
 
     asyncio.run(consume())
     flush()
-    outputs = sorted(_attrs(d)["gen_ai.output.messages"] for d in wait_for_spans(service, 3))
-    assert outputs == ['["a", "b", "c"]', '["a"]', '["x", "y"]']
+    outputs = sorted(_attrs(d)["gen_ai.output.messages"] for d in wait_for_spans(service, 4))
+    assert outputs == ['["a", "b", "c"]', '["a"]', '["x", "y"]', '["x"]']
 
 
 def test_it_trc_005_a_block_span_records_name_operation_and_kind(sdk, service):
