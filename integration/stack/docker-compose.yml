@@ -11,6 +11,12 @@
 # on non-default host ports, so the stack can run next to another one.
 # OpenSearch runs with the security plugin disabled: it holds test data only
 # and is reachable from this machine only.
+#
+# opensearch-secure (127.0.0.1:19443, https, security plugin on) is a second
+# node for the retriever authentication tests: TLS with a private CA, client
+# certificate (mTLS), JWT (HS256) and basic auth domains. Its users, JWT key
+# and config in secure/ are TEST ONLY; certificates are generated at startup
+# into secure/certs/ (gitignored) by the secure-certs service.
 
 name: sdkpy-it
 
@@ -79,3 +85,45 @@ services:
     depends_on:
       data-prepper:
         condition: service_healthy
+
+  # TEST ONLY: a throwaway CA, node, admin and client certificates (and an
+  # unrelated CA) into secure/certs/. Skips generation when the files exist.
+  secure-certs:
+    image: ${OPENSSL_IMAGE:-alpine/openssl:3.5.4}
+    user: "0"
+    entrypoint: ["/bin/sh", "/gen/gen-certs.sh"]
+    volumes:
+      - ./secure/gen-certs.sh:/gen/gen-certs.sh:ro
+      - ./secure/certs:/certs
+    restart: "no"
+
+  # OpenSearch with the security plugin on and TLS on HTTP. Authc domains
+  # (secure/security/config.yml): clientcert, then JWT (HS256), then basic.
+  opensearch-secure:
+    image: ${OPENSEARCH_IMAGE:-opensearchproject/opensearch:3.10.0}
+    environment:
+      - "OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m"
+      - DISABLE_INSTALL_DEMO_CONFIG=true
+    volumes:
+      - ./secure/opensearch.yml:/usr/share/opensearch/config/opensearch.yml:ro
+      - ./secure/certs:/usr/share/opensearch/config/certs:ro
+      - ./secure/security/config.yml:/usr/share/opensearch/config/opensearch-security/config.yml:ro
+      - ./secure/security/internal_users.yml:/usr/share/opensearch/config/opensearch-security/internal_users.yml:ro
+      - ./secure/security/roles.yml:/usr/share/opensearch/config/opensearch-security/roles.yml:ro
+      - ./secure/security/roles_mapping.yml:/usr/share/opensearch/config/opensearch-security/roles_mapping.yml:ro
+    ports:
+      - "127.0.0.1:${SDKPY_IT_SECURE_PORT:-19443}:9200"
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    depends_on:
+      secure-certs:
+        condition: service_completed_successfully
+    healthcheck:
+      # Basic auth works once the security index is initialized from the mounted config.
+      test: ["CMD-SHELL", "curl -sf --cacert /usr/share/opensearch/config/certs/root-ca.pem -u 'admin:SdkTsItAdmin_TestOnly_2026' 'https://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=2s' >/dev/null"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+      start_period: 120s

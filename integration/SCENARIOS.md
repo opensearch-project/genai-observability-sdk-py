@@ -275,3 +275,16 @@ TypeScript integration scenarios without an id until now. Same rules as above.
 | IT-TRN-007 | a gRPC endpoint in code wins over an HTTP protocol from the environment |
 | IT-TRN-008 | the results resource carries the service name and version |
 | IT-TRN-009 | with nothing configured, export goes to the OTel default endpoints |
+
+## Added in round 5 (retriever authentication, both SDKs)
+
+Against the security-enabled OpenSearch (`opensearch-secure`), over real TLS, in both query languages.
+
+| ID | Scenario |
+|---|---|
+| IT-AUTH-001 | basic auth with a private CA reads |
+| IT-AUTH-002 | a JWT in static headers reads |
+| IT-AUTH-003 | a headers function refreshes the JWT for every request |
+| IT-AUTH-004 | a client certificate (mTLS) reads with no other credentials |
+| IT-AUTH-005 | a missing or expired JWT is rejected with 401 |
+| IT-AUTH-006 | a server certificate from another CA fails TLS verification |

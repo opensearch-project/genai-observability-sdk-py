@@ -1,0 +1,19 @@
+# TEST ONLY. Internal users for the opensearch-secure integration test node. Passwords are
+# throwaway test values (bcrypt hashes from plugins/opensearch-security/tools/hash.sh):
+#   admin      / SdkTsItAdmin_TestOnly_2026   (all_access; seeds data)
+#   it-reader  / SdkTsItReader_TestOnly_2026  (sdkts_it_reader; _search + PPL on all indices)
+_meta:
+  type: "internalusers"
+  config_version: 2
+
+admin:
+  hash: "$2y$12$mDclH/iiIRDYD190/ZQpq.wJSsOvt6vOl5TZp.6X4XLh93Z05Rp6K"
+  reserved: true
+  backend_roles: ["admin"]
+  description: "TEST ONLY admin user"
+
+it-reader:
+  hash: "$2y$12$s8XSfvkwaH3XOppfeegINeH.5qAViVYdBw7u1xdMiPZpy6Wd7bprm"
+  reserved: false
+  backend_roles: ["sdkts-it-reader"]
+  description: "TEST ONLY read-only user for SDK trace retrieval tests"
