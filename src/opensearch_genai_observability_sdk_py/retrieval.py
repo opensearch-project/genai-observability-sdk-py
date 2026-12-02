@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
+from opensearch_genai_observability_sdk_py import _ppl
 from opensearch_genai_observability_sdk_py.enrich import AGENT_ROOT_ATTRIBUTE
 from opensearch_genai_observability_sdk_py.score import (
     EVAL_EVALUATOR_NAME_KEY,
@@ -27,20 +29,38 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # list_root_spans() lists a trace by its agent root: a span marked with
-# derived.gen_ai.is_root (by Data Prepper, an SDK or the user), for example the
-# agent span below an HTTP server span, or a trace root (no parent) that is an
-# agent operation. A judge's own parentless chat span is not an agent root.
+# derived.gen_ai.is_root (by Data Prepper, an SDK or the user) that is an agent
+# operation or has no operation, for example the agent span below an HTTP
+# server span, or a trace root (no parent) that is an agent operation. Data
+# Prepper also marks a parentless chat span, such as a traced LLM judge's: a
+# model or tool call is never an agent root.
 _AI_ROOT_FIELD = f"attributes.{AGENT_ROOT_ATTRIBUTE}"
 _OPERATION_FIELD = "attributes.gen_ai.operation.name"
-_AGENT_OPERATIONS = ("invoke_agent", "create_agent")
+_AGENT_OPERATIONS = ("invoke_agent", "invoke_workflow", "create_agent")
+_AGENT_NAME_FIELD = "attributes.gen_ai.agent.name"
+# Stamped on the agent root spans of evaluate() cases and Benchmark.case().
+_TEST_RUN_FIELD = "attributes.test.suite.run.id"
 _CONVERSATION_FIELD = "attributes.gen_ai.conversation.id"
 _TRACE_ID_FIELD = "traceId"
+_SERVICE_FIELD = "serviceName"
+_PARENT_FIELD = "parentSpanId"
+_START_FIELD = "startTime"
+_EVENT_NAME_FIELD = "eventName"
+_EVALUATOR_FIELD = f"attributes.{EVAL_EVALUATOR_NAME_KEY}"
+_EVALUATION_NAME_FIELD = "attributes.gen_ai.evaluation.name"
+
+QUERY_LANGUAGES = ("dsl", "ppl")
+# Upper bound on the rows one query returns (the OpenSearch default result window).
+_MAX_ROWS = 10000
 
 _ROOT_RULE_HINT = (
-    "list_root_spans() found no agent roots. A root is a span marked "
-    "derived.gen_ai.is_root, or a span without a parent whose gen_ai.operation.name "
-    "is invoke_agent or create_agent. Call mark_agent_root() in the agent's span, "
-    "or trace the agent with @observe(op=Op.INVOKE_AGENT)."
+    "list_root_spans() found no agent roots. A root is a span without a parent whose "
+    "gen_ai.operation.name is invoke_agent, invoke_workflow or create_agent, or a span "
+    "marked derived.gen_ai.is_root that is an agent operation or has no operation "
+    "(not an LLM or tool call). Call "
+    "mark_agent_root() in the agent's span, or trace the agent with "
+    "@observe(op=Op.INVOKE_AGENT). Roots of evaluate() and Benchmark runs are left "
+    "out unless exclude_test_runs=False."
 )
 _root_hint_logged = False
 
@@ -187,15 +207,24 @@ def map_span_doc(doc: dict[str, Any]) -> SpanRecord:
 
 
 def _agent_root_query() -> dict[str, Any]:
-    """Marked span, or a parentless span of an agent operation."""
+    """Marked agent operation or marked span without one, or a parentless agent operation."""
     return {
         "bool": {
             "should": [
-                {"term": {_AI_ROOT_FIELD: True}},
+                {
+                    "bool": {
+                        "filter": [{"term": {_AI_ROOT_FIELD: True}}],
+                        "should": [
+                            {"terms": {_OPERATION_FIELD: list(_AGENT_OPERATIONS)}},
+                            {"bool": {"must_not": [{"exists": {"field": _OPERATION_FIELD}}]}},
+                        ],
+                        "minimum_should_match": 1,
+                    }
+                },
                 {
                     "bool": {
                         "filter": [
-                            {"term": {"parentSpanId": ""}},
+                            {"term": {_PARENT_FIELD: ""}},
                             {"terms": {_OPERATION_FIELD: list(_AGENT_OPERATIONS)}},
                         ]
                     }
@@ -204,6 +233,61 @@ def _agent_root_query() -> dict[str, Any]:
             "minimum_should_match": 1,
         }
     }
+
+
+def _names(value: str | list[str] | tuple[str, ...] | None) -> list[str]:
+    """One name or a list of names, without blanks or duplicates, in order."""
+    if value is None:
+        return []
+    items = [value] if isinstance(value, str) else list(value)
+    return [n for n in dict.fromkeys(str(i) for i in items) if n.strip()]
+
+
+def _root_filters(
+    services: list[str], agent_names: list[str], exclude_test_runs: bool
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """``(filter, must_not)`` clauses of list_root_spans() other than the root rule."""
+    filters: list[dict[str, Any]] = [_agent_root_query()]
+    if services:
+        filters.append({"terms": {_SERVICE_FIELD: services}})
+    if agent_names:
+        filters.append({"terms": {_AGENT_NAME_FIELD: agent_names}})
+    must_not = [{"exists": {"field": _TEST_RUN_FIELD}}] if exclude_test_runs else []
+    return filters, must_not
+
+
+def _ppl_root_condition(missing: frozenset[str]) -> str | None:
+    """The agent root rule as a PPL condition, without the fields not mapped yet.
+
+    ``None`` when neither branch can match (no marker and no operation name).
+    """
+    op = _ppl.field(_OPERATION_FIELD)
+    branches = []
+    if _AI_ROOT_FIELD not in missing:
+        marked = f"{_ppl.field(_AI_ROOT_FIELD)} = true"
+        if _OPERATION_FIELD not in missing:
+            agent_op = f"isnull({op}) or {op} in {_ppl.quote_list(_AGENT_OPERATIONS)}"
+            marked = f"{marked} and ({agent_op})"
+        branches.append(f"({marked})")
+    if _OPERATION_FIELD not in missing:
+        branches.append(
+            f"({_ppl.field(_PARENT_FIELD)} = '' and {op} in {_ppl.quote_list(_AGENT_OPERATIONS)})"
+        )
+    if not branches:
+        return None
+    return "(" + " or ".join(branches) + ")"
+
+
+def _utc(value: datetime) -> datetime:
+    """``value`` in UTC; a naive datetime is taken as UTC."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _ppl_time(value: datetime) -> str:
+    """A UTC timestamp literal PPL compares with a date field."""
+    return _ppl.quote(_utc(value).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3])
 
 
 def _log_root_hint_once() -> None:
@@ -243,7 +327,7 @@ class OpenSearchTraceRetriever:
         index: Index pattern for span data.
         evaluation_index: Index pattern for evaluation results
             (``gen_ai.evaluation.result`` events routed by Data Prepper).
-        auth: Authentication — either a ``(username, password)`` tuple for
+        auth: Authentication: either a ``(username, password)`` tuple for
             basic auth, or a ``RequestsAWSV4SignerAuth`` instance for SigV4.
         verify_certs: Whether to verify TLS certificates.
         timeout: Seconds to wait for each request (opensearch-py's ``timeout``).
@@ -263,6 +347,16 @@ class OpenSearchTraceRetriever:
         client: An ``opensearchpy.OpenSearch`` client to use as is, for full
             control. When given, ``host``, ``auth``, ``verify_certs`` and the
             other client arguments cannot be set: configure them on the client.
+        query_language: How spans, traces, sessions and evaluation results
+            are read: ``"dsl"`` (default) uses the ``_search`` API, ``"ppl"``
+            uses PPL (``POST /_plugins/_ppl``), for backends that read trace
+            data through PPL only. Both return the same records. With PPL, a
+            filter on a field that no document has yet matches nothing, as
+            with DSL.
+
+    Raises:
+        ValueError: ``query_language`` is not ``"dsl"`` or ``"ppl"``, or a
+            client option is invalid.
     """
 
     def __init__(
@@ -278,9 +372,16 @@ class OpenSearchTraceRetriever:
         retry_on_timeout: bool | None = None,
         client_options: dict[str, Any] | None = None,
         client: Any = None,
+        query_language: Literal["dsl", "ppl"] = "dsl",
     ):
+        if query_language not in QUERY_LANGUAGES:
+            raise ValueError(
+                f"query_language must be one of {', '.join(QUERY_LANGUAGES)}; "
+                f"got {query_language!r}"
+            )
         self._index = index
         self._evaluation_index = evaluation_index
+        self._query_language = query_language
         if client is not None:
             configured = {
                 "host": host != _DEFAULT_HOST,
@@ -339,6 +440,11 @@ class OpenSearchTraceRetriever:
 
         self._client = OpenSearch(**kwargs)
 
+    @property
+    def query_language(self) -> str:
+        """``"dsl"`` or ``"ppl"``: how this retriever reads."""
+        return self._query_language
+
     @staticmethod
     def _get_requests_connection() -> Any:
         from opensearchpy import RequestsHttpConnection
@@ -387,22 +493,29 @@ class OpenSearchTraceRetriever:
         services: list[str] | None = None,
         since: datetime | None = None,
         max_results: int = 50,
+        agent_name: str | list[str] | None = None,
+        exclude_test_runs: bool = True,
     ) -> list[SpanRecord]:
         """List the agent roots of recent traces, newest first, one per trace.
 
         A span is an agent root when it is marked with
         ``derived.gen_ai.is_root`` (by Data Prepper, ``mark_agent_root()`` or
-        the user), or when it has no parent and its ``gen_ai.operation.name``
-        is ``invoke_agent`` or ``create_agent``. Other parentless GenAI spans,
-        such as a traced LLM judge's own ``chat`` span, are not listed. For
-        an agent behind an HTTP handler this returns the marked agent span
-        (with its messages and agent name), not the HTTP server span.
+        the user) and its ``gen_ai.operation.name`` is an agent operation
+        (``invoke_agent``, ``invoke_workflow`` or ``create_agent``) or unset,
+        or when it has no parent and is an agent operation. A model or tool
+        call, such as a traced LLM judge's own parentless ``chat`` span, is
+        not listed, even when Data Prepper marks it. For an agent behind an HTTP handler this
+        returns the marked agent span (with its messages and agent name), not
+        the HTTP server span.
 
         Each trace is listed once: by its parentless agent root when it has
         one, else by its earliest marked span (for example when the agents
         of several services in one trace are marked). Traces are picked by
         their newest matching span since *since*; the returned root may have
         started earlier.
+
+        Every filter runs on the server, before ``max_results`` is applied,
+        so a page is never filled with roots that the filters would drop.
 
         When nothing matches, one INFO line per process names this rule.
         Indices where the marker is not mapped yet (no marked span so far)
@@ -411,57 +524,168 @@ class OpenSearchTraceRetriever:
         Args:
             services: Only return traces from these service names.
             since: Only return traces with an agent root started after this
-                time. Defaults to 15 minutes ago.
+                time. Defaults to 15 minutes ago. A naive datetime is UTC.
             max_results: Maximum number of traces (root spans) to return.
+            agent_name: Only return roots of this agent, or of these agents
+                (``gen_ai.agent.name`` of the root span).
+            exclude_test_runs: Leave out roots that carry
+                ``test.suite.run.id``: the agent runs of ``evaluate()`` cases
+                and ``Benchmark.case()``. Default ``True``, so an online
+                evaluation judges real traffic only. Pass ``False`` to list
+                them too.
         """
         if max_results <= 0:
             return []
         if since is None:
             since = datetime.now(timezone.utc) - timedelta(minutes=15)
-        since_iso = since.strftime("%Y-%m-%dT%H:%M:%S.000Z")
-        service_filter = [{"terms": {"serviceName": services}}] if services else []
+        service_names = _names(services)
+        agent_names = _names(agent_name)
+        limit = min(max_results, _MAX_ROWS)
+        if self._query_language == "ppl":
+            docs = self._ppl_root_docs(since, limit, service_names, agent_names, exclude_test_runs)
+        else:
+            docs = self._dsl_root_docs(since, limit, service_names, agent_names, exclude_test_runs)
+        if not docs:
+            _log_root_hint_once()
+        return [map_span_doc(d) for d in docs]
 
-        # 1. Up to max_results distinct traces with an agent root since `since`.
+    def _dsl_root_docs(
+        self,
+        since: datetime,
+        limit: int,
+        services: list[str],
+        agent_names: list[str],
+        exclude_test_runs: bool,
+    ) -> list[dict]:
+        since_iso = _utc(since).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        filters, must_not = _root_filters(services, agent_names, exclude_test_runs)
+
+        # 1. Up to `limit` distinct traces with an agent root since `since`.
         traces_body = {
-            "size": min(max_results, 10000),
+            "size": limit,
             "_source": [_TRACE_ID_FIELD],
-            "sort": [{"startTime": "desc"}],
+            "sort": [{_START_FIELD: "desc"}],
             "collapse": {"field": _TRACE_ID_FIELD},
             "query": {
                 "bool": {
-                    "filter": [
-                        _agent_root_query(),
-                        {"range": {"startTime": {"gte": since_iso}}},
-                        *service_filter,
-                    ]
+                    "filter": [*filters, {"range": {_START_FIELD: {"gte": since_iso}}}],
+                    "must_not": must_not,
                 }
             },
         }
         found = (d.get(_TRACE_ID_FIELD) for d in self._search(traces_body))
         trace_ids = [t for t in dict.fromkeys(found) if t]
         if not trace_ids:
-            _log_root_hint_once()
             return []
 
         # 2. The root of each of those traces, at any time: the parentless
         # agent root (scores 1) first, else the earliest marked span.
         roots_body = {
             "size": len(trace_ids),
-            "sort": [{"_score": "desc"}, {"startTime": "asc"}],
+            "sort": [{"_score": "desc"}, {_START_FIELD: "asc"}],
             "collapse": {"field": _TRACE_ID_FIELD},
             "query": {
                 "bool": {
-                    "filter": [
-                        _agent_root_query(),
-                        {"terms": {_TRACE_ID_FIELD: trace_ids}},
-                        *service_filter,
-                    ],
-                    "should": [{"constant_score": {"filter": {"term": {"parentSpanId": ""}}}}],
+                    "filter": [*filters, {"terms": {_TRACE_ID_FIELD: trace_ids}}],
+                    "must_not": must_not,
+                    "should": [{"constant_score": {"filter": {"term": {_PARENT_FIELD: ""}}}}],
                 }
             },
         }
         by_trace = {d.get(_TRACE_ID_FIELD): d for d in self._search(roots_body)}
-        return [map_span_doc(by_trace[t]) for t in trace_ids if t in by_trace]
+        return [by_trace[t] for t in trace_ids if t in by_trace]
+
+    def _ppl_root_conditions(
+        self,
+        missing: frozenset[str],
+        services: list[str],
+        agent_names: list[str],
+        exclude_test_runs: bool,
+    ) -> list[str] | None:
+        """The PPL ``where`` conditions of list_root_spans(); ``None`` if nothing can match."""
+        root = _ppl_root_condition(missing)
+        if root is None:
+            return None
+        conditions = [root]
+        if services:
+            if _SERVICE_FIELD in missing:
+                return None
+            conditions.append(f"{_ppl.field(_SERVICE_FIELD)} in {_ppl.quote_list(services)}")
+        if agent_names:
+            if _AGENT_NAME_FIELD in missing:
+                return None
+            conditions.append(f"{_ppl.field(_AGENT_NAME_FIELD)} in {_ppl.quote_list(agent_names)}")
+        if exclude_test_runs and _TEST_RUN_FIELD not in missing:
+            conditions.append(f"isnull({_ppl.field(_TEST_RUN_FIELD)})")
+        return conditions
+
+    def _ppl_root_docs(
+        self,
+        since: datetime,
+        limit: int,
+        services: list[str],
+        agent_names: list[str],
+        exclude_test_runs: bool,
+    ) -> list[dict]:
+        optional = (
+            _AI_ROOT_FIELD,
+            _OPERATION_FIELD,
+            _SERVICE_FIELD,
+            _AGENT_NAME_FIELD,
+            _TEST_RUN_FIELD,
+        )
+
+        # 1. Up to `limit` distinct traces with an agent root since `since`,
+        # by their newest root.
+        def traces_query(missing: frozenset[str]) -> str | None:
+            conditions = self._ppl_root_conditions(
+                missing, services, agent_names, exclude_test_runs
+            )
+            if conditions is None:
+                return None
+            conditions.append(f"{_ppl.field(_START_FIELD)} >= {_ppl_time(since)}")
+            return (
+                f"{_ppl.source(self._index)} | where {' and '.join(conditions)}"
+                f" | stats max({_ppl.field(_START_FIELD)}) as latest by {_TRACE_ID_FIELD}"
+                f" | sort - latest | head {limit}"
+            )
+
+        learned: set[str] = set()
+        found = (
+            r.get(_TRACE_ID_FIELD) for r in self._ppl_rows(traces_query, optional, learned=learned)
+        )
+        trace_ids = [t for t in dict.fromkeys(found) if t]
+        if not trace_ids:
+            return []
+
+        # 2. The matching spans of those traces, at any time; the root of
+        # each is its parentless agent root, else its earliest marked span.
+        def roots_query(missing: frozenset[str]) -> str | None:
+            conditions = self._ppl_root_conditions(
+                missing, services, agent_names, exclude_test_runs
+            )
+            if conditions is None:
+                return None
+            conditions.append(f"{_TRACE_ID_FIELD} in {_ppl.quote_list(trace_ids)}")
+            return (
+                f"{_ppl.source(self._index)} | where {' and '.join(conditions)}"
+                f" | sort {_ppl.field(_START_FIELD)} | head {_MAX_ROWS}"
+            )
+
+        by_trace: dict[str, dict] = {}
+        newest: dict[str, str] = {}
+        for doc in map(_ppl.to_document, self._ppl_rows(roots_query, optional, learned=learned)):
+            tid = doc.get(_TRACE_ID_FIELD, "")
+            newest[tid] = max(newest.get(tid, ""), _ppl.time_key(doc.get(_START_FIELD)))
+            current = by_trace.get(tid)
+            # Rows come earliest first: keep the first, unless a parentless one follows.
+            if current is None or (current.get(_PARENT_FIELD) and not doc.get(_PARENT_FIELD)):
+                by_trace[tid] = doc
+        # PPL aggregates timestamps to the millisecond: order the traces by
+        # their newest matching span to the nanosecond, as DSL does.
+        found_ids = [t for t in trace_ids if t in by_trace]
+        found_ids.sort(key=lambda t: newest[t], reverse=True)
+        return [by_trace[t] for t in found_ids]
 
     def find_evaluated_trace_ids(
         self,
@@ -497,6 +721,8 @@ class OpenSearchTraceRetriever:
         """
         if not trace_ids:
             return set()
+        if self._query_language == "ppl":
+            return self._ppl_evaluated_trace_ids(trace_ids, evaluator, evaluation_name)
         filters: list[dict] = [
             {"term": {"eventName": EVALUATION_EVENT_NAME}},
             {"terms": {"traceId": trace_ids}},
@@ -524,6 +750,28 @@ class OpenSearchTraceRetriever:
         found = {b["key"] for b in aggs.get("by_trace", {}).get("buckets", [])}
         return found & wanted
 
+    def _ppl_evaluated_trace_ids(
+        self, trace_ids: list[str], evaluator: str | None, evaluation_name: str | None
+    ) -> set[str]:
+        def query(missing: frozenset[str]) -> str | None:
+            filters = [(_EVENT_NAME_FIELD, EVALUATION_EVENT_NAME)]
+            if evaluator:
+                filters.append((_EVALUATOR_FIELD, evaluator))
+            if evaluation_name:
+                filters.append((_EVALUATION_NAME_FIELD, evaluation_name))
+            if _TRACE_ID_FIELD in missing or any(name in missing for name, _ in filters):
+                return None  # no result has the field yet
+            conditions = [f"{_ppl.field(name)} = {_ppl.quote(value)}" for name, value in filters]
+            conditions.append(f"{_TRACE_ID_FIELD} in {_ppl.quote_list(trace_ids)}")
+            return (
+                f"{_ppl.source(self._evaluation_index)} | where {' and '.join(conditions)}"
+                f" | stats count() as results by {_TRACE_ID_FIELD} | head {len(trace_ids)}"
+            )
+
+        optional = (_TRACE_ID_FIELD, _EVENT_NAME_FIELD, _EVALUATOR_FIELD, _EVALUATION_NAME_FIELD)
+        rows = self._ppl_rows(query, optional, missing_index_ok=True)
+        return {str(r.get(_TRACE_ID_FIELD)) for r in rows} & set(trace_ids)
+
     # --- queries ---
 
     def _conversation_trace_ids(
@@ -533,6 +781,23 @@ class OpenSearchTraceRetriever:
 
         Returns the ids and whether more traces exist than *max_traces*.
         """
+        if self._query_language == "ppl":
+            if max_traces <= 0:
+                return [], False
+
+            def query(missing: frozenset[str]) -> str | None:
+                if _CONVERSATION_FIELD in missing:
+                    return None  # no span has a conversation id yet
+                return (
+                    f"{_ppl.source(self._index)}"
+                    f" | where {_ppl.field(_CONVERSATION_FIELD)} = {_ppl.quote(conversation_id)}"
+                    f" | stats min({_ppl.field(_START_FIELD)}) as first_start by {_TRACE_ID_FIELD}"
+                    f" | sort first_start | head {min(max_traces, _MAX_ROWS - 1) + 1}"
+                )
+
+            rows = self._ppl_rows(query, (_CONVERSATION_FIELD,))
+            ids = [r[_TRACE_ID_FIELD] for r in rows if r.get(_TRACE_ID_FIELD)]
+            return ids[:max_traces], len(ids) > max_traces
         body = {
             "size": 0,
             "query": {"term": {_CONVERSATION_FIELD: conversation_id}},
@@ -553,6 +818,8 @@ class OpenSearchTraceRetriever:
         return ids, bool(agg.get("sum_other_doc_count", 0))
 
     def _query_by_trace_ids(self, trace_ids: list[str], size: int) -> list[dict]:
+        if self._query_language == "ppl":
+            return self._ppl_spans(f"{_TRACE_ID_FIELD} in {_ppl.quote_list(trace_ids)}", size)
         body = {
             "size": size,
             "query": {"terms": {"traceId": trace_ids}},
@@ -561,6 +828,8 @@ class OpenSearchTraceRetriever:
         return self._search(body)
 
     def _query_by_trace_id(self, trace_id: str, size: int) -> list[dict]:
+        if self._query_language == "ppl":
+            return self._ppl_spans(f"{_TRACE_ID_FIELD} = {_ppl.quote(trace_id)}", size)
         body = {
             "size": size,
             "query": {"term": {"traceId": trace_id}},
@@ -571,6 +840,58 @@ class OpenSearchTraceRetriever:
     def _search(self, body: dict) -> list[dict]:
         resp = self._client.search(index=self._index, body=body)
         return [hit["_source"] for hit in resp.get("hits", {}).get("hits", [])]
+
+    def _ppl_spans(self, condition: str, size: int) -> list[dict]:
+        """Spans matching a PPL condition, earliest first, as span documents."""
+        if size <= 0:
+            return []
+        query = (
+            f"{_ppl.source(self._index)} | where {condition}"
+            f" | sort {_ppl.field(_START_FIELD)} | head {min(size, _MAX_ROWS)}"
+        )
+        return [_ppl.to_document(r) for r in self._ppl_rows(lambda _missing: query, ())]
+
+    def _ppl_rows(
+        self,
+        build: Callable[[frozenset[str]], str | None],
+        optional_fields: tuple[str, ...],
+        *,
+        missing_index_ok: bool = False,
+        learned: set[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Run the PPL query ``build(missing)`` and return its rows.
+
+        ``build`` gets the optional fields known not to be mapped and returns
+        the query, or ``None`` when nothing can match without them. When
+        OpenSearch answers that one of *optional_fields* is not mapped, the
+        query is built again without it. With *missing_index_ok*, an index
+        that does not exist yet returns no rows. Any other error is raised.
+        *learned* holds the fields already known not to be mapped, and gets
+        the ones found here, so a later query of the same call skips them.
+        """
+        from opensearchpy.exceptions import TransportError
+
+        missing: frozenset[str] = frozenset(learned or ())
+        while True:
+            query = build(missing)
+            if query is None:
+                return []
+            try:
+                resp = self._client.transport.perform_request(
+                    "POST", _ppl.PPL_PATH, body={"query": query}
+                )
+            except TransportError as e:
+                body = e.info if e.info is not None else e.error
+                name = _ppl.missing_field(body)
+                if name in optional_fields and name not in missing:
+                    missing = missing | {name}
+                    if learned is not None:
+                        learned.add(name)
+                    continue
+                if missing_index_ok and _ppl.is_index_not_found(body):
+                    return []
+                raise
+            return _ppl.rows(resp)
 
     # --- assembly ---
 

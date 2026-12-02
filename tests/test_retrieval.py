@@ -627,14 +627,37 @@ class TestListRootSpans:
         assert [(r.trace_id, r.span_id) for r in results] == [("t1", "r1"), ("t2", "r2")]
 
     def test_agent_root_condition(self, retriever):
-        """Marked span, or a parentless span of an agent operation (not any GenAI op)."""
+        """Marked agent operation or marked span without one, or a parentless agent operation."""
         self._mock_search(retriever, [])
         retriever.list_root_spans()
         (body,) = self._bodies(retriever)
         rule = body["query"]["bool"]["filter"][0]["bool"]
         assert rule["minimum_should_match"] == 1
         assert rule["should"] == [
-            {"term": {"attributes.derived.gen_ai.is_root": True}},
+            {
+                "bool": {
+                    "filter": [{"term": {"attributes.derived.gen_ai.is_root": True}}],
+                    "should": [
+                        {
+                            "terms": {
+                                "attributes.gen_ai.operation.name": [
+                                    "invoke_agent",
+                                    "invoke_workflow",
+                                    "create_agent",
+                                ]
+                            }
+                        },
+                        {
+                            "bool": {
+                                "must_not": [
+                                    {"exists": {"field": "attributes.gen_ai.operation.name"}}
+                                ]
+                            }
+                        },
+                    ],
+                    "minimum_should_match": 1,
+                }
+            },
             {
                 "bool": {
                     "filter": [
@@ -643,6 +666,7 @@ class TestListRootSpans:
                             "terms": {
                                 "attributes.gen_ai.operation.name": [
                                     "invoke_agent",
+                                    "invoke_workflow",
                                     "create_agent",
                                 ]
                             }
@@ -655,12 +679,63 @@ class TestListRootSpans:
         assert {"term": {"parentSpanId": ""}} not in body["query"]["bool"]["filter"]
 
     def test_judge_chat_root_is_not_an_agent_root(self, retriever):
-        """A judge's parentless chat span does not match: only agent operations do."""
+        """A marked parentless chat span (a traced judge) matches neither branch."""
         self._mock_search(retriever, [])
         retriever.list_root_spans()
-        rule = json.dumps(self._bodies(retriever)[0]["query"])
-        assert '"exists"' not in rule
+        rule = json.dumps(self._bodies(retriever)[0]["query"]["bool"]["filter"][0])
         assert '"chat"' not in rule
+
+    def test_test_runs_are_excluded_by_default(self, retriever):
+        self._mock_search(retriever, ["t1"], [_span_doc(trace_id="t1")])
+        retriever.list_root_spans()
+        for body in self._bodies(retriever):
+            assert body["query"]["bool"]["must_not"] == [
+                {"exists": {"field": "attributes.test.suite.run.id"}}
+            ]
+
+    def test_test_runs_can_be_included(self, retriever):
+        self._mock_search(retriever, ["t1"], [_span_doc(trace_id="t1")])
+        retriever.list_root_spans(exclude_test_runs=False)
+        for body in self._bodies(retriever):
+            assert body["query"]["bool"]["must_not"] == []
+
+    @pytest.mark.parametrize(
+        ("agent_name", "expected"),
+        [
+            ("travel_planner", ["travel_planner"]),
+            (["a", "b", "a", " "], ["a", "b"]),
+            (("a",), ["a"]),
+        ],
+    )
+    def test_filters_by_agent_name(self, retriever, agent_name, expected):
+        self._mock_search(retriever, ["t1"], [_span_doc(trace_id="t1")])
+        retriever.list_root_spans(agent_name=agent_name)
+        for body in self._bodies(retriever):
+            assert {"terms": {"attributes.gen_ai.agent.name": expected}} in body["query"]["bool"][
+                "filter"
+            ]
+
+    def test_empty_agent_name_list_is_no_filter(self, retriever):
+        self._mock_search(retriever, [])
+        retriever.list_root_spans(agent_name=[])
+        (body,) = self._bodies(retriever)
+        assert "attributes.gen_ai.agent.name" not in json.dumps(body)
+
+    def test_naive_and_non_utc_since_are_utc(self, retriever):
+        from datetime import datetime, timedelta, timezone
+
+        retriever._mock_client.search.return_value = _hits([])
+        retriever.list_root_spans(since=datetime(2026, 3, 16, 12, 0, 0))
+        plus2 = timezone(timedelta(hours=2))
+        retriever.list_root_spans(since=datetime(2026, 3, 16, 14, 0, 0, 250000, tzinfo=plus2))
+        ranges = [
+            [c for c in b["query"]["bool"]["filter"] if "range" in c][0]["range"]["startTime"]
+            for b in self._bodies(retriever)
+        ]
+        assert ranges == [
+            {"gte": "2026-03-16T12:00:00.000Z"},
+            {"gte": "2026-03-16T12:00:00.250Z"},
+        ]
 
     def test_traces_are_collapsed_to_max_results(self, retriever):
         """Step 1 asks for max_results distinct traces, not max_results * 2 spans."""
@@ -709,7 +784,7 @@ class TestListRootSpans:
         self._mock_search(retriever, [])
         retriever.list_root_spans()
         (body,) = self._bodies(retriever)
-        assert not [c for c in body["query"]["bool"]["filter"] if "terms" in c]
+        assert not [c for c in body["query"]["bool"]["filter"][1:] if "terms" in c]
 
     def test_since_datetime(self, retriever):
         from datetime import datetime, timezone
