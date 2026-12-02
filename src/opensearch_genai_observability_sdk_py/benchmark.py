@@ -948,6 +948,52 @@ def _compute_summary(
 # ---------------------------------------------------------------------------
 
 
+class BenchmarkCase:
+    """A test case started with ``Benchmark.case()``.
+
+    ``trace_id`` / ``span_id`` (hex) identify the agent run's root span: the
+    first span without a local parent started in the case, or ``None``
+    before one started. ``log()`` logs this case's result, with the case id
+    and name set.
+    """
+
+    def __init__(
+        self, benchmark: Benchmark, case_id: str, case_name: str | None, scope: _CaseScope
+    ) -> None:
+        self._benchmark = benchmark
+        self._case_id = case_id
+        self._case_name = case_name
+        self._scope = scope
+
+    @property
+    def case_id(self) -> str:
+        return self._case_id
+
+    @property
+    def case_name(self) -> str | None:
+        return self._case_name
+
+    @property
+    def trace_id(self) -> str | None:
+        root = self._scope.root
+        return format(root.trace_id, "032x") if root is not None else None
+
+    @property
+    def span_id(self) -> str | None:
+        root = self._scope.root
+        return format(root.span_id, "016x") if root is not None else None
+
+    def log(self, **kwargs: Any) -> None:
+        """``Benchmark.log()`` for this case (all its arguments but ``case_id`` / ``case_name``)."""
+        self._benchmark.log(case_id=self._case_id, case_name=self._case_name, **kwargs)
+
+
+# The Benchmark.case() running in this context, if any.
+_current_benchmark_case: ContextVar[BenchmarkCase | None] = ContextVar(
+    "opensearch_genai_current_benchmark_case", default=None
+)
+
+
 class Benchmark:
     """Upload evaluation results as OTel log events.
 
@@ -966,6 +1012,16 @@ class Benchmark:
         b = Benchmark(name="rag-v2")
         b.log(input="q1", output="a1", scores={"accuracy": 1.0})
         summary = b.close()
+
+    Run the agent inside ``case()`` to stamp its spans with the case's
+    ``test.*`` (and ``cicd.*``) ids, as ``evaluate()`` does, and parent the
+    case's results to its root span::
+
+        with Benchmark(name="rag-v2") as b:
+            for row in rows:
+                with b.case(case_id=row["id"], case_name=row["name"]) as case:
+                    answer = agent(row["question"])
+                case.log(input=row["question"], output=answer, scores={"accuracy": 1.0})
 
     Args:
         name: Benchmark name (``test.suite.name``). Stable across runs.
@@ -1025,11 +1081,15 @@ class Benchmark:
         # OTel cicd.pipeline.* of the CI run this runs in (empty outside CI).
         self._ci = ci_pipeline_attributes(ci_pipeline)
         # Declared agent, else the register() default (never invented).
+        self._agent_name = agent_name
+        self._agent_version = agent_version
         self._agent = resolve_agent(agent_name, agent_version)
         self._metadata = _safe_metadata(metadata or {}, context=f"Benchmark({name!r})")
         self._record_expected = record_expected
         self._start_time = time.monotonic()
         self._cases: list[TestCaseResult] = []
+        # Root span capture of each case started with case(), by case id.
+        self._case_runs: dict[str, BenchmarkCase] = {}
         self._result_keys = _LocalResultKeys()
         # Per (evaluator, evaluator_type) log() default: did it reach any
         # score of the run, and the evaluators named while it reached none.
@@ -1047,6 +1107,56 @@ class Benchmark:
     @property
     def run_id(self) -> str:
         return self._run_id
+
+    @contextlib.contextmanager
+    def case(self, *, case_id: str, case_name: str | None = None) -> Iterator[BenchmarkCase]:
+        """Run an agent call as a test case of this run, like ``evaluate()`` runs a task.
+
+        Inside the ``with`` block the agent run starts a new trace (an active
+        span is set aside), and its root spans (spans without a local parent)
+        get ``test.suite.name``, ``test.suite.run.id``, ``test.case.id``,
+        ``test.case.name`` and, in CI, the ``cicd.pipeline.*`` attributes,
+        plus the declared agent where a span names none. The first root span
+        is the case's root: the results of the case are parented to it.
+
+        Log the case's result with the yielded ``BenchmarkCase.log()``, with
+        ``log()`` inside the block (the case id and name default to the
+        case's), or with ``log(case_id=...)`` after it. Without ``trace_id``
+        / ``span_id`` the score events are parented to the case's root span,
+        and the agent named on that span is the evaluated agent, unless the
+        Benchmark declares one. When the same ``case_id`` runs twice, its
+        latest run is used.
+
+        The scope follows the context: spans started in another thread that
+        does not copy the context (for example a plain
+        ``ThreadPoolExecutor``) are not stamped.
+
+        Args:
+            case_id: ``test.case.id`` of the case. Required.
+            case_name: Human-readable ``test.case.name``.
+
+        Raises:
+            RuntimeError: The Benchmark is already closed.
+            ValueError: ``case_id`` is empty or not a string.
+        """
+        if self._closed:
+            raise RuntimeError("Benchmark is already closed")
+        if not isinstance(case_id, str) or not case_id.strip():
+            raise ValueError(f"case_id must be a non-empty string; got {case_id!r}")
+        _ensure_root_stamper()
+        span_stamp = {
+            **_grouping(self._name, self._run_id, case_id, case_name),
+            **self._ci,
+            **self._agent,
+        }
+        with _agent_run_scope(span_stamp) as scope:
+            run = BenchmarkCase(self, case_id, case_name, scope)
+            self._case_runs[case_id] = run
+            token = _current_benchmark_case.set(run)
+            try:
+                yield run
+            finally:
+                _current_benchmark_case.reset(token)
 
     def log(
         self,
@@ -1088,12 +1198,15 @@ class Benchmark:
                 out, with one warning per key per process.
             error: Error message, kept on the local result. The local status
                 becomes ``"error"``.
-            case_id: Explicit ``test.case.id``. If omitted, derived
-                from a hash of ``input``.
-            case_name: Human-readable ``test.case.name``.
+            case_id: Explicit ``test.case.id``. If omitted: the id of the
+                ``case()`` this runs in, else a hash of ``input``.
+            case_name: Human-readable ``test.case.name``. Defaults to the
+                name given to ``case()`` for this case id.
             trace_id: Hex trace ID of the agent run that produced ``output``.
             span_id: Hex span ID of the agent run's root span. Required when
                 ``trace_id`` is provided. The score events are parented to it.
+                Without them, the events of a case run with ``case()`` are
+                parented to that case's root span.
             status: Explicit local case status, ``"pass"``, ``"fail"``,
                 ``"error"`` or ``"scored"``. Defaults to ``"error"`` when
                 ``error`` or ``error_type`` is given, else ``"fail"`` when any
@@ -1143,7 +1256,21 @@ class Benchmark:
         verdicts: dict[str, str] = {}
         if not error_type:
             self._result_keys.record(eval_scores, evaluator, score_values, verdicts)
+        active = _current_benchmark_case.get()
+        if not case_id and active is not None and active._benchmark is self:
+            case_id = active.case_id
         resolved_case_id = case_id or _make_case_id(input)
+        run = self._case_runs.get(resolved_case_id)
+        if run is not None and case_name is None:
+            case_name = run.case_name
+        run_root = run._scope.root if run is not None else None
+        # The agent that ran: declared, else named on the case's root span,
+        # else the register() default.
+        agent = (
+            resolve_agent(self._agent_name, self._agent_version, span=run._scope.root_span)
+            if run is not None and run_root is not None
+            else self._agent
+        )
 
         case_status = status or _case_status(errored=bool(error or error_type), verdicts=verdicts)
 
@@ -1151,7 +1278,7 @@ class Benchmark:
             **_grouping(self._name, self._run_id, resolved_case_id, case_name),
             **self._run_labels,
             **(expected_attributes(expected) if self._record_expected else {}),
-            **self._agent,
+            **agent,
             **self._ci,
         }
 
@@ -1162,6 +1289,8 @@ class Benchmark:
         )
 
         event_ctx: Context = _no_span_context()
+        if not (trace_id and span_id) and run_root is not None:
+            event_ctx = trace.set_span_in_context(NonRecordingSpan(run_root))
         if trace_id and span_id:
             evaluated_ctx = span_context_for(trace_id, span_id)
             if evaluated_ctx is not None:

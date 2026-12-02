@@ -15,6 +15,7 @@ emitted as ``gen_ai.evaluation.result`` OTel log events.
 
 from opensearch_genai_observability_sdk_py.benchmark import (
     Benchmark,
+    BenchmarkCase,
     BenchmarkResult,
     BenchmarkSummary,
     EvalScore,
@@ -46,6 +47,7 @@ __all__ = [
     "score",
     # Benchmarks
     "Benchmark",
+    "BenchmarkCase",
     "evaluate",
     "EvalScore",
     "scorer",
