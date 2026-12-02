@@ -2529,3 +2529,76 @@ class TestMetadataJudgeKeysAreRunLevel:
             for r in events(EVALUATION)
         }
         assert models == {"own": "own-model", "faith": "run-model"}
+
+
+# ---------------------------------------------------------------------------
+# Defensive paths
+# ---------------------------------------------------------------------------
+
+
+class TestBenchmarkEdges:
+    def test_evaluator_with_broken_str_is_unset(self, caplog):
+        from opensearch_genai_observability_sdk_py.benchmark import _evaluator_name
+
+        class Broken:
+            def __str__(self):
+                raise RuntimeError("no text")
+
+        assert _evaluator_name(Broken()) is None
+        assert "could not be converted to text" in caplog.text
+
+    def test_declared_fields_without_spec(self):
+        from opensearch_genai_observability_sdk_py.benchmark import _declared_fields
+
+        assert _declared_fields(None) == []
+
+    def test_log_type_warning_is_once_per_pair(self, caplog):
+        from opensearch_genai_observability_sdk_py.benchmark import (
+            _warn_log_type_reaches_no_score,
+        )
+
+        _warn_log_type_reaches_no_score("judge", "llm", set())
+        _warn_log_type_reaches_no_score("judge", "llm", set())
+        assert caplog.text.count("applied to no score of the run") == 1
+
+    def test_second_root_span_is_stamped_but_first_stays_root(self, exporter):
+        tracer = trace.get_tracer("t")
+
+        def task(x):
+            with tracer.start_as_current_span("first"):
+                pass
+            with tracer.start_as_current_span("second"):
+                pass
+            return x
+
+        evaluate(name="two-roots", task=task, data=[{"input": "q"}], scores=[])
+        spans = {s.name: s for s in exporter.get_finished_spans()}
+        assert spans["first"].attributes["test.suite.name"] == "two-roots"
+        assert spans["second"].attributes["test.suite.name"] == "two-roots"
+
+    def test_stamper_lifecycle_methods_are_no_ops(self):
+        from opensearch_genai_observability_sdk_py.benchmark import _CaseRootStamper
+
+        stamper = _CaseRootStamper()
+        assert stamper.on_end(None) is None
+        assert stamper.shutdown() is None
+        assert stamper.force_flush() is True
+
+    def test_provider_without_add_span_processor_is_left_alone(self, monkeypatch, caplog):
+        from opensearch_genai_observability_sdk_py import benchmark as bm
+
+        monkeypatch.setattr(bm.trace, "get_tracer_provider", lambda: object())
+        caplog.set_level("DEBUG")
+        bm._ensure_root_stamper()
+        assert "has no add_span_processor" in caplog.text
+
+    def test_non_coroutine_awaitable_scorer_result_is_unsupported(self):
+        from opensearch_genai_observability_sdk_py.benchmark import _scorer_results
+
+        class Awaitable:
+            def __await__(self):
+                yield None
+
+        scores, reason = _scorer_results(Awaitable(), "s")
+        assert scores is None
+        assert reason.startswith("an awaitable (Awaitable)")

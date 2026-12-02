@@ -637,3 +637,57 @@ class TestAgentNameOnlyForAgentOps:
             enrich(**{"gen_ai.agent.name": "judge_agent"})
         attrs = exporter.get_finished_spans()[0].attributes
         assert attrs["gen_ai.agent.name"] == "judge_agent"
+
+
+class TestObserveEdges:
+    """Defensive paths in observe() that ordinary use does not reach."""
+
+    def test_exit_without_enter_is_a_no_op(self):
+        obs = observe("x")
+        obs.__exit__(None, None, None)
+
+    def test_exit_without_context_manager_still_ends_span(self, exporter):
+        obs = observe("x")
+        span = obs.__enter__()
+        obs._ctx_manager.__exit__(None, None, None)
+        obs._ctx_manager = None
+        obs.__exit__(None, None, None)
+        assert not span.is_recording()
+
+    def test_name_from_with_unbindable_args_keeps_static_name(self, exporter):
+        @observe("static", name_from="who")
+        def fn(who):
+            return who
+
+        with pytest.raises(TypeError):
+            fn(1, 2)
+        assert exporter.get_finished_spans()[0].name.endswith("static")
+
+    def test_unbindable_args_are_recorded_raw(self, exporter):
+        import inspect
+
+        from opensearch_genai_observability_sdk_py.observe import _set_input
+
+        class Span:
+            attrs: dict = {}
+
+            def set_attribute(self, k, v):
+                self.attrs[k] = v
+
+        span = Span()
+        _set_input(span, None, inspect.signature(lambda a: a), (1, 2), {})
+        assert json.loads(span.attrs["gen_ai.input.messages"]) == {"args": [1, 2], "kwargs": {}}
+
+    def test_input_and_output_errors_never_raise(self):
+        import inspect
+
+        from opensearch_genai_observability_sdk_py.observe import _set_input, _set_output
+
+        class Broken:
+            attributes = None
+
+            def set_attribute(self, k, v):
+                raise RuntimeError("span closed")
+
+        _set_input(Broken(), None, inspect.signature(lambda a: a), (1,), {})
+        _set_output(Broken(), None, {"x": 1})

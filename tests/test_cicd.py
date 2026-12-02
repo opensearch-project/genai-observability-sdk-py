@@ -106,3 +106,15 @@ def test_benchmark_score_events_carry_cicd(monkeypatch, events):
     attrs = events("gen_ai.evaluation.result")[0].log_record.attributes
     assert attrs["cicd.pipeline.run.id"] == "120912"
     assert attrs["cicd.pipeline.run.url.full"].endswith("/actions/runs/120912")
+
+
+def test_github_without_server_or_repo_has_no_url():
+    env = {"GITHUB_ACTIONS": "true", "GITHUB_WORKFLOW": "ci", "GITHUB_RUN_ID": "7"}
+    attrs = ci_pipeline_attributes(environ=env)
+    assert attrs == {"cicd.pipeline.name": "ci", "cicd.pipeline.run.id": "7"}
+
+
+def test_empty_override_value_is_ignored():
+    env = {"GITHUB_ACTIONS": "true", "GITHUB_WORKFLOW": "ci", "GITHUB_RUN_ID": "7"}
+    attrs = ci_pipeline_attributes({"cicd.pipeline.name": ""}, environ=env)
+    assert attrs["cicd.pipeline.name"] == "ci"

@@ -210,3 +210,24 @@ class TestMarkAgentRoot:
     def test_without_span_does_not_crash(self, exporter):
         mark_agent_root()
         assert exporter.get_finished_spans() == ()
+
+
+class TestEnrichUnserializable:
+    """Values json.dumps cannot encode are skipped, never raised."""
+
+    def test_circular_values_are_skipped(self, exporter):
+        loop: list = []
+        loop.append(loop)
+        with observe("llm", op=Op.CHAT):
+            enrich(tool_definitions=loop, input_messages=loop, output_messages=loop)
+        attrs = exporter.get_finished_spans()[0].attributes
+        assert "gen_ai.tool.definitions" not in attrs
+        assert "gen_ai.input.messages" not in attrs
+        assert "gen_ai.output.messages" not in attrs
+
+    def test_extra_none_is_not_set(self, exporter):
+        with observe("llm", op=Op.CHAT):
+            enrich(**{"custom.kept": "v", "custom.dropped": None})
+        attrs = exporter.get_finished_spans()[0].attributes
+        assert attrs["custom.kept"] == "v"
+        assert "custom.dropped" not in attrs

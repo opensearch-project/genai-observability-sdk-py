@@ -628,3 +628,10 @@ class TestFirstWarnings:
         first_warnings("w", ["a"])
         reset_warnings()
         assert first_warnings("w", ["a"]) == ["a"]
+
+
+def test_truncate_limit_shorter_than_marker_cuts_plainly():
+    from opensearch_genai_observability_sdk_py.score import _TRUNCATION_MARKER, _truncate
+
+    limit = len(_TRUNCATION_MARKER) - 1
+    assert _truncate("x" * 100, limit) == "x" * limit

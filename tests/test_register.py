@@ -11,7 +11,9 @@
 
 import importlib
 import re
+import sys
 import warnings
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -1394,3 +1396,74 @@ class TestAutoInstrument:
         eps = [_FakeEntryPoint("dup", lambda: cls), _FakeEntryPoint("dup", lambda: cls)]
         self._run(eps, caplog)
         assert len(cls.calls) == 1
+
+
+class TestAutoInstrumentEdges:
+    """Paths of _auto_instrument and its helpers the main suite does not reach."""
+
+    def test_register_runs_auto_instrument_by_default(self):
+        with patch.object(_register_mod, "_auto_instrument") as auto:
+            _register_mod.register(endpoint="http://c:4318", set_global=False)
+        auto.assert_called_once()
+
+    def test_base_instrumentor_class_none_without_instrumentation(self, monkeypatch):
+        monkeypatch.setitem(sys.modules, "opentelemetry.instrumentation", None)
+        assert _register_mod._base_instrumentor_class() is None
+
+    def test_dependency_conflict_error_none_when_missing(self, monkeypatch):
+        monkeypatch.setitem(sys.modules, "opentelemetry.instrumentation.dependencies", None)
+        assert _register_mod._dependency_conflict_error() is None
+
+    @pytest.mark.parametrize(
+        ("conflict", "expected"),
+        [
+            (
+                SimpleNamespace(required_any=["a>=1", "b>=2"], found_any=["a 0.1"]),
+                (True, "it requires a>=1 or b>=2, but a 0.1 is installed"),
+            ),
+            (
+                SimpleNamespace(required_any=["a>=1", "b>=2"], found_any=[]),
+                (False, "it requires a>=1 or b>=2, none of which is installed"),
+            ),
+        ],
+    )
+    def test_describe_conflict_required_any(self, conflict, expected):
+        assert _register_mod._describe_conflict(conflict) == expected
+
+    @pytest.mark.parametrize(
+        ("found", "expected_conflict"),
+        [("lib 0.1", True), (None, False)],
+    )
+    def test_describe_conflict_without_requirement_falls_back_to_str(
+        self, found, expected_conflict
+    ):
+        class Bare:
+            def __init__(self) -> None:
+                self.found = found
+
+            def __str__(self) -> str:
+                return "some conflict"
+
+        assert _register_mod._describe_conflict(Bare()) == (expected_conflict, "some conflict")
+
+    def test_instrumentor_that_fails_to_construct_is_skipped(self, caplog):
+        def broken():
+            raise RuntimeError("boom")
+
+        caplog.set_level("DEBUG")
+        eps = [_FakeEntryPoint("broken", lambda: broken)]
+        with patch.object(_register_mod, "entry_points", return_value=eps):
+            _register_mod._auto_instrument(MagicMock())
+        assert any("Skipped instrumentor broken: boom" in r.getMessage() for r in caplog.records)
+
+    def test_instrumentor_whose_instrument_raises_is_skipped(self, caplog):
+        class Raises:
+            def instrument(self, **kwargs):
+                raise RuntimeError("instrument failed")
+
+        caplog.set_level("DEBUG")
+        eps = [_FakeEntryPoint("raises", lambda: Raises)]
+        with patch.object(_register_mod, "entry_points", return_value=eps):
+            _register_mod._auto_instrument(MagicMock())
+        msgs = [r.getMessage() for r in caplog.records]
+        assert any("Skipped instrumentor raises: instrument failed" in m for m in msgs)
