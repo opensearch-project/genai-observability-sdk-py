@@ -401,7 +401,9 @@ class TestBenchmarkSummary:
         assert isinstance(summary, BenchmarkSummary)
         assert summary.benchmark_name == "sum-test"
         assert summary.total_cases == 2
-        assert summary.pass_count == 2
+        # Plain numbers have no verdict: the cases are scored, not passed.
+        assert (summary.pass_count, summary.scored_count) == (0, 2)
+        assert summary.pass_rate is None
         assert summary.error_count == 0
         assert summary.scores["accuracy"].avg == 0.75
         assert summary.scores["accuracy"].min == 0.5
@@ -417,14 +419,15 @@ class TestBenchmarkSummary:
         b.log(input="q4", error_type="TimeoutError")
         summary = b.close()
         assert summary.total_cases == 4
-        assert (summary.pass_count, summary.fail_count, summary.error_count) == (1, 1, 2)
+        assert (summary.pass_count, summary.fail_count, summary.error_count) == (0, 1, 2)
+        assert summary.scored_count == 1
 
     def test_summary_str_format(self):
         b = Benchmark(name="fmt-test")
         b.log(input="q1", scores={"accuracy": 0.9})
         text = str(b.close())
         assert "BENCHMARK: fmt-test" in text
-        assert "Pass: 1 | Fail: 0 | Errors: 0" in text
+        assert "Pass: 0 | Fail: 0 | Errors: 0 | Scored: 1" in text
         assert "accuracy" in text
         assert "avg=0.90" in text
 
@@ -868,8 +871,9 @@ class TestEvaluateEvents:
             scores=[scorer_fn],
         )
         s = result.summary
-        assert (s.total_cases, s.pass_count, s.fail_count, s.error_count) == (4, 2, 0, 2)
-        assert [c.status for c in result.cases] == ["pass", "error", "error", "pass"]
+        assert (s.total_cases, s.pass_count, s.fail_count, s.error_count) == (4, 0, 0, 2)
+        assert s.scored_count == 2
+        assert [c.status for c in result.cases] == ["scored", "error", "error", "scored"]
         # One evaluation result per case (the scorer), nothing else.
         assert len(log_exporter.get_finished_logs()) == 4
         _assert_only_evaluation_events(log_exporter)
@@ -937,9 +941,10 @@ class TestBenchmarkEvents:
         b.log(input="q2", status="fail")
         b.log(input="q3", error="boom", error_type="TimeoutError")
         summary = b.close()
-        assert [c.status for c in b._cases] == ["pass", "fail", "error"]
+        assert [c.status for c in b._cases] == ["scored", "fail", "error"]
         assert b._cases[2].error_type == "TimeoutError"
-        assert (summary.pass_count, summary.fail_count, summary.error_count) == (1, 1, 1)
+        assert (summary.pass_count, summary.fail_count, summary.error_count) == (0, 1, 1)
+        assert summary.scored_count == 1
         _assert_only_evaluation_events(log_exporter)
 
     def test_invalid_status_raises(self):
@@ -1057,11 +1062,14 @@ class TestScorerDecorator:
 
 
 class TestCaseStatusFromVerdicts:
-    def test_no_rules_case_passes(self, events):
+    def test_no_rules_case_is_scored(self, events):
+        """No verdict: neither passed nor failed, as in OpenSearch Dashboards (#52)."""
         result = evaluate(
             name="no-rules", task=lambda x: x, data=[{"input": "q"}], scores=[lambda i, o, e: 0.0]
         )
-        assert result.cases[0].status == "pass"
+        assert result.cases[0].status == "scored"
+        assert result.summary.pass_count == 0
+        assert result.summary.scored_count == 1
         assert result.cases[0].verdicts is None
         assert LABEL not in events(EVALUATION)[0].log_record.attributes
 
@@ -1189,7 +1197,7 @@ class TestBenchmarkVerdicts:
     def test_dict_scores_unchanged(self, events):
         with Benchmark(name="bench-dict") as b:
             b.log(input="q", scores={"accuracy": 0.0})
-        assert b._cases[0].status == "pass"
+        assert b._cases[0].status == "scored"
         assert LABEL not in events(EVALUATION)[0].log_record.attributes
 
     def test_explicit_status_wins(self, events):
@@ -1415,7 +1423,7 @@ class TestScorerReturnTypes:
         a = _grades(events)["s"].log_record.attributes
         assert a["gen_ai.evaluation.score.value"] == float(value)
         assert type(result.cases[0].scores["s"]) is float
-        assert result.cases[0].status == "pass"
+        assert result.cases[0].status == "scored"
 
     def test_eval_score_value_converted_to_float(self, events):
         result = self._run(lambda i, o, e: EvalScore(name="x", value=_RealLike(2)))
@@ -1766,7 +1774,7 @@ class TestScorerJudgeContext:
         assert "opensearch.gen_ai.evaluation.score.threshold" not in attrs
         assert "gen_ai.evaluation.score.label" not in attrs
         assert attrs["opensearch.gen_ai.evaluation.evaluator.name"] == "my-judge"
-        assert result.cases[0].status == "pass"
+        assert result.cases[0].status == "scored"
 
     def test_non_string_description_is_text(self, events):
         @scorer(name="d", description=123)
@@ -2009,7 +2017,7 @@ class TestScorerOwnership:
         result = self._run(unnamed)
         attrs = self._by_name(events)["score"]
         assert "opensearch.gen_ai.evaluation.score.threshold" not in attrs
-        assert result.cases[0].status == "pass"
+        assert result.cases[0].status == "scored"
 
     def test_score_named_like_the_scorer_gets_no_declared_identity(self, events):
         @scorer(
@@ -2089,7 +2097,7 @@ class TestScorerOwnership:
 
         result = self._run(deepeval_wrap, cases=2)
         self._run(deepeval_wrap)
-        assert [c.status for c in result.cases] == ["pass", "pass"]
+        assert [c.status for c in result.cases] == ["scored", "scored"]
         assert caplog.text.count("applied to no result") == 1
         assert "'deepeval_wrap'" in caplog.text
         assert "every result it returned names another evaluator" in caplog.text
@@ -2280,7 +2288,7 @@ class TestEvaluatorNormalization:
         result = evaluate(
             "s", task=lambda x: x, data=[{"input": f"q{i}"} for i in range(3)], scores=[q]
         )
-        assert [c.status for c in result.cases] == ["pass", "pass", "pass"]
+        assert [c.status for c in result.cases] == ["scored", "scored", "scored"]
         names = [a[self.NAME] for a in self._attrs(events)]
         assert names == ["123", "Plain.JUDGE", "deepeval.faithfulness"]
 
@@ -2602,3 +2610,72 @@ class TestBenchmarkEdges:
         scores, reason = _scorer_results(Awaitable(), "s")
         assert scores is None
         assert reason.startswith("an awaitable (Awaitable)")
+
+
+class TestScoredStatus:
+    """#52: error > fail > pass > scored, as OpenSearch Dashboards caseStatusOf."""
+
+    @pytest.mark.parametrize(
+        ("errored", "verdicts", "expected"),
+        [
+            (True, {"a": "fail"}, "error"),
+            (False, {"a": "fail", "b": "pass"}, "fail"),
+            (False, {"a": "pass"}, "pass"),
+            (False, {}, "scored"),
+        ],
+    )
+    def test_case_status_order(self, errored, verdicts, expected):
+        from opensearch_genai_observability_sdk_py.benchmark import _case_status
+
+        assert _case_status(errored=errored, verdicts=verdicts) == expected
+
+    def test_pass_with_unjudged_scores_passes(self, events):
+        with Benchmark(name="mixed") as b:
+            b.log(
+                input="q",
+                scores=[
+                    EvalScore(name="ok", value=1.0, label="pass"),
+                    EvalScore(name="n", value=3),
+                ],
+            )
+        assert b._cases[0].status == "pass"
+
+    def test_summary_counts_and_pass_rate(self, events):
+        with Benchmark(name="rate") as b:
+            b.log(input="p1", scores=[EvalScore(name="x", value=1.0, threshold=0.5)])
+            b.log(input="p2", scores=[EvalScore(name="x", value=0.9, threshold=0.5)])
+            b.log(input="p3", scores=[EvalScore(name="x", value=0.8, threshold=0.5)])
+            b.log(input="f1", scores=[EvalScore(name="x", value=0.1, threshold=0.5)])
+            b.log(input="s1", scores={"x": 0.42})
+            b.log(input="e1", error_type="TimeoutError", scores={"x": 0.0})
+        summary = b.close()
+        assert (
+            summary.pass_count,
+            summary.fail_count,
+            summary.error_count,
+            summary.scored_count,
+        ) == (3, 1, 1, 1)
+        assert summary.pass_rate == 0.75
+        # Averages are unchanged: every case with a value counts, scored ones too.
+        assert summary.scores["x"].count == 5
+        assert summary.scores["x"].avg == pytest.approx((1.0 + 0.9 + 0.8 + 0.1 + 0.42) / 5)
+
+    def test_explicit_scored_status(self, events):
+        with Benchmark(name="explicit") as b:
+            b.log(input="q", scores=[EvalScore(name="x", value=1.0, passed=True)], status="scored")
+        assert b._cases[0].status == "scored"
+        assert b.close().scored_count == 1
+
+    def test_issue_repro(self, events):
+        def relevance(input, output, expected):
+            return 0.42
+
+        result = evaluate(
+            name="no-verdict", task=lambda q: "answer", data=[{"input": "q"}], scores=[relevance]
+        )
+        assert (result.summary.pass_count, result.cases[0].status) == (0, "scored")
+
+    def test_summary_positional_construction_still_works(self):
+        s = BenchmarkSummary("n", "r", 1, 1, 0, 0, 1.0, {})
+        assert s.scored_count == 0
+        assert s.pass_rate == 1.0

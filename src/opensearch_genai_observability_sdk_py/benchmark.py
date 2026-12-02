@@ -118,7 +118,9 @@ from opensearch_genai_observability_sdk_py.score import (
 
 logger = logging.getLogger(__name__)
 
-_CASE_STATUSES = ("pass", "fail", "error")
+# Local case statuses, as OpenSearch Dashboards derives them from the results:
+# error > fail > pass > scored (results without a pass / fail verdict only).
+_CASE_STATUSES = ("pass", "fail", "error", "scored")
 
 
 # ---------------------------------------------------------------------------
@@ -542,6 +544,14 @@ class ScoreSummary:
 
 @dataclasses.dataclass
 class BenchmarkSummary:
+    """Local summary of a run (not sent).
+
+    ``pass_count``, ``fail_count``, ``error_count`` and ``scored_count`` count
+    the cases by status (see ``TestCaseResult``). A ``scored`` case has
+    results but no pass / fail verdict: it is neither passed nor failed, as
+    in OpenSearch Dashboards. ``pass_rate`` is ``pass / (pass + fail)``.
+    """
+
     benchmark_name: str
     run_id: str
     total_cases: int
@@ -550,6 +560,14 @@ class BenchmarkSummary:
     error_count: int
     duration_ms: float
     scores: dict[str, ScoreSummary]
+    # Last, so positional construction of the earlier fields keeps working.
+    scored_count: int = 0
+
+    @property
+    def pass_rate(self) -> float | None:
+        """Passed cases over cases with a verdict (pass + fail); ``None`` when none has one."""
+        judged = self.pass_count + self.fail_count
+        return self.pass_count / judged if judged else None
 
     def __str__(self) -> str:
         width = 60
@@ -558,7 +576,7 @@ class BenchmarkSummary:
             f"  BENCHMARK: {self.benchmark_name}",
             f"  Run: {self.run_id} | Cases: {self.total_cases}"
             f" | Pass: {self.pass_count} | Fail: {self.fail_count}"
-            f" | Errors: {self.error_count}"
+            f" | Errors: {self.error_count} | Scored: {self.scored_count}"
             f" | Duration: {self.duration_ms / 1000:.1f}s",
             "",
         ]
@@ -575,7 +593,10 @@ class TestCaseResult:
     """Per-case result, returned to the caller (not telemetry).
 
     ``status`` is ``"error"`` if the task raised or any result errored, else
-    ``"fail"`` if any result has a ``fail`` verdict, else ``"pass"``.
+    ``"fail"`` if any result has a ``fail`` verdict, else ``"pass"`` if any
+    result has a ``pass`` verdict, else ``"scored"`` (no result has a
+    verdict: neither passed nor failed), the same rule OpenSearch Dashboards
+    uses.
     ``error_type`` holds the exception class name when the task or a scorer
     raised. ``trace_id`` / ``span_id`` (hex) identify the span the score
     events are parented to (the agent run's root span), or are ``None`` when
@@ -862,10 +883,15 @@ class _LocalResultKeys:
 
 
 def _case_status(*, errored: bool, verdicts: dict[str, str]) -> str:
-    """Local case status: ``error`` > ``fail`` (a ``fail`` verdict) > ``pass``."""
+    """Local case status, as OpenSearch Dashboards derives it: error > fail > pass > scored.
+
+    ``scored``: no result of the case has a pass / fail verdict.
+    """
     if errored:
         return "error"
-    return "fail" if "fail" in verdicts.values() else "pass"
+    if "fail" in verdicts.values():
+        return "fail"
+    return "pass" if "pass" in verdicts.values() else "scored"
 
 
 def _error_score(name: str, spec: ScorerSpec | None) -> EvalScore:
@@ -911,6 +937,7 @@ def _compute_summary(
         pass_count=sum(c.status == "pass" for c in cases),
         fail_count=sum(c.status == "fail" for c in cases),
         error_count=sum(c.status == "error" for c in cases),
+        scored_count=sum(c.status == "scored" for c in cases),
         duration_ms=(time.monotonic() - start_time) * 1000,
         scores=score_summaries,
     )
@@ -1067,10 +1094,11 @@ class Benchmark:
             trace_id: Hex trace ID of the agent run that produced ``output``.
             span_id: Hex span ID of the agent run's root span. Required when
                 ``trace_id`` is provided. The score events are parented to it.
-            status: Explicit local case status, ``"pass"``, ``"fail"`` or
-                ``"error"``. Defaults to ``"error"`` when ``error`` or
-                ``error_type`` is given, else ``"fail"`` when any score has a
-                ``fail`` verdict, else ``"pass"``.
+            status: Explicit local case status, ``"pass"``, ``"fail"``,
+                ``"error"`` or ``"scored"``. Defaults to ``"error"`` when
+                ``error`` or ``error_type`` is given, else ``"fail"`` when any
+                score has a ``fail`` verdict, else ``"pass"`` when any has a
+                ``pass`` verdict, else ``"scored"``.
             error_type: ``error.type`` for an errored case (exception class
                 name or other low-cardinality error identifier). Every score
                 in ``scores`` is then emitted as an evaluator error result:
