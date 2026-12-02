@@ -241,7 +241,7 @@ score(
 
 Results identify the judge prompt by name and version: `gen_ai.prompt.name` and `gen_ai.prompt.version` (shown as `name@version`). Bump the version whenever the prompt text changes, so two prompt versions are never mixed under one label.
 
-The full prompt text is never put on a result event. It belongs on the judge's own LLM call span as `gen_ai.system_instructions`, its OTel location, so it is stored once per judge call, next to the judge's input and output. The SDK does not create the judge's LLM span: the judge's instrumentation records it there (most GenAI instrumentations do, often behind a content-capture opt-in, because a prompt may hold sensitive data). If you trace the judge yourself, set it with `enrich(system_instructions=...)` inside the judge call, and pass the judge's trace id to the result. The judge span is a `chat` span: it carries no `gen_ai.agent.name`, so Agent Traces does not list the judge as an agent, and `list_root_spans()` does not return it (it lists only marked spans and parentless `invoke_agent` / `create_agent` spans).
+The full prompt text is never put on a result event. It belongs on the judge's own LLM call span as `gen_ai.system_instructions`, its OTel location, so it is stored once per judge call, next to the judge's input and output. The SDK does not create the judge's LLM span: the judge's instrumentation records it there (most GenAI instrumentations do, often behind a content-capture opt-in, because a prompt may hold sensitive data). If you trace the judge yourself, set it with `enrich(system_instructions=...)` inside the judge call, and pass the judge's trace id to the result. The judge span is a `chat` span: it carries no `gen_ai.agent.name`, so Agent Traces does not list the judge as an agent, and `list_root_spans()` does not return it (it lists parentless `invoke_agent` / `invoke_workflow` / `create_agent` spans, and marked spans that are agent operations or have no operation, never a marked model call).
 
 ```python
 from opentelemetry import trace
@@ -415,7 +415,7 @@ b.log(input="Capital of Peru?", expected={"city": "Lima"}, scores={"exact_match"
 summary = b.close()
 ```
 
-`Benchmark` creates no spans and stamps the `test.*` and `cicd.pipeline.*` ids only on the results. The `scores` forms and the evaluator arguments are in [`Benchmark`](api-reference.md#benchmark). Name the evaluator per call with `Benchmark.log(evaluator=..., evaluator_type=...)` or per score with `EvalScore(evaluator=...)`; without either, the result has no evaluator name.
+`Benchmark` creates no spans. `log()` stamps the `test.*` and `cicd.pipeline.*` ids on the results; run the agent call inside `with bench.case(case_id=...)` to stamp them on the agent's root spans too and parent the case's results to its root span, as `evaluate()` does (see [`Benchmark.case()`](api-reference.md#benchmarkcase)). The `scores` forms and the evaluator arguments are in [`Benchmark`](api-reference.md#benchmark). Name the evaluator per call with `Benchmark.log(evaluator=..., evaluator_type=...)` or per score with `EvalScore(evaluator=...)`; without either, the result has no evaluator name.
 
 ```python
 b.log(
@@ -498,9 +498,9 @@ For another CI system pass `ci_pipeline={"cicd.pipeline.run.id": "...", ...}` to
 
 The summary is computed in your process and is not sent. `evaluate()` prints it and returns a `BenchmarkResult`; `Benchmark.close()` prints and returns the `BenchmarkSummary`.
 
-- `BenchmarkSummary`: `benchmark_name`, `run_id`, `total_cases`, `pass_count`, `fail_count`, `error_count`, `duration_ms`, and `scores` (per name: `avg`, `min`, `max`, `count`).
+- `BenchmarkSummary`: `benchmark_name`, `run_id`, `total_cases`, `pass_count`, `fail_count`, `error_count`, `scored_count`, `duration_ms`, `scores` (per name: `avg`, `min`, `max`, `count`, over every result with a value), and `pass_rate` (`pass_count / (pass_count + fail_count)`, `None` when no case has a verdict).
 - `TestCaseResult` (`result.cases`): `case_id`, `case_name`, `input`, `output`, `expected`, `scores`, `verdicts`, `status`, `error`, `error_type`, `scorer_errors`, `duration_ms`, and `trace_id` / `span_id` of the agent root span.
-- Case `status`: `error` if the task or a scorer raised; else `fail` if any score has a `fail` verdict; else `pass`.
+- Case `status`: `error` if the task or a scorer raised; else `fail` if any score has a `fail` verdict; else `pass` if any has a `pass` verdict; else `scored` (results without a verdict: neither passed nor failed). OpenSearch Dashboards derives the same status from the stored results (error > fail > pass > scored), so the local summary and the Evaluations UI agree.
 - Keys of `TestCaseResult.scores` / `.verdicts` and `BenchmarkSummary.scores`: the evaluation name. When results of different evaluators share a name in a run (for example a wrapper's own `faithfulness` and DeepEval's), the first evaluator to report it keeps the plain name and the others are keyed `"<name> (<evaluator>)"`, such as `"faithfulness (deepeval.faithfulness)"`, or `"<name> (no evaluator)"` for a result that names none. No result overwrites another, so a failing result always fails the case. Results of one evaluator with the same name share a key: the last value is kept and a `fail` verdict is kept over a `pass`.
 
 ## Ingestion

@@ -381,7 +381,7 @@ def tools(input, output, expected):
 
 `@scorer` arguments: `name` (evaluation name of float/bool results and of the error grade; default the function name), `threshold`, `direction` (default `maximize` with a threshold), `score_min` / `score_max`, `evaluator` (`evaluator.name`; default the function name), `evaluator_type`, `description` (`opensearch.gen_ai.evaluation.evaluator.description`), `judge_model` (`gen_ai.request.model`), `judge_prompt_name` / `judge_prompt_version` (`gen_ai.prompt.name` / `.version`). The judge's full system prompt is not a scorer argument (it goes on the judge span, not the results). Everything the scorer declares (rule, `evaluator_type`, description and judge context) goes only on its own results, error results included: an `EvalScore` whose `evaluator` is unset (`""` counts as unset) or equals the scorer's evaluator (`evaluator=` or the function name). A result that names a different evaluator (for example `deepeval.faithfulness`) is never the scorer's own, whatever its `name`, and gets none of them, so its evaluator name, type and judge fields describe the same evaluator. Run and case `metadata` is not part of the declaration: it goes on every result of the run as given, other evaluators' results included, so a judge key set there (`gen_ai.request.model`, `gen_ai.prompt.*`) describes the run, not one evaluator; use the `@scorer` judge arguments to scope it to the scorer's own results. If a scorer declares any of these (a rule field, `evaluator_type`, `description` or a judge field) and returns results in an `evaluate()` run but every one of them, in every case, names another evaluator, they apply to no result and the SDK logs one warning per scorer per process at the end of the run, naming the scorer, its evaluator (declared, or the function name), the fields it declared (a `direction` defaulted from `threshold` is not listed) and the evaluators its results named. A scorer with an own result in any case of the run does not warn. The description is converted with `str()` and cut to 1024 characters, ending with the `...[truncated]` marker when cut (`score(evaluator_description=...)` is not cut; the TypeScript SDK caps `evaluatorDescription` at 1024 everywhere, without a marker). An unknown `direction` or `evaluator_type` raises `ValueError`, and a non-numeric `threshold` / `score_min` / `score_max` raises `TypeError`. A scorer that raises emits its error grade under the declared `name` (the same evaluation name as its successful results) with the scorer's own evaluator and declaration. For a wrapper whose results name another evaluator, declare that evaluator, for example `@scorer(name="faithfulness", evaluator="deepeval.faithfulness", threshold=0.7)`: its results are then the scorer's own and get the rule, and the error grade names the same evaluator. Without it, the error grade and the successful results share the evaluation name but name different evaluators, and the declared rule reaches only the error grade (with the warning above).
 
-**Case status** (local `TestCaseResult.status`, not sent): `error` if the task or any scorer raised; else `fail` if any score of the case has a `fail` verdict; else `pass`. A score's verdict comes from the first of a `pass` / `fail` `label`, `passed`, then `threshold` + `direction`; the same verdict is stored as the event's label, so the event and the local status always agree. Scores with no declared rule never fail a case. The summary keeps `pass_count`, `fail_count` and `error_count`.
+**Case status** (local `TestCaseResult.status`, not sent): `error` if the task or any scorer raised; else `fail` if any score of the case has a `fail` verdict; else `pass` if any has a `pass` verdict; else `scored` (the case has results, none with a verdict: neither passed nor failed). This is the rule OpenSearch Dashboards uses for the same results (error > fail > pass > scored), so the local summary and the Evaluations UI agree. A score's verdict comes from the first of a `pass` / `fail` `label`, `passed`, then `threshold` + `direction`; the same verdict is stored as the event's label, so the event and the local status always agree. Scores with no declared rule never fail or pass a case. The summary keeps `pass_count`, `fail_count`, `error_count` and `scored_count`, and `pass_rate` = `pass_count / (pass_count + fail_count)` (`None` when no case has a verdict); score averages count every result with a value, scored cases included. A CI gate on `pass_count` or `pass_rate` does not count unjudged cases as passed.
 
 **Parameters:**
 
@@ -403,11 +403,11 @@ Returns `BenchmarkResult` with `.summary` (aggregate stats) and `.cases` (per-ca
 
 ## `Benchmark`
 
-Upload pre-computed evaluation results from any framework (RAGAS, DeepEval, pytest, custom). Each `log()` emits one `gen_ai.evaluation.result` event per score, parented to the evaluated agent span when `trace_id` and `span_id` are given; otherwise the events have no trace context. Each result carries the `test.*` ids, `opensearch.test.case.expected` when `expected` is given (unless `Benchmark(record_expected=False)`), the agent, `cicd.pipeline.*` in CI, and the run `metadata` plus the case `metadata` passed to `log()` (reserved keys are dropped; the score's own `metadata` and the SDK attributes win). `scores` is `{name: value}` or a list of `EvalScore` (to declare `label` / `threshold` / bounds, and `evaluator` / `evaluator_type`). `log(evaluator=, evaluator_type=)` sets the default evaluator (`opensearch.gen_ai.evaluation.evaluator.name` / `.type`) for the scores of the call whose `evaluator` is unset (`""` counts as unset) or equals `evaluator=`; an `EvalScore` that sets its own wins, and a score that names a different evaluator gets no default type. If `evaluator_type=` is given and every score logged with that `evaluator=` and `evaluator_type=` during the `Benchmark` run names another evaluator, it applies to no score and `close()` logs one warning per evaluator and type per process. `Benchmark` stamps `test.*` and `cicd.pipeline.*` on the results only, not on agent spans. Use when you already have results and want to visualize them in agent-health or OpenSearch Dashboards.
+Upload pre-computed evaluation results from any framework (RAGAS, DeepEval, pytest, custom). Each `log()` emits one `gen_ai.evaluation.result` event per score, parented to the evaluated agent span when `trace_id` and `span_id` are given; otherwise the events have no trace context. Each result carries the `test.*` ids, `opensearch.test.case.expected` when `expected` is given (unless `Benchmark(record_expected=False)`), the agent, `cicd.pipeline.*` in CI, and the run `metadata` plus the case `metadata` passed to `log()` (reserved keys are dropped; the score's own `metadata` and the SDK attributes win). `scores` is `{name: value}` or a list of `EvalScore` (to declare `label` / `threshold` / bounds, and `evaluator` / `evaluator_type`). `log(evaluator=, evaluator_type=)` sets the default evaluator (`opensearch.gen_ai.evaluation.evaluator.name` / `.type`) for the scores of the call whose `evaluator` is unset (`""` counts as unset) or equals `evaluator=`; an `EvalScore` that sets its own wins, and a score that names a different evaluator gets no default type. If `evaluator_type=` is given and every score logged with that `evaluator=` and `evaluator_type=` during the `Benchmark` run names another evaluator, it applies to no score and `close()` logs one warning per evaluator and type per process. `log()` alone stamps `test.*` and `cicd.pipeline.*` on the results only; run the agent inside [`case()`](#benchmarkcase) to stamp its spans too. Use when you already have results, or run the agent in your own loop, and want to visualize them in agent-health or OpenSearch Dashboards.
 
-`log()` takes keyword arguments only. It raises `ValueError` when only one of `trace_id` / `span_id` is given or `status` is not `pass`, `fail` or `error`, and `RuntimeError` after `close()`. `Benchmark` has no evaluator description: metadata cannot set `opensearch.gen_ai.evaluation.evaluator.description` (see [Judge context](agent-evaluations.md#judge-context)).
+`log()` takes keyword arguments only. It raises `ValueError` when only one of `trace_id` / `span_id` is given or `status` is not `pass`, `fail`, `error` or `scored`, and `RuntimeError` after `close()`. `Benchmark` has no evaluator description: metadata cannot set `opensearch.gen_ai.evaluation.evaluator.description` (see [Judge context](agent-evaluations.md#judge-context)).
 
-`error`, `error_type` and `status` set the local result: `error` or `error_type` marks the case `error`; otherwise a `fail` verdict marks it `fail`; `status` sets `pass`, `fail` or `error` explicitly. With `error_type`, every score in `scores` is emitted as an evaluator error result: `error.type` = `error_type`, no score value and no label. `close()` returns the local summary and sends nothing. No spans are created.
+`error`, `error_type` and `status` set the local result: `error` or `error_type` marks the case `error`; otherwise a `fail` verdict marks it `fail`, a `pass` verdict `pass`, and results without a verdict `scored`; `status` sets `pass`, `fail`, `error` or `scored` explicitly. With `error_type`, every score in `scores` is emitted as an evaluator error result: `error.type` = `error_type`, no score value and no label. `close()` returns the local summary and sends nothing. No spans are created.
 
 `Benchmark(...)` also takes `run_name` and `run_description` (`opensearch.test.suite.run.name` / `.description`, the description cut to 1024 characters), set on every result of the run.
 
@@ -454,6 +454,27 @@ with Benchmark(name="judged-eval", run_id="nightly-2026-11-01") as b:
         scores=[EvalScore(name="answer_quality", value=None)],
         error_type="TimeoutError",
     )
+```
+
+### `Benchmark.case()`
+
+`with bench.case(case_id=..., case_name=None) as case:` runs an agent call as a test case of the run, in the same scope `evaluate()` runs a task in. Inside the block the agent starts a new trace (an active span is set aside), and its root spans (spans without a local parent) get `test.suite.name`, `test.suite.run.id`, `test.case.id`, `test.case.name` and, in CI, `cicd.pipeline.*`, plus the `Benchmark`'s agent where a span names none. The first root span is the case's root. The results of the case are parented to it when `log()` gets no `trace_id` / `span_id`, and name the agent on that span unless the `Benchmark` declares one. So the agent's traces can be filtered by suite, run, case and CI run, and `list_root_spans()` leaves them out by default (`exclude_test_runs=True`).
+
+Log the case's result with the yielded `BenchmarkCase.log()` (the arguments of `Benchmark.log()` except `case_id` / `case_name`), with `bench.log()` inside the block (the case id and name default to the case's), or with `bench.log(case_id=...)` after it. When the same `case_id` runs twice, the latest run is used. `BenchmarkCase` also has `case_id`, `case_name`, and `trace_id` / `span_id` (hex) of the root span, `None` until one started. `case_id` is required: an empty or non-string id raises `ValueError`, and `case()` after `close()` raises `RuntimeError`. The scope follows the context, so `async` agents work (`with bench.case(...): await agent(q)`); spans started in a thread that does not copy the context, such as a plain `ThreadPoolExecutor` worker, are not stamped.
+
+```python
+from opensearch_genai_observability_sdk_py import Benchmark, EvalScore
+
+with Benchmark(name="travel-suite", agent_name="travel_planner") as bench:
+    for row in rows:
+        with bench.case(case_id=row["id"], case_name=row["name"]) as case:
+            answer = agent(row["question"])  # spans stamped with test.* / cicd.*
+        case.log(
+            input=row["question"],
+            output=answer,
+            expected=row["expected"],
+            scores=[EvalScore(name="accuracy", value=judge(answer), threshold=0.7)],
+        )
 ```
 
 ## `AWSSigV4OTLPExporter` and `AWSSigV4OTLPLogExporter`
@@ -504,7 +525,7 @@ retriever = OpenSearchTraceRetriever(
     verify_certs=False,
 )
 
-# Option 2: AWS OpenSearch Service (SigV4) — use this OR Option 1, not both
+# Option 2: AWS OpenSearch Service (SigV4): use this OR Option 1, not both
 import boto3
 from opensearchpy import RequestsAWSV4SignerAuth
 
@@ -527,14 +548,32 @@ for root in roots:
     print(root.trace_id, root.agent_name, root.agent_version)
 
 # Filter by time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 roots = retriever.list_root_spans(services=["my-agent"], since=datetime(2026, 3, 16))
+
+# Only one agent's production traffic: evaluate() and Benchmark.case() runs are
+# left out by default (exclude_test_runs=True), and so is a traced judge's chat span
+roots = retriever.list_root_spans(
+    services=["my-agent"],
+    agent_name="travel_planner",
+    since=datetime.now(timezone.utc) - timedelta(hours=1),
+    max_results=50,
+)
 
 # Check which traces already have evaluation results (gen_ai.evaluation.result events)
 evaluated = retriever.find_evaluated_trace_ids(["trace-id-1", "trace-id-2"])
 # ... only results of one evaluator (and/or one evaluation name)
 mine = retriever.find_evaluated_trace_ids(["trace-id-1"], evaluator="answer_quality_judge")
+
+# Read through PPL instead of the _search API (same methods, same records)
+ppl_retriever = OpenSearchTraceRetriever(host="https://localhost:9200", query_language="ppl")
+
+# Slow backend: longer timeout and retries; or bring your own opensearch-py client
+patient = OpenSearchTraceRetriever(
+    host=host, auth=auth, timeout=60, max_retries=5, retry_on_timeout=True
+)
+custom = OpenSearchTraceRetriever(client=my_opensearch_client)
 ```
 
 **Constructor:**
@@ -546,15 +585,29 @@ mine = retriever.find_evaluated_trace_ids(["trace-id-1"], evaluator="answer_qual
 | `evaluation_index` | `str` | `"otel-v1-genai-evaluation*"` | Index pattern for evaluation events |
 | `auth` | `tuple \| RequestsAWSV4SignerAuth` | `None` | Basic auth tuple or SigV4 auth |
 | `verify_certs` | `bool` | `True` | Verify TLS certificates |
+| `timeout` | `float` | `None` | Keyword-only. Seconds to wait for each request (opensearch-py `timeout`). `None` keeps the opensearch-py default, 10 seconds. Raise it for a backend that can be slow to answer, such as an OpenSearch Serverless collection that is scaling up. Must be greater than 0 |
+| `max_retries` | `int` | `None` | Keyword-only. Retries per request on a connection error, and on a timeout when `retry_on_timeout` is `True`. `None` keeps the opensearch-py default, 3. Must be 0 or more |
+| `retry_on_timeout` | `bool` | `None` | Keyword-only. Whether a timed-out request is retried. `None` keeps the opensearch-py default, `False` |
+| `client_options` | `dict` | `None` | Keyword-only. Other keyword arguments for `opensearchpy.OpenSearch`, for example `{"pool_maxsize": 20}`. `hosts`, `use_ssl`, `verify_certs`, `http_auth`, `connection_class`, `timeout`, `max_retries` and `retry_on_timeout` are set by the arguments above and raise `ValueError` here |
+| `client` | `opensearchpy.OpenSearch` | `None` | Keyword-only. A client to use as is, for full control. Combined with `host`, `auth`, `verify_certs` or any other client argument it raises `ValueError`: configure them on the client |
+| `query_language` | `"dsl" \| "ppl"` | `"dsl"` | Keyword-only. How every method reads: `"dsl"` uses the `_search` API, `"ppl"` uses PPL (`POST /_plugins/_ppl`), for backends that read trace data through PPL only. See [PPL](#ppl) |
 
 **Methods:**
 
 | Method | Returns | Description |
 |---|---|---|
 | `get_traces(identifier, max_spans=10000, *, max_traces=1000)` | `SessionRecord` | By conversation ID: every span of each trace in the conversation (traces whose spans carry `gen_ai.conversation.id`, earliest first). Otherwise by trace ID: every span of that trace. `truncated` is `True` when a limit was reached |
-| `list_root_spans(*, services=None, since=None, max_results=50)` | `list[SpanRecord]` | List the agent roots of up to `max_results` recent traces, newest first, one per trace, optionally filtered by service. `since` is read as UTC wall-clock time (its `tzinfo` is ignored), so pass a UTC datetime, for example `datetime.now(timezone.utc) - timedelta(hours=1)` or `local_dt.astimezone(timezone.utc)`; it defaults to 15 minutes ago. A root is a span marked `derived.gen_ai.is_root` (for example the agent span below an HTTP server span), or a span without a parent whose `gen_ai.operation.name` is `invoke_agent` or `create_agent`. A trace is listed by its parentless agent root when it has one, else by its earliest marked span. Other parentless GenAI spans, such as an LLM judge's own `chat` span, are not listed. When nothing matches, one INFO log line names this rule |
+| `list_root_spans(*, services=None, since=None, max_results=50, agent_name=None, exclude_test_runs=True)` | `list[SpanRecord]` | List the agent roots of up to `max_results` recent traces, newest first, one per trace. A root is a span without a parent whose `gen_ai.operation.name` is `invoke_agent`, `invoke_workflow` or `create_agent`, or a span marked `derived.gen_ai.is_root` (for example the agent span below an HTTP server span) whose operation is one of those or unset. A model or tool call is never a root, also when Data Prepper marks it: a traced LLM judge's own parentless `chat` span is not listed. A trace is listed by its parentless agent root when it has one, else by its earliest marked span. Filters, all applied on the server before `max_results`: `services` (service names), `since` (default 15 minutes ago; a naive datetime is UTC, an aware one is converted to UTC), `agent_name` (one name or a list, `gen_ai.agent.name` of the root) and `exclude_test_runs` (default `True`: roots that carry `test.suite.run.id`, the agent runs of `evaluate()` cases and `Benchmark.case()`, are left out; pass `False` to list them). When nothing matches, one INFO log line names this rule |
 | `find_evaluated_trace_ids(trace_ids, *, evaluator=None, evaluation_name=None)` | `set[str]` | Return subset of trace IDs that already have evaluation results (`gen_ai.evaluation.result` events in the evaluation index). Without a filter, a result from any evaluator counts; `evaluator=` / `evaluation_name=` count only that evaluator's (`opensearch.gen_ai.evaluation.evaluator.name`) or that evaluation's (`gen_ai.evaluation.name`) results. A missing index returns an empty set; other search errors raise |
 
 Each `SpanRecord` carries the span's `agent_name` and `agent_version` (`gen_ai.agent.name`, `gen_ai.agent.version`). Pass both to `score()` when you post a result for a retrieved trace, or the result is grouped under "(no version)" on the agent page.
+
+`exclude_test_runs=True` is the default because an online evaluation job should judge real traffic: offline runs write agent roots into the same service, and a page of `max_results` filled with them leaves production traces unjudged. Other tools separate experiment traffic the same way: Langfuse tags experiment traces with the environment `sdk-experiment`, Phoenix records experiments in their own project, and LangSmith lists projects with `reference_free=True` to leave out experiment projects.
+
+### PPL
+
+`OpenSearchTraceRetriever(query_language="ppl")` reads spans of a trace (`traceId`), spans of a session (`gen_ai.conversation.id`), recent agent roots and evaluated trace ids through PPL (`POST /_plugins/_ppl`) instead of `_search`. Use it on backends that read trace data through PPL only; OpenSearch Dashboards' Evaluations pages read through PPL too. Every method returns the same records as with DSL: PPL rows are mapped back to the stored document shape (dotted attribute names under `attributes`, ISO 8601 timestamps, `events` and `links` lists), and `max_spans`, `max_traces` and `max_results` are kept (at most 10,000 rows per query, the OpenSearch default result window). Values are quoted, so ids and names with quotes cannot change the query.
+
+A field that no document has yet is not mapped, and PPL rejects a query that names it. The retriever then builds the query again without that field, with the meaning DSL gives an unmapped field: an index without `derived.gen_ai.is_root` lists parentless agent operations only, one without `test.suite.run.id` has no test runs to leave out, and a filter on an unmapped field (`agent_name=` on an index without agent names, `evaluator=` on results without evaluator names) matches nothing. A missing evaluation index means nothing is evaluated yet; a missing span index, and any other error, raises.
 
 Requires the `[opensearch]` extra: `pip install "opensearch-genai-observability-sdk-py[opensearch]"`
