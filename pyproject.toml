@@ -130,7 +130,7 @@ build-backend = "hatchling.build"
 packages = ["src/opensearch_genai_observability_sdk_py"]
 
 [tool.hatch.build.targets.sdist]
-exclude = ["examples/", "tests/"]
+exclude = ["examples/", "tests/", "integration/"]
 
 [tool.ruff]
 line-length = 100

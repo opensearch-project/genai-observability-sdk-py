@@ -1,0 +1,81 @@
+# Integration test stack: OpenSearch, Data Prepper and an OTel Collector.
+#
+# Start it with a project name of its own and wait for it to be healthy:
+#
+#   docker compose -p sdkpy-it -f integration/stack/docker-compose.yml up -d --wait
+#
+# The pipelines follow opensearch-project/observability-stack
+# (docker-compose/data-prepper): spans go to otel-v1-apm-span-*, application
+# logs to logs-otel-v1*, and gen_ai.evaluation.result events to the
+# otel-v1-genai-evaluation alias. Every port is published on 127.0.0.1 only,
+# on non-default host ports, so the stack can run next to another one.
+# OpenSearch runs with the security plugin disabled: it holds test data only
+# and is reachable from this machine only.
+
+name: sdkpy-it
+
+services:
+  opensearch:
+    image: ${OPENSEARCH_IMAGE:-opensearchproject/opensearch:3.10.0}
+    environment:
+      - discovery.type=single-node
+      - bootstrap.memory_lock=true
+      - DISABLE_SECURITY_PLUGIN=true
+      - DISABLE_INSTALL_DEMO_CONFIG=true
+      - OPENSEARCH_JAVA_OPTS=-Xms1g -Xmx1g
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    ports:
+      - "127.0.0.1:${SDKPY_IT_OPENSEARCH_PORT:-19400}:9200"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health?wait_for_status=yellow || exit 1"]
+      interval: 5s
+      timeout: 10s
+      retries: 60
+
+  # Creates the evaluation index (ISM policy, template, first index and its
+  # write alias) before Data Prepper starts, like the observability stack's
+  # genai-evaluation-index-init job.
+  evaluation-index-init:
+    image: ${OPENSEARCH_IMAGE:-opensearchproject/opensearch:3.10.0}
+    entrypoint: ["/bin/sh", "/stack/init-evaluation-index.sh"]
+    environment:
+      - OPENSEARCH_URL=http://opensearch:9200
+    volumes:
+      - ./:/stack:ro
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    restart: "no"
+
+  data-prepper:
+    image: ${DATA_PREPPER_IMAGE:-opensearchproject/data-prepper:2.17.0}
+    volumes:
+      - ./data-prepper/pipelines.yaml:/usr/share/data-prepper/pipelines/pipelines.yaml:ro
+      - ./data-prepper/data-prepper-config.yaml:/usr/share/data-prepper/config/data-prepper-config.yaml:ro
+    ports:
+      # OTLP gRPC, for the tests that export to Data Prepper directly.
+      - "127.0.0.1:${SDKPY_IT_DATA_PREPPER_PORT:-19890}:21890"
+    healthcheck:
+      # The OTLP source answers once the pipelines are running.
+      test: ["CMD-SHELL", "curl -s -o /dev/null http://localhost:21890 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+    depends_on:
+      evaluation-index-init:
+        condition: service_completed_successfully
+
+  otel-collector:
+    image: ${OTEL_COLLECTOR_IMAGE:-otel/opentelemetry-collector-contrib:0.156.0}
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "127.0.0.1:${SDKPY_IT_OTLP_HTTP_PORT:-19318}:4318"
+      - "127.0.0.1:${SDKPY_IT_OTLP_GRPC_PORT:-19317}:4317"
+    depends_on:
+      data-prepper:
+        condition: service_healthy

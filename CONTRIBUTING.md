@@ -123,8 +123,24 @@ Examples:
 
 - Write unit tests for new functionality
 - Use pytest with clear, descriptive test names
-- Mock external dependencies (AWS services, OTEL exporters)
-- Maintain or improve test coverage
+- Mock external dependencies (AWS services, OTEL exporters) in unit tests
+- The unit tests cover every line and branch of the package; CI fails below 100%:
+  ```bash
+  pytest tests/ --cov=opensearch_genai_observability_sdk_py --cov-branch
+  ```
+
+#### Integration tests
+
+`integration/` runs the SDK against a real OpenSearch 3.x, Data Prepper and OTel Collector (`integration/stack/docker-compose.yml`, the pipelines of the [observability stack](https://github.com/opensearch-project/observability-stack)): `register()` and `@observe` send spans and evaluation results over OTLP, Data Prepper writes them to `otel-v1-apm-span-*`, `otel-v1-genai-evaluation*` and `logs-otel-v1*`, and `OpenSearchTraceRetriever` reads them back with DSL and PPL. SigV4 signing is checked by a local proxy that verifies each signature with botocore, using fake credentials. The stack publishes its ports on 127.0.0.1 only (OpenSearch 19400, OTLP HTTP 19318, OTLP gRPC 19317, Data Prepper 19890) under the compose project `sdkpy-it`, so it runs next to another stack.
+
+```bash
+pip install -e ".[dev,openai]" openai   # openai: the auto-instrumentation tests
+docker compose -p sdkpy-it -f integration/stack/docker-compose.yml up -d --wait
+pytest integration/ --cov=opensearch_genai_observability_sdk_py --cov-branch --cov-fail-under=95
+docker compose -p sdkpy-it -f integration/stack/docker-compose.yml down -v
+```
+
+CI runs them in the `integration` job and fails below 95% line and branch coverage of the package (integration tests alone). Override the stack URLs with `SDKPY_IT_OPENSEARCH_URL`, `SDKPY_IT_OTLP_HTTP_URL`, `SDKPY_IT_OTLP_GRPC_URL` and `SDKPY_IT_DATA_PREPPER_GRPC_URL`.
 
 ### Documentation
 
