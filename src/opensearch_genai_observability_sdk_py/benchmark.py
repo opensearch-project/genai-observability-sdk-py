@@ -101,6 +101,7 @@ from opensearch_genai_observability_sdk_py._internal import (
     drop_reserved_keys,
     expected_attributes,
     first_warnings,
+    parse_hex,
     resolve_agent,
     run_label_attributes,
 )
@@ -108,6 +109,7 @@ from opensearch_genai_observability_sdk_py.score import (
     _VALID_DIRECTIONS,
     _VALID_EVALUATOR_TYPES,
     _no_span_context,
+    _trace_only_context,
     _truncate,
     build_evaluation_attributes,
     emit_evaluation_event,
@@ -810,7 +812,9 @@ def _emit_scores(
     ``owned`` (one flag per score) is that ownership when the caller already
     computed it.
     """
-    has_span = trace.get_current_span(context).get_span_context().is_valid
+    span_context = trace.get_current_span(context).get_span_context()
+    has_span = span_context.is_valid
+    trace_only = not has_span and bool(span_context.trace_id)
     scores = list(scores)
     if owned is None:
         owned = [_owns(s, evaluator) for s in scores]
@@ -825,7 +829,7 @@ def _emit_scores(
             label=None if error_type else s.label,
             passed=None if error_type else s.passed,
             explanation=s.explanation,
-            level="span" if has_span else None,
+            level="span" if has_span else ("trace" if trace_only else None),
             evaluator=_score_evaluator(s) or evaluator,
             evaluator_type=s.evaluator_type or (evaluator_type if own else None),
             direction=s.direction,
@@ -1203,8 +1207,11 @@ class Benchmark:
             case_name: Human-readable ``test.case.name``. Defaults to the
                 name given to ``case()`` for this case id.
             trace_id: Hex trace ID of the agent run that produced ``output``.
-            span_id: Hex span ID of the agent run's root span. Required when
-                ``trace_id`` is provided. The score events are parented to it.
+                Alone, it gives a trace-level result: the events carry the
+                trace id and no span id.
+            span_id: Hex span ID of the agent run's root span; needs
+                ``trace_id`` (``ValueError`` without it). The score events are
+                parented to it.
                 Without them, the events of a case run with ``case()`` are
                 parented to that case's root span.
             status: Explicit local case status, ``"pass"``, ``"fail"``,
@@ -1234,8 +1241,10 @@ class Benchmark:
         """
         if self._closed:
             raise RuntimeError("Benchmark is already closed")
-        if bool(trace_id) != bool(span_id):
-            raise ValueError("Both trace_id and span_id must be provided together, or neither.")
+        if span_id and not trace_id:
+            raise ValueError(
+                "span_id needs a trace_id: pass both, or trace_id alone for a trace-level result."
+            )
         if status is not None and status not in _CASE_STATUSES:
             raise ValueError(f"status must be one of {', '.join(_CASE_STATUSES)}; got {status!r}")
         evaluator = _evaluator_name(evaluator)
@@ -1291,6 +1300,7 @@ class Benchmark:
         event_ctx: Context = _no_span_context()
         if not (trace_id and span_id) and run_root is not None:
             event_ctx = trace.set_span_in_context(NonRecordingSpan(run_root))
+        trace_level_id: str | None = None
         if trace_id and span_id:
             evaluated_ctx = span_context_for(trace_id, span_id)
             if evaluated_ctx is not None:
@@ -1301,6 +1311,17 @@ class Benchmark:
                     "emitting events without trace context",
                     trace_id,
                     span_id,
+                )
+        elif trace_id:
+            trace_int = parse_hex(trace_id)
+            if trace_int:
+                # A trace-level result: on the trace, without a span.
+                event_ctx = _trace_only_context(trace_int)
+                trace_level_id = format(trace_int, "032x")
+            else:
+                logger.warning(
+                    "Benchmark.log(): invalid trace_id %r; emitting events without trace context",
+                    trace_id,
                 )
 
         _emit_scores(
@@ -1315,6 +1336,8 @@ class Benchmark:
         )
 
         ev_trace_id, ev_span_id = _span_ids(event_ctx)
+        if trace_level_id is not None:
+            ev_trace_id = trace_level_id
         self._cases.append(
             TestCaseResult(
                 case_id=resolved_case_id,

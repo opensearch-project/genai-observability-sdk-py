@@ -306,15 +306,21 @@ class TestBenchmarkLog:
         assert summary.total_cases == 1
         assert capsys.readouterr().out.count("BENCHMARK: inside-with") == 1
 
-    def test_ut_ben_013_trace_id_without_span_id_raises(self):
-        with Benchmark(name="link-no-span") as b:
-            with pytest.raises(ValueError, match="Both trace_id and span_id"):
-                b.log(input="q1", trace_id=TRACE_ID)
-
-    def test_span_id_without_trace_id_raises(self):
+    def test_ut_ben_013_span_id_needs_a_trace_id(self):
         with Benchmark(name="link-no-trace") as b:
-            with pytest.raises(ValueError, match="Both trace_id and span_id"):
+            with pytest.raises(ValueError, match="span_id needs a trace_id"):
                 b.log(input="q1", span_id=SPAN_ID)
+
+    def test_ut_ben_025_trace_id_alone_gives_a_trace_level_result(self, events):
+        with Benchmark(name="trace-only") as b:
+            b.log(input="q1", scores={"a": 1.0}, trace_id=TRACE_ID)
+            b.log(input="q2", scores={"a": 1.0}, trace_id="not-hex!")
+        first, second = (r.log_record for r in events(EVALUATION))
+        assert format(first.trace_id, "032x") == TRACE_ID
+        assert not first.span_id
+        assert first.attributes["opensearch.gen_ai.evaluation.level"] == "trace"
+        assert (b._cases[0].trace_id, b._cases[0].span_id) == (TRACE_ID, None)
+        assert not second.trace_id
 
     def test_invalid_ids_emit_without_trace_context(self, events):
         with Benchmark(name="bad-link") as b:

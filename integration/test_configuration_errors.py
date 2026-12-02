@@ -163,8 +163,8 @@ def test_it_cfg_010_benchmark_misuse():
     with pytest.raises(ValueError, match="run_id must be a non-empty string"):
         Benchmark(name="b", run_id=" ")
     b = Benchmark(name="b")
-    with pytest.raises(ValueError, match="trace_id and span_id"):
-        b.log(input="q", trace_id="a" * 32)
+    with pytest.raises(ValueError, match="span_id needs a trace_id"):
+        b.log(input="q", span_id="b" * 16)
     with pytest.raises(ValueError, match="status must be one of"):
         b.log(input="q", status="skipped")
     with pytest.raises(ValueError, match="case_id must be a non-empty string"), b.case(case_id=""):
