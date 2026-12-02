@@ -566,8 +566,9 @@ evaluated = retriever.find_evaluated_trace_ids(["trace-id-1", "trace-id-2"])
 # ... only results of one evaluator (and/or one evaluation name)
 mine = retriever.find_evaluated_trace_ids(["trace-id-1"], evaluator="answer_quality_judge")
 
-# Read through PPL instead of the _search API (same methods, same records)
-ppl_retriever = OpenSearchTraceRetriever(host="https://localhost:9200", query_language="ppl")
+# Reads go through PPL by default; on a cluster without the SQL plugin, use the
+# _search API instead (same methods, same records)
+dsl_retriever = OpenSearchTraceRetriever(host="https://localhost:9200", query_language="dsl")
 
 # Slow backend: longer timeout and retries; or bring your own opensearch-py client
 patient = OpenSearchTraceRetriever(
@@ -590,7 +591,7 @@ custom = OpenSearchTraceRetriever(client=my_opensearch_client)
 | `retry_on_timeout` | `bool` | `None` | Keyword-only. Whether a timed-out request is retried. `None` keeps the opensearch-py default, `False` |
 | `client_options` | `dict` | `None` | Keyword-only. Other keyword arguments for `opensearchpy.OpenSearch`, for example `{"pool_maxsize": 20}`. `hosts`, `use_ssl`, `verify_certs`, `http_auth`, `connection_class`, `timeout`, `max_retries` and `retry_on_timeout` are set by the arguments above and raise `ValueError` here |
 | `client` | `opensearchpy.OpenSearch` | `None` | Keyword-only. A client to use as is, for full control. Combined with `host`, `auth`, `verify_certs` or any other client argument it raises `ValueError`: configure them on the client |
-| `query_language` | `"dsl" \| "ppl"` | `"dsl"` | Keyword-only. How every method reads: `"dsl"` uses the `_search` API, `"ppl"` uses PPL (`POST /_plugins/_ppl`), for backends that read trace data through PPL only. See [PPL](#ppl) |
+| `query_language` | `"ppl" \| "dsl"` | `"ppl"` | Keyword-only. How every method reads: `"ppl"` uses PPL (`POST /_plugins/_ppl`, served by the SQL plugin), `"dsl"` uses the `_search` API. Both return the same records. See [PPL and DSL](#ppl-and-dsl) |
 
 **Methods:**
 
@@ -604,9 +605,9 @@ Each `SpanRecord` carries the span's `agent_name` and `agent_version` (`gen_ai.a
 
 `exclude_test_runs=True` is the default because an online evaluation job should judge real traffic: offline runs write agent roots into the same service, and a page of `max_results` filled with them leaves production traces unjudged. Other tools separate experiment traffic the same way: Langfuse tags experiment traces with the environment `sdk-experiment`, Phoenix records experiments in their own project, and LangSmith lists projects with `reference_free=True` to leave out experiment projects.
 
-### PPL
+### PPL and DSL
 
-`OpenSearchTraceRetriever(query_language="ppl")` reads spans of a trace (`traceId`), spans of a session (`gen_ai.conversation.id`), recent agent roots and evaluated trace ids through PPL (`POST /_plugins/_ppl`) instead of `_search`. Use it on backends that read trace data through PPL only; OpenSearch Dashboards' Evaluations pages read through PPL too. Every method returns the same records as with DSL: PPL rows are mapped back to the stored document shape (dotted attribute names under `attributes`, ISO 8601 timestamps, `events` and `links` lists), and `max_spans`, `max_traces` and `max_results` are kept (at most 10,000 rows per query, the OpenSearch default result window). Values are quoted, so ids and names with quotes cannot change the query.
+By default the retriever reads spans of a trace (`traceId`), spans of a session (`gen_ai.conversation.id`), recent agent roots and evaluated trace ids through PPL (`POST /_plugins/_ppl`), the query language OpenSearch Dashboards' Evaluations pages use. PPL also works on backends that read trace data through PPL only, such as domains on the optimized engine. PPL is served by the SQL plugin, which the OpenSearch distribution and Amazon OpenSearch Service include. On a cluster without it, a read raises `RuntimeError` that names the fix; pass `query_language="dsl"` to read with the `_search` API instead. Every method returns the same records as with DSL: PPL rows are mapped back to the stored document shape (dotted attribute names under `attributes`, ISO 8601 timestamps, `events` and `links` lists), and `max_spans`, `max_traces` and `max_results` are kept (at most 10,000 rows per query, the OpenSearch default result window). Values are quoted, so ids and names with quotes cannot change the query.
 
 A field that no document has yet is not mapped, and PPL rejects a query that names it. The retriever then builds the query again without that field, with the meaning DSL gives an unmapped field: an index without `derived.gen_ai.is_root` lists parentless agent operations only, one without `test.suite.run.id` has no test runs to leave out, and a filter on an unmapped field (`agent_name=` on an index without agent names, `evaluator=` on results without evaluator names) matches nothing. A missing evaluation index means nothing is evaluated yet; a missing span index, and any other error, raises.
 

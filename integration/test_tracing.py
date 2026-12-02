@@ -297,8 +297,9 @@ class TestListRootSpans:
 
 
 def test_dsl_and_ppl_read_the_same_records(app):
-    dsl = OpenSearchTraceRetriever(host=OPENSEARCH_URL)
-    ppl = OpenSearchTraceRetriever(host=OPENSEARCH_URL, query_language="ppl")
+    dsl = OpenSearchTraceRetriever(host=OPENSEARCH_URL, query_language="dsl")
+    ppl = OpenSearchTraceRetriever(host=OPENSEARCH_URL)  # PPL is the default
+    assert ppl.query_language == "ppl"
     kwargs = {"services": [app["service"]], "since": app["since"], "exclude_test_runs": False}
     assert dsl.list_root_spans(**kwargs) == ppl.list_root_spans(**kwargs)
     assert dsl.get_traces(app["session"]) == ppl.get_traces(app["session"])

@@ -93,7 +93,7 @@ def sdk(service: str) -> Iterator[Callable[..., Any]]:
     reset_otel()
 
 
-@pytest.fixture(params=["dsl", "ppl"])
+@pytest.fixture(params=["ppl", "dsl"])
 def retriever(request: pytest.FixtureRequest) -> OpenSearchTraceRetriever:
     """The retriever, once per query language."""
     return OpenSearchTraceRetriever(host=OPENSEARCH_URL, query_language=request.param)

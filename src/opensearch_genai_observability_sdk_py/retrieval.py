@@ -49,7 +49,7 @@ _EVENT_NAME_FIELD = "eventName"
 _EVALUATOR_FIELD = f"attributes.{EVAL_EVALUATOR_NAME_KEY}"
 _EVALUATION_NAME_FIELD = "attributes.gen_ai.evaluation.name"
 
-QUERY_LANGUAGES = ("dsl", "ppl")
+QUERY_LANGUAGES = ("ppl", "dsl")
 # Upper bound on the rows one query returns (the OpenSearch default result window).
 _MAX_ROWS = 10000
 
@@ -348,15 +348,20 @@ class OpenSearchTraceRetriever:
             control. When given, ``host``, ``auth``, ``verify_certs`` and the
             other client arguments cannot be set: configure them on the client.
         query_language: How spans, traces, sessions and evaluation results
-            are read: ``"dsl"`` (default) uses the ``_search`` API, ``"ppl"``
-            uses PPL (``POST /_plugins/_ppl``), for backends that read trace
-            data through PPL only. Both return the same records. With PPL, a
-            filter on a field that no document has yet matches nothing, as
-            with DSL.
+            are read: ``"ppl"`` (default) uses PPL (``POST /_plugins/_ppl``),
+            the query language of the OpenSearch Dashboards Evaluations pages,
+            which also works on backends that read trace data through PPL
+            only. ``"dsl"`` uses the ``_search`` API, for clusters without
+            the SQL plugin. Both return the same records. A filter on a field
+            that no document has yet matches nothing in both.
 
     Raises:
-        ValueError: ``query_language`` is not ``"dsl"`` or ``"ppl"``, or a
+        ValueError: ``query_language`` is not ``"ppl"`` or ``"dsl"``, or a
             client option is invalid.
+
+    With ``"ppl"``, a read on a cluster without the SQL plugin (which serves
+    ``/_plugins/_ppl``) raises ``RuntimeError`` naming
+    ``query_language="dsl"``.
     """
 
     def __init__(
@@ -372,7 +377,7 @@ class OpenSearchTraceRetriever:
         retry_on_timeout: bool | None = None,
         client_options: dict[str, Any] | None = None,
         client: Any = None,
-        query_language: Literal["dsl", "ppl"] = "dsl",
+        query_language: Literal["ppl", "dsl"] = "ppl",
     ):
         if query_language not in QUERY_LANGUAGES:
             raise ValueError(
@@ -442,7 +447,7 @@ class OpenSearchTraceRetriever:
 
     @property
     def query_language(self) -> str:
-        """``"dsl"`` or ``"ppl"``: how this retriever reads."""
+        """``"ppl"`` or ``"dsl"``: how this retriever reads."""
         return self._query_language
 
     @staticmethod
@@ -635,25 +640,33 @@ class OpenSearchTraceRetriever:
             _TEST_RUN_FIELD,
         )
 
-        # 1. Up to `limit` distinct traces with an agent root since `since`,
-        # by their newest root.
-        def traces_query(missing: frozenset[str]) -> str | None:
-            conditions = self._ppl_root_conditions(
-                missing, services, agent_names, exclude_test_runs
-            )
-            if conditions is None:
-                return None
-            conditions.append(f"{_ppl.field(_START_FIELD)} >= {_ppl_time(since)}")
-            return (
-                f"{_ppl.source(self._index)} | where {' and '.join(conditions)}"
-                f" | stats max({_ppl.field(_START_FIELD)}) as latest by {_TRACE_ID_FIELD}"
-                f" | sort - latest | head {limit}"
-            )
+        # 1. Up to `limit` distinct traces with an agent root since `since`, by
+        # their newest root. PPL aggregates timestamps to the millisecond: when
+        # the page is full, every trace tied with the last one at that
+        # millisecond is fetched too, ordered to the nanosecond below, and the
+        # page is cut to `limit` again.
+        def traces_query(cutoff: str | None) -> Callable[[frozenset[str]], str | None]:
+            def build(missing: frozenset[str]) -> str | None:
+                conditions = self._ppl_root_conditions(
+                    missing, services, agent_names, exclude_test_runs
+                )
+                if conditions is None:
+                    return None
+                conditions.append(f"{_ppl.field(_START_FIELD)} >= {_ppl_time(since)}")
+                tail = f" | where latest >= {_ppl.quote(cutoff)}" if cutoff else ""
+                return (
+                    f"{_ppl.source(self._index)} | where {' and '.join(conditions)}"
+                    f" | stats max({_ppl.field(_START_FIELD)}) as latest by {_TRACE_ID_FIELD}"
+                    f"{tail} | sort - latest | head {_MAX_ROWS if cutoff else limit}"
+                )
+
+            return build
 
         learned: set[str] = set()
-        found = (
-            r.get(_TRACE_ID_FIELD) for r in self._ppl_rows(traces_query, optional, learned=learned)
-        )
+        rows = self._ppl_rows(traces_query(None), optional, learned=learned)
+        if len(rows) >= limit and rows[-1].get("latest"):
+            rows = self._ppl_rows(traces_query(str(rows[-1]["latest"])), optional, learned=learned)
+        found = (r.get(_TRACE_ID_FIELD) for r in rows)
         trace_ids = [t for t in dict.fromkeys(found) if t]
         if not trace_ids:
             return []
@@ -685,7 +698,7 @@ class OpenSearchTraceRetriever:
         # their newest matching span to the nanosecond, as DSL does.
         found_ids = [t for t in trace_ids if t in by_trace]
         found_ids.sort(key=lambda t: newest[t], reverse=True)
-        return [by_trace[t] for t in found_ids]
+        return [by_trace[t] for t in found_ids[:limit]]
 
     def find_evaluated_trace_ids(
         self,
@@ -890,6 +903,13 @@ class OpenSearchTraceRetriever:
                     continue
                 if missing_index_ok and _ppl.is_index_not_found(body):
                     return []
+                if _ppl.is_ppl_unavailable(body):
+                    raise RuntimeError(
+                        "OpenSearchTraceRetriever reads with PPL by default, but this "
+                        f"cluster does not serve POST {_ppl.PPL_PATH} (the SQL plugin is "
+                        "not installed or not enabled). Install the SQL plugin, or pass "
+                        'query_language="dsl" to read with the _search API.'
+                    ) from e
                 raise
             return _ppl.rows(resp)
 

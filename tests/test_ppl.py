@@ -257,15 +257,28 @@ class TestPplHelpers:
 
 
 class TestQueryLanguage:
-    def test_default_is_dsl(self):
-        r = OpenSearchTraceRetriever(client=unittest.mock.MagicMock())
+    def test_default_is_ppl(self):
+        client = unittest.mock.MagicMock()
+        client.transport.perform_request.return_value = _resp(["first_start", "traceId"])
+        r = OpenSearchTraceRetriever(client=client)
+        assert r.query_language == "ppl"
+        r.get_traces("t1")
+        client.search.assert_not_called()
+        assert client.transport.perform_request.call_args.args[:2] == ("POST", "/_plugins/_ppl")
+
+    def test_dsl_on_request(self):
+        client = unittest.mock.MagicMock()
+        client.search.return_value = {"hits": {"hits": []}}
+        r = OpenSearchTraceRetriever(client=client, query_language="dsl")
         assert r.query_language == "dsl"
+        assert r.list_root_spans() == []
+        client.transport.perform_request.assert_not_called()
 
     def test_ppl(self, retriever):
         assert retriever.query_language == "ppl"
 
     def test_invalid_language(self):
-        with pytest.raises(ValueError, match="query_language must be one of dsl, ppl"):
+        with pytest.raises(ValueError, match="query_language must be one of ppl, dsl"):
             OpenSearchTraceRetriever(client=unittest.mock.MagicMock(), query_language="sql")
 
 
@@ -397,6 +410,33 @@ class TestListRootSpansPpl:
         ]
         roots = retriever.list_root_spans(since=_SINCE)
         assert [r.trace_id for r in roots] == ["tb", "ta"]
+
+    def test_millisecond_ties_are_cut_to_the_nanosecond(self, retriever):
+        """A full page fetches every trace tied with its last one at that millisecond."""
+        a = _span_row("ta", "a", start="2026-12-02 00:00:00.000000001")
+        b = _span_row("tb", "b", start="2026-12-02 00:00:00.000000002")
+        retriever._ppl_mock.side_effect = [
+            _resp(["latest", "traceId"], ["2026-12-02 00:00:00", "ta"]),
+            _resp(["latest", "traceId"], ["2026-12-02 00:00:00", "ta"], ["2026-12-02", "tb"]),
+            _rows_resp(a, b),
+        ]
+        (root,) = retriever.list_root_spans(since=_SINCE, max_results=1)
+        assert root.trace_id == "tb"
+        first, ties, _spans = _queries(retriever)
+        assert first.endswith("| sort - latest | head 1")
+        assert ties.endswith(
+            "by traceId | where latest >= '2026-12-02 00:00:00' | sort - latest | head 10000"
+        )
+
+    def test_full_page_without_a_timestamp_is_not_refetched(self, retriever):
+        retriever._ppl_mock.side_effect = [
+            _resp(["latest", "traceId"], [None, "ta"]),
+            _rows_resp(_span_row("ta")),
+        ]
+        assert [r.trace_id for r in retriever.list_root_spans(since=_SINCE, max_results=1)] == [
+            "ta"
+        ]
+        assert len(_queries(retriever)) == 2
 
     def test_parentless_root_after_marked_span_wins(self, retriever):
         marked = _span_row("t1", "marked", parent="x", start="2026-12-02 00:00:01")
@@ -542,3 +582,38 @@ class TestFindEvaluatedPpl:
     def test_no_trace_ids(self, retriever):
         assert retriever.find_evaluated_trace_ids([]) == set()
         retriever._ppl_mock.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# A cluster without the SQL plugin
+# ---------------------------------------------------------------------------
+
+# What OpenSearch 3.10 answers when the SQL plugin is removed.
+_NO_PPL = RequestError(
+    400,
+    "no handler found for uri [/_plugins/_ppl] and method [POST]",
+    {"error": "no handler found for uri [/_plugins/_ppl] and method [POST]"},
+)
+
+
+class TestNoPplEndpoint:
+    @pytest.mark.parametrize(
+        "read",
+        [
+            lambda r: r.get_traces("t1"),
+            lambda r: r.list_root_spans(),
+            lambda r: r.find_evaluated_trace_ids(["t1"]),
+        ],
+        ids=["get_traces", "list_root_spans", "find_evaluated_trace_ids"],
+    )
+    def test_points_to_dsl(self, retriever, read):
+        retriever._ppl_mock.side_effect = _NO_PPL
+        with pytest.raises(RuntimeError, match='query_language="dsl"') as info:
+            read(retriever)
+        assert "SQL plugin" in str(info.value)
+        assert info.value.__cause__ is _NO_PPL
+
+    def test_detection(self):
+        assert _ppl.is_ppl_unavailable(_NO_PPL.info)
+        assert not _ppl.is_ppl_unavailable({"error": "no handler found for uri [/_search]"})
+        assert not _ppl.is_ppl_unavailable({"error": {"code": "INDEX_NOT_FOUND"}})

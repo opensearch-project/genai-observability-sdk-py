@@ -427,7 +427,10 @@ class TestRetrieverConstructor:
         client.search.return_value = {"aggregations": {"by_trace": {"buckets": [{"key": "t1"}]}}}
         with unittest.mock.patch("opensearchpy.OpenSearch") as mock_cls:
             retriever = OpenSearchTraceRetriever(
-                index="my-spans-*", evaluation_index="my-evals*", client=client
+                index="my-spans-*",
+                evaluation_index="my-evals*",
+                client=client,
+                query_language="dsl",
             )
         mock_cls.assert_not_called()
         assert retriever._client is client
@@ -467,7 +470,7 @@ class TestGetSession:
     @pytest.fixture
     def retriever(self):
         with unittest.mock.patch("opensearchpy.OpenSearch") as mock_cls:
-            r = OpenSearchTraceRetriever(host="https://localhost:9200")
+            r = OpenSearchTraceRetriever(host="https://localhost:9200", query_language="dsl")
             r._mock_client = mock_cls.return_value
             return r
 
@@ -604,7 +607,7 @@ class TestListRootSpans:
     @pytest.fixture
     def retriever(self):
         with unittest.mock.patch("opensearchpy.OpenSearch") as mock_cls:
-            r = OpenSearchTraceRetriever(host="https://localhost:9200")
+            r = OpenSearchTraceRetriever(host="https://localhost:9200", query_language="dsl")
             r._mock_client = mock_cls.return_value
             return r
 
@@ -840,7 +843,7 @@ class TestGetTraceTruncation:
     @pytest.fixture
     def retriever(self):
         with unittest.mock.patch("opensearchpy.OpenSearch") as mock_cls:
-            r = OpenSearchTraceRetriever(host="https://localhost:9200")
+            r = OpenSearchTraceRetriever(host="https://localhost:9200", query_language="dsl")
             r._mock_client = mock_cls.return_value
             return r
 
@@ -866,7 +869,7 @@ class TestFindEvaluatedTraceIds:
     @pytest.fixture
     def retriever(self):
         with unittest.mock.patch("opensearchpy.OpenSearch") as mock_cls:
-            r = OpenSearchTraceRetriever(host="https://localhost:9200")
+            r = OpenSearchTraceRetriever(host="https://localhost:9200", query_language="dsl")
             r._mock_client = mock_cls.return_value
             return r
 

@@ -84,6 +84,12 @@ def is_index_not_found(error: Any) -> bool:
     return "INDEX_NOT_FOUND" in text or "no such index" in text
 
 
+def is_ppl_unavailable(error: Any) -> bool:
+    """Whether a PPL error says the cluster has no PPL endpoint (no SQL plugin)."""
+    text = str(error)
+    return "no handler found for uri" in text and PPL_PATH in text
+
+
 def rows(response: dict[str, Any]) -> list[dict[str, Any]]:
     """PPL ``schema`` + ``datarows`` as one dict per row (column name -> value)."""
     names = [c.get("name", "") for c in response.get("schema", [])]
