@@ -117,9 +117,9 @@ def test_it_edge_001_failing_and_unusual_agents(sdk, service):
     flush()
 
     spans = _by_name(wait_for_spans(service, 10))
-    assert "test_failing_and_unusual_agents.<locals>.bare_decorator" in spans
+    assert bare_decorator.__qualname__ in spans
     assert "execute_tool search_flights" in spans
-    assert "execute_tool test_failing_and_unusual_agents.<locals>.run_tool" in spans
+    assert f"execute_tool {run_tool.__qualname__}" in spans
     for name in (
         "invoke_agent async_failure",
         "invoke_agent stream_failure",
