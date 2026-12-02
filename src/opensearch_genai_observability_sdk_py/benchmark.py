@@ -69,6 +69,7 @@ registry.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import dataclasses
 import enum
@@ -84,7 +85,7 @@ import time
 import uuid
 import weakref
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
 from contextvars import ContextVar
 from typing import Any
 
@@ -1475,23 +1476,77 @@ class Benchmark:
         self.close()
 
 
-_SYNC_SCORERS_ONLY = (
-    "evaluate() calls scorers synchronously; wrap async judges with asyncio.run() in a sync scorer"
+_ASYNC_IN_A_RUNNING_LOOP = (
+    "evaluate() cannot run an async task or scorer inside a running event loop; "
+    "use await aevaluate(...) instead"
+)
+_AWAITABLE_IN_A_RUNNING_LOOP = (
+    "returned an awaitable inside a running event loop; use await aevaluate(...) instead"
 )
 
+# Turns what a task or scorer returned into its value (awaiting an awaitable).
+_Resolve = Callable[[Any], Awaitable[Any]]
 
-def _call_detached(fn: Callable[..., Any], *args: Any) -> Any:
+
+def _loop_running() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+async def _await(value: Awaitable[Any]) -> Any:
+    return await value
+
+
+async def _resolve_awaiting(value: Any) -> Any:
+    """An async run (one event loop for the whole run): await an awaitable result."""
+    if inspect.isawaitable(value):
+        return await value
+    return value
+
+
+async def _resolve_blocking(value: Any) -> Any:
+    """A synchronous run: an awaitable a sync task or scorer returned runs on its own loop.
+
+    Never suspends, so the run needs no event loop. Inside a running event loop
+    the awaitable cannot be run: it is closed and the call fails.
+    """
+    if not inspect.isawaitable(value):
+        return value
+    if _loop_running():
+        if inspect.iscoroutine(value):
+            value.close()
+        raise TypeError(_AWAITABLE_IN_A_RUNNING_LOOP)
+    return asyncio.run(_await(value))
+
+
+def _run_without_loop(run: Coroutine[Any, Any, BenchmarkResult]) -> BenchmarkResult:
+    """Drive a synchronous run, whose coroutine never suspends, without an event loop."""
+    try:
+        run.send(None)
+    except StopIteration as done:
+        result: BenchmarkResult = done.value
+        return result
+    run.close()
+    raise RuntimeError("evaluate(): a synchronous run was suspended")
+
+
+async def _call_detached(fn: Callable[..., Any], args: tuple[Any, ...], resolve: _Resolve) -> Any:
     """Call a scorer with no active span, so a traced judge is its own trace."""
     token = trace.context_api.attach(trace.set_span_in_context(trace.INVALID_SPAN))
     try:
-        return fn(*args)
+        return await resolve(fn(*args))
     finally:
         trace.context_api.detach(token)
 
 
 def _is_async_callable(fn: Callable[..., Any]) -> bool:
-    """``True`` for ``async def`` functions, also behind ``functools.wraps`` (``@scorer``)."""
-    return inspect.iscoroutinefunction(inspect.unwrap(fn))
+    """``True`` for ``async def`` functions, also behind ``functools.wraps`` (``@scorer``),
+    and for objects with an ``async def __call__``."""
+    fn = inspect.unwrap(fn)
+    return inspect.iscoroutinefunction(fn) or inspect.iscoroutinefunction(type(fn).__call__)
 
 
 def _scorer_results(result: Any, eval_name: str) -> tuple[list[EvalScore] | None, str]:
@@ -1501,14 +1556,14 @@ def _scorer_results(result: Any, eval_name: str) -> tuple[list[EvalScore] | None
     value 1.0/0.0 with ``passed``) or any ``numbers.Real`` (``int``, ``float``,
     ``numpy.float32``...). ``EvalScore.value`` must be ``None`` or a
     ``numbers.Real``; values are converted to ``float``. Anything else
-    (``numpy.bool_``, ``Decimal``, ``None``, a dict, an awaitable...) is
-    unsupported. A returned coroutine is closed so it is never left
-    un-awaited.
+    (``numpy.bool_``, ``Decimal``, ``None``, a dict, an awaitable that
+    resolved to another awaitable...) is unsupported. A returned coroutine is
+    closed so it is never left un-awaited.
     """
     if inspect.isawaitable(result):
         if inspect.iscoroutine(result):
             result.close()
-        return None, f"an awaitable ({type(result).__name__}); {_SYNC_SCORERS_ONLY}"
+        return None, f"an awaitable ({type(result).__name__})"
     if isinstance(result, bool):
         return [EvalScore(name=eval_name, value=float(result), passed=result)], ""
     if isinstance(result, numbers.Real):
@@ -1542,6 +1597,68 @@ def _scorer_results(result: Any, eval_name: str) -> tuple[list[EvalScore] | None
 # ---------------------------------------------------------------------------
 
 
+@dataclasses.dataclass
+class _RunPlan:
+    """A checked ``evaluate()`` run, ready to execute."""
+
+    name: str
+    task: Callable[[Any], Any]
+    data: list[dict[str, Any]]
+    scores: list[Callable[..., Any]]
+    metadata: dict[str, Any]
+    run_id: str
+    agent_name: str | None
+    agent_version: str | None
+    declared_agent: dict[str, Any]
+    ci: dict[str, str]
+    record_expected: bool
+    run_labels: dict[str, Any]
+    start_time: float
+
+    @property
+    def is_async(self) -> bool:
+        return _is_async_callable(self.task) or any(_is_async_callable(s) for s in self.scores)
+
+
+def _plan_run(
+    name: str,
+    *,
+    task: Callable[[Any], Any],
+    data: list[dict[str, Any]] | Iterable[dict[str, Any]],
+    scores: list[Callable[..., EvalScore | list[EvalScore] | float]],
+    metadata: dict[str, Any] | None = None,
+    run_id: str | None = None,
+    agent_name: str | None = None,
+    agent_version: str | None = None,
+    ci_pipeline: dict[str, str] | None = None,
+    record_expected: bool = True,
+    run_name: str | None = None,
+    run_description: str | None = None,
+) -> _RunPlan:
+    """Check the options (raising at the call, also for an async run) and set the run up."""
+    resolved_run_id = _resolve_run_id(run_id)
+    start_time = time.monotonic()
+    safe_meta = _safe_metadata(metadata or {}, context=f"evaluate({name!r})")
+    _ensure_root_stamper()
+    return _RunPlan(
+        name=name,
+        task=task,
+        # Materialize iterable upfront so generators work
+        data=list(data),
+        scores=list(scores),
+        metadata=safe_meta,
+        run_id=resolved_run_id,
+        agent_name=agent_name,
+        agent_version=agent_version,
+        declared_agent=resolve_agent(agent_name, agent_version),
+        # OTel cicd.pipeline.* of the CI run this runs in (empty outside CI).
+        ci=ci_pipeline_attributes(ci_pipeline),
+        record_expected=record_expected,
+        run_labels=run_label_attributes(run_name, run_description),
+        start_time=start_time,
+    )
+
+
 def evaluate(
     name: str,
     *,
@@ -1559,11 +1676,15 @@ def evaluate(
 ) -> BenchmarkResult:
     """Run a task against a dataset, score outputs, and record the results.
 
-    ``evaluate()`` is synchronous: the task and the scorers are plain
-    functions. Python users can already call an async agent from a sync task
-    with ``asyncio.run``, for example ``task=lambda q: asyncio.run(agent(q))``,
-    and an async judge the same way inside a sync scorer. (The TypeScript SDK's
-    ``evaluate()`` accepts async tasks and scorers directly.)
+    The task and the scorers may be plain functions or ``async def``
+    functions. With only plain functions the run is synchronous. With an
+    ``async def`` task or scorer the whole run uses one event loop
+    (``asyncio.run``), and ``evaluate()`` still returns the result; inside a
+    running event loop (async code, a notebook) it raises ``RuntimeError``:
+    use ``await aevaluate(...)`` there. An awaitable that a plain task or
+    scorer returns is awaited too (in a synchronous run, on its own event
+    loop). Cases, and the scorers of a case, run one after another in order,
+    and the trace context follows every await.
 
     Each case's task call is its own trace, exactly like production: the
     SDK adds no span around it. The root span(s) the task starts get
@@ -1600,16 +1721,16 @@ def evaluate(
             ``opensearch.test.case.expected`` (non-strings JSON-encoded, cut
             to 8192 characters with ``opensearch.test.case.expected_truncated``
             set). See ``record_expected``.
-        scores: List of synchronous scorer callables. Each receives
-            ``(input, output, expected)`` and returns an ``EvalScore``,
-            list of ``EvalScore``, a number (any ``numbers.Real``), or a bool
-            (a verdict: value 1.0/0.0 with ``pass``/``fail``). Any other
-            return (``numpy.bool_``, ``Decimal``, ``None``, a dict, a
-            coroutine from an ``async def`` scorer) logs a warning and emits
-            an error result with ``error.type`` = ``TypeError``; the case
-            status is then ``error``. Async scorers are never called.
-            Decorate with ``@scorer(...)`` to declare the evaluation name and
-            pass rule.
+        scores: List of scorer callables, plain or ``async def``. Each
+            receives ``(input, output, expected)`` and returns (an async
+            scorer: resolves to) an ``EvalScore``, list of ``EvalScore``, a
+            number (any ``numbers.Real``), or a bool (a verdict: value 1.0/0.0
+            with ``pass``/``fail``). Any other result (``numpy.bool_``,
+            ``Decimal``, ``None``, a dict) logs a warning and emits an error
+            result with ``error.type`` = ``TypeError``; the case status is
+            then ``error``. Results keep the order of ``scores``. Decorate
+            with ``@scorer(...)`` to declare the evaluation name and pass
+            rule.
             Scorers run outside the agent trace, so a traced LLM judge gets
             its own trace.
         metadata: Run metadata, added to every ``gen_ai.evaluation.result``
@@ -1653,27 +1774,94 @@ def evaluate(
 
     Raises:
         ValueError: ``run_id`` is empty or whitespace.
+        RuntimeError: an ``async def`` task or scorer, and a case to run,
+            inside a running event loop. Use ``aevaluate()`` there.
     """
-    resolved_run_id = _resolve_run_id(run_id)
-    start_time = time.monotonic()
+    plan = _plan_run(
+        name,
+        task=task,
+        data=data,
+        scores=scores,
+        metadata=metadata,
+        run_id=run_id,
+        agent_name=agent_name,
+        agent_version=agent_version,
+        ci_pipeline=ci_pipeline,
+        record_expected=record_expected,
+        run_name=run_name,
+        run_description=run_description,
+    )
+    if plan.data and plan.is_async:
+        if _loop_running():
+            raise RuntimeError(_ASYNC_IN_A_RUNNING_LOOP)
+        return asyncio.run(_execute(plan, _resolve_awaiting))
+    return _run_without_loop(_execute(plan, _resolve_blocking))
 
-    safe_meta = _safe_metadata(metadata or {}, context=f"evaluate({name!r})")
-    _ensure_root_stamper()
+
+def aevaluate(
+    name: str,
+    *,
+    task: Callable[[Any], Any],
+    data: list[dict[str, Any]] | Iterable[dict[str, Any]],
+    scores: list[Callable[..., EvalScore | list[EvalScore] | float]],
+    metadata: dict[str, Any] | None = None,
+    run_id: str | None = None,
+    agent_name: str | None = None,
+    agent_version: str | None = None,
+    ci_pipeline: dict[str, str] | None = None,
+    record_expected: bool = True,
+    run_name: str | None = None,
+    run_description: str | None = None,
+) -> Coroutine[Any, Any, BenchmarkResult]:
+    """``evaluate()`` for async code: ``result = await aevaluate(...)``.
+
+    Takes the same arguments and records the same results as ``evaluate()``,
+    on the running event loop. Tasks and scorers may be plain or ``async def``;
+    every awaitable they return is awaited. Cases, and the scorers of a case,
+    run one after another in order. Invalid options raise when
+    ``aevaluate()`` is called, before anything is awaited.
+
+    Returns:
+        An awaitable of the ``BenchmarkResult``.
+
+    Raises:
+        ValueError: ``run_id`` is empty or whitespace.
+    """
+    plan = _plan_run(
+        name,
+        task=task,
+        data=data,
+        scores=scores,
+        metadata=metadata,
+        run_id=run_id,
+        agent_name=agent_name,
+        agent_version=agent_version,
+        ci_pipeline=ci_pipeline,
+        record_expected=record_expected,
+        run_name=run_name,
+        run_description=run_description,
+    )
+    return _execute(plan, _resolve_awaiting)
+
+
+async def _execute(plan: _RunPlan, resolve: _Resolve) -> BenchmarkResult:
+    """Run every case of ``plan``: the task, then each scorer, awaiting through ``resolve``."""
+    name, task, scores, safe_meta = plan.name, plan.task, plan.scores, plan.metadata
+    resolved_run_id, start_time = plan.run_id, plan.start_time
+    agent_name, agent_version, record_expected = (
+        plan.agent_name,
+        plan.agent_version,
+        plan.record_expected,
+    )
+    declared_agent, ci, run_labels = plan.declared_agent, plan.ci, plan.run_labels
 
     case_results: list[TestCaseResult] = []
-    declared_agent = resolve_agent(agent_name, agent_version)
-    # OTel cicd.pipeline.* of the CI run this runs in (empty outside CI).
-    ci = ci_pipeline_attributes(ci_pipeline)
-    run_labels = run_label_attributes(run_name, run_description)
-
-    # Materialize iterable upfront so generators work
-    data_list = list(data)
     result_keys = _LocalResultKeys()
     # Per declaration (ScorerSpec._key): did it reach any result it returned
     # in this run? Decided, and warned about, at the end of the run.
     declaration_uses: dict[int, _DeclarationUse] = {}
 
-    for item in data_list:
+    for item in plan.data:
         case_start = time.monotonic()
         input_val = item.get("input")
         expected_val = item.get("expected")
@@ -1696,7 +1884,7 @@ def evaluate(
         scope: _CaseScope | None = None
         try:
             with _agent_run_scope(span_stamp) as scope:
-                output_val = task(input_val)
+                output_val = await resolve(task(input_val))
         except Exception as exc:
             error_msg = str(exc)
             error_type = type(exc).__qualname__
@@ -1756,20 +1944,18 @@ def evaluate(
             # (error.type, local message) when the scorer gives no usable result.
             failure: tuple[str, str] | None = None
             produced: list[EvalScore] | None = None
-            if _is_async_callable(scorer_fn):
-                # Never called: calling it would only create an un-awaited coroutine.
-                failure = ("TypeError", f"Scorer {scorer_name} is async; {_SYNC_SCORERS_ONLY}")
+            try:
+                result = await _call_detached(
+                    scorer_fn, (input_val, output_val, expected_val), resolve
+                )
+            except Exception as exc:
+                # The message stays local (scorer_errors): exception text from
+                # a judge call can carry URLs, keys or request bodies.
+                failure = (type(exc).__qualname__, f"Scorer {scorer_name} failed: {exc}")
             else:
-                try:
-                    result = _call_detached(scorer_fn, input_val, output_val, expected_val)
-                except Exception as exc:
-                    # The message stays local (scorer_errors): exception text from
-                    # a judge call can carry URLs, keys or request bodies.
-                    failure = (type(exc).__qualname__, f"Scorer {scorer_name} failed: {exc}")
-                else:
-                    produced, problem = _scorer_results(result, eval_name)
-                    if produced is None:
-                        failure = ("TypeError", f"Scorer {scorer_name} returned {problem}")
+                produced, problem = _scorer_results(result, eval_name)
+                if produced is None:
+                    failure = ("TypeError", f"Scorer {scorer_name} returned {problem}")
 
             if produced is None:
                 assert failure is not None  # every path without scores sets a failure

@@ -1468,7 +1468,7 @@ class TestScorerReturnTypes:
         assert "Scorer s returned" in case.scorer_errors[0]
         assert "Scorer s returned" in caplog.text
 
-    def test_async_scorer_is_not_called(self, events, caplog, recwarn):
+    def test_ut_evl_034_an_async_scorer_is_awaited(self, events, recwarn):
         calls = []
 
         async def judge(i, o, e):
@@ -1476,35 +1476,32 @@ class TestScorerReturnTypes:
             return 1.0
 
         result = self._run(judge)
-        assert calls == []
-        assert _grades(events)["judge"].log_record.attributes["error.type"] == "TypeError"
-        assert result.cases[0].status == "error"
-        assert "is async" in caplog.text
+        assert calls == [1]
+        assert _grades(events)["judge"].log_record.attributes[
+            "gen_ai.evaluation.score.value"
+        ] == pytest.approx(1.0)
+        assert result.cases[0].scores == {"judge": 1.0}
         assert not [w for w in recwarn if "never awaited" in str(w.message)]
 
-    def test_async_scorer_behind_decorator(self, events):
+    def test_ut_evl_034_an_async_scorer_behind_the_decorator_is_awaited(self, events):
         @scorer(name="quality")
         async def judge(i, o, e):
             return 1.0
 
-        self._run(judge)
-        assert _grades(events)["quality"].log_record.attributes["error.type"] == "TypeError"
+        result = self._run(judge)
+        assert "error.type" not in _grades(events)["quality"].log_record.attributes
+        assert result.cases[0].scores == {"quality": 1.0}
 
-    def test_returned_coroutine_is_closed(self, events, recwarn):
+    def test_ut_evl_034_a_coroutine_a_plain_scorer_returns_is_awaited(self, events, recwarn):
         async def judge():
             return 1.0
 
-        coros = []
-
         def sync_wrapper(i, o, e):
-            coro = judge()
-            coros.append(coro)
-            return coro
+            return judge()
 
         result = self._run(sync_wrapper)
-        assert coros[0].cr_frame is None  # closed
-        assert result.cases[0].error_type == "TypeError"
-        assert "awaitable" in result.cases[0].scorer_errors[0]
+        assert result.cases[0].scores == {"sync_wrapper": 1.0}
+        assert result.cases[0].scorer_errors is None
         assert not [w for w in recwarn if "never awaited" in str(w.message)]
 
     def test_numpy_types(self, events):

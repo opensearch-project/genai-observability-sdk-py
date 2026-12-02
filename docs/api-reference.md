@@ -292,7 +292,9 @@ New to evaluations? Start with [Getting started with agent evaluations](getting-
 
 Run a task against a dataset, score outputs, and record each score as an OTel `gen_ai.evaluation.result` log event. The SDK creates no spans of its own: each case's agent run is its own trace, exactly like production.
 
-`evaluate()` is synchronous, and so are the task and the scorers: call an async agent with `task=lambda q: asyncio.run(agent(q))`, and an async judge the same way inside a sync scorer (see [evaluate()](agent-evaluations.md#evaluate) in the guide). The TypeScript SDK's `evaluate()` also accepts async tasks and scorers: it returns a `BenchmarkResult` directly when the task and scorers are synchronous, and a `Promise<BenchmarkResult>` only when one of them returns a thenable.
+The task and the scorers may be plain functions or `async def` functions. With only plain functions the run is synchronous and needs no event loop, so a plain task can still call `asyncio.run` itself. With an `async def` task or scorer, `evaluate()` runs the whole run on one event loop (`asyncio.run`) and still returns the `BenchmarkResult`. Inside a running event loop (async code, a notebook) it raises `RuntimeError`; use `await aevaluate(...)` there. An awaitable that a plain task or scorer returns is awaited too (in a synchronous run, on its own event loop; inside a running event loop it is closed and the case gets a `TypeError` error). Cases, and the scorers of a case, run one after another in order, and the trace context follows every await, so an async agent's spans stay in the case's trace.
+
+`aevaluate()` takes the same arguments and records the same results, on the running event loop: `result = await aevaluate(...)`. Invalid options (an empty `run_id`) raise when `evaluate()` or `aevaluate()` is called, before anything runs.
 
 ```python
 from opensearch_genai_observability_sdk_py import evaluate, EvalScore, observe, Op
@@ -389,9 +391,9 @@ def tools(input, output, expected):
 | Parameter | Type | Description |
 |---|---|---|
 | `name` | `str` | Benchmark name (`test.suite.name`). Stable across runs |
-| `task` | `Callable` | Function that takes input and returns output. Decorate with `@observe(op=Op.INVOKE_AGENT)` for tracing: only agent operations name the agent on the span, so with another op (or none) pass `agent_name=` |
+| `task` | `Callable` | Function, plain or `async def`, that takes input and returns output. Decorate with `@observe(op=Op.INVOKE_AGENT)` for tracing: only agent operations name the agent on the span, so with another op (or none) pass `agent_name=` |
 | `data` | `list[dict]` | Dicts with `"input"` and optionally `"expected"` (passed to scorers and sent as `opensearch.test.case.expected`), `"case_id"`, `"case_name"` |
-| `scores` | `list[Callable]` | Synchronous scorer functions. Each receives `(input, output, expected)` and returns `EvalScore`, `list[EvalScore]`, a number (any `numbers.Real`, for example `numpy.float32`), or `bool`. Any other return (`numpy.bool_`, `Decimal`, `None`, a dict, a coroutine) logs a warning and emits an error result with `error.type` = `TypeError`, and the case status is `error`; `async def` scorers are not called. Optionally decorated with `@scorer(...)` |
+| `scores` | `list[Callable]` | Scorer functions, plain or `async def`. Each receives `(input, output, expected)` and returns (an async scorer: resolves to) `EvalScore`, `list[EvalScore]`, a number (any `numbers.Real`, for example `numpy.float32`), or `bool`. Any other result (`numpy.bool_`, `Decimal`, `None`, a dict) logs a warning and emits an error result with `error.type` = `TypeError`, and the case status is `error`. Results keep the order of `scores`. Optionally decorated with `@scorer(...)` |
 | `metadata` | `dict` | Copied to every `gen_ai.evaluation.result` of the run. Values must be a string, number or boolean; others are dropped with one warning per key. SDK-reserved keys (`test.*` ids, `cicd.pipeline.*`, `opensearch.test.case.*`, evaluation fields) are filtered, with one warning per key per process. Judge context keys (`gen_ai.request.model`, `gen_ai.prompt.name`, `gen_ai.prompt.version`) are allowed; `@scorer` judge arguments win over them |
 | `run_id` | `str` | `test.suite.run.id`, used as given (default: generated). Use the same id from every CI shard so they report into one run, or an existing run's id to re-score it (send new results with the same run id). Empty or whitespace-only raises `ValueError` |
 | `agent_name` / `agent_version` | `str` | Agent under test (see [Agent identity](#agent-identity)) |
@@ -400,7 +402,7 @@ def tools(input, output, expected):
 | `run_name` | `str` | Human-readable run name (`opensearch.test.suite.run.name`), for example `"v5 shorter prompt"`. Optional; OpenSearch Dashboards falls back to the short run id |
 | `run_description` | `str` | Free-text run description (`opensearch.test.suite.run.description`), cut to 1024 characters. Optional |
 
-Returns `BenchmarkResult` with `.summary` (aggregate stats) and `.cases` (per-case results).
+Returns `BenchmarkResult` with `.summary` (aggregate stats) and `.cases` (per-case results); `aevaluate()` returns an awaitable of it.
 
 ## `Benchmark`
 

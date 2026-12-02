@@ -22,6 +22,7 @@ from opensearch_genai_observability_sdk_py.benchmark import (
     ScorerSpec,
     ScoreSummary,
     TestCaseResult,
+    aevaluate,
     evaluate,
     scorer,
 )
@@ -49,6 +50,7 @@ __all__ = [
     "Benchmark",
     "BenchmarkCase",
     "evaluate",
+    "aevaluate",
     "EvalScore",
     "scorer",
     "ScorerSpec",

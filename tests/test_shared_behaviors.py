@@ -690,6 +690,7 @@ class TestPackage:
                 "Benchmark",
                 "BenchmarkCase",
                 "evaluate",
+                "aevaluate",
                 "EvalScore",
                 "scorer",
                 "ScorerSpec",

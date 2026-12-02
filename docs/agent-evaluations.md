@@ -322,20 +322,23 @@ Offline evaluation runs a dataset through the agent (`evaluate()`) or uploads re
 
 `evaluate()` calls your task once per case. Each call is its own trace, like production; the SDK adds no span around it and stamps the `test.*` ids on the root span the task starts. Each scorer result becomes one `gen_ai.evaluation.result` parented to that root span.
 
-`evaluate()` is synchronous: the task and the scorers are plain functions. Python users can already call an async agent from a sync task with `asyncio.run`, and an async judge the same way inside a sync scorer:
+The task and the scorers may be plain functions or `async def` functions. With an async task or scorer, `evaluate()` runs the whole run on one event loop and returns the result; in async code or a notebook, where an event loop already runs, use `await aevaluate(...)` with the same arguments:
 
 ```python
-import asyncio
-
 result = evaluate(
     "travel-planner-regression",
-    task=lambda question: asyncio.run(travel_planner_async(question)),
+    task=travel_planner_async,  # an async def agent
     data=cases,
-    scores=[answer_correctness],
+    scores=[answer_correctness, llm_judge_async],
+)
+
+# Inside async code:
+result = await aevaluate(
+    "travel-planner-regression", task=travel_planner_async, data=cases, scores=[answer_correctness]
 )
 ```
 
-The task's spans stay in one trace per case, because `asyncio.run` runs the coroutine in the task's context. Spans started in a plain `threading.Thread` or `ThreadPoolExecutor` worker do not see the case and are not stamped; `asyncio.to_thread()` copies the context and is fine.
+Cases, and the scorers of a case, run one after another in order. The task's spans stay in one trace per case, because the context follows every await. Spans started in a plain `threading.Thread` or `ThreadPoolExecutor` worker do not see the case and are not stamped; `asyncio.to_thread()` copies the context and is fine.
 
 ```python
 import sys

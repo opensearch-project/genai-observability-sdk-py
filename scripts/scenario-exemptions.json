@@ -78,30 +78,6 @@
     ],
     "reason": "JavaScript async context only: Python context variables follow awaits natively."
   },
-  "UT-EVL-018": {
-    "languages": [
-      "ts"
-    ],
-    "reason": "Python evaluate() is synchronous: async tasks are not supported, so there is no awaited run."
-  },
-  "UT-EVL-019": {
-    "languages": [
-      "ts"
-    ],
-    "reason": "Python evaluate() is synchronous and always returns its result directly."
-  },
-  "UT-EVL-020": {
-    "languages": [
-      "ts"
-    ],
-    "reason": "Python evaluate() is synchronous: there is no promise to reject."
-  },
-  "UT-EVL-034": {
-    "languages": [
-      "ts"
-    ],
-    "reason": "Python evaluate() calls scorers synchronously; an async scorer is an error result (UT-EVL-008)."
-  },
   "UT-EVL-035": {
     "languages": [
       "ts"
