@@ -319,6 +319,149 @@ class TestRetrieverConstructor:
             retriever = OpenSearchTraceRetriever()
             assert retriever._index == "otel-v1-apm-span-*"
 
+    def test_default_client_options_keep_opensearchpy_defaults(self):
+        with unittest.mock.patch("opensearchpy.OpenSearch") as mock_cls:
+            OpenSearchTraceRetriever(host="https://localhost:9200")
+        kwargs = mock_cls.call_args.kwargs
+        assert kwargs == {
+            "hosts": ["https://localhost:9200"],
+            "use_ssl": True,
+            "verify_certs": True,
+        }
+
+    def test_basic_auth_uses_the_default_connection_class(self):
+        with unittest.mock.patch("opensearchpy.OpenSearch") as mock_cls:
+            OpenSearchTraceRetriever(host="https://localhost:9200", auth=("u", "p"))
+        kwargs = mock_cls.call_args.kwargs
+        assert kwargs["http_auth"] == ("u", "p")
+        assert "connection_class" not in kwargs
+
+    def test_timeout_and_retries_are_passed_to_the_client(self):
+        with unittest.mock.patch("opensearchpy.OpenSearch") as mock_cls:
+            OpenSearchTraceRetriever(
+                host="https://localhost:9200", timeout=60, max_retries=5, retry_on_timeout=True
+            )
+        kwargs = mock_cls.call_args.kwargs
+        assert kwargs["timeout"] == 60
+        assert kwargs["max_retries"] == 5
+        assert kwargs["retry_on_timeout"] is True
+
+    def test_zero_retries_and_retry_on_timeout_false_are_passed(self):
+        with unittest.mock.patch("opensearchpy.OpenSearch") as mock_cls:
+            OpenSearchTraceRetriever(max_retries=0, retry_on_timeout=False)
+        kwargs = mock_cls.call_args.kwargs
+        assert kwargs["max_retries"] == 0
+        assert kwargs["retry_on_timeout"] is False
+
+    def test_options_apply_to_a_real_client(self):
+        retriever = OpenSearchTraceRetriever(
+            host="https://example.us-east-1.aoss.amazonaws.com",
+            timeout=60,
+            max_retries=5,
+            retry_on_timeout=True,
+            client_options={"pool_maxsize": 4},
+        )
+        transport = retriever._client.transport
+        assert transport.max_retries == 5
+        assert transport.retry_on_timeout is True
+        assert transport.connection_pool.connections[0].timeout == 60
+
+    def test_options_apply_with_sigv4_auth(self):
+        from opensearchpy import RequestsAWSV4SignerAuth, RequestsHttpConnection
+
+        auth = unittest.mock.MagicMock(spec=RequestsAWSV4SignerAuth)
+        with unittest.mock.patch("opensearchpy.OpenSearch") as mock_cls:
+            OpenSearchTraceRetriever(
+                host="https://example.us-east-1.aoss.amazonaws.com", auth=auth, timeout=30
+            )
+        kwargs = mock_cls.call_args.kwargs
+        assert kwargs["http_auth"] is auth
+        assert kwargs["connection_class"] is RequestsHttpConnection
+        assert kwargs["timeout"] == 30
+
+    def test_client_options_are_passed_through(self):
+        with unittest.mock.patch("opensearchpy.OpenSearch") as mock_cls:
+            OpenSearchTraceRetriever(client_options={"pool_maxsize": 20, "http_compress": True})
+        kwargs = mock_cls.call_args.kwargs
+        assert kwargs["pool_maxsize"] == 20
+        assert kwargs["http_compress"] is True
+        assert kwargs["hosts"] == ["https://localhost:9200"]
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "hosts",
+            "use_ssl",
+            "verify_certs",
+            "http_auth",
+            "connection_class",
+            "timeout",
+            "max_retries",
+            "retry_on_timeout",
+        ],
+    )
+    def test_client_options_cannot_set_a_retriever_argument(self, key):
+        with unittest.mock.patch("opensearchpy.OpenSearch") as mock_cls:
+            with pytest.raises(ValueError, match=f"client_options cannot set {key}"):
+                OpenSearchTraceRetriever(client_options={key: "x"})
+        mock_cls.assert_not_called()
+
+    def test_reserved_client_options_are_listed_sorted(self):
+        with unittest.mock.patch("opensearchpy.OpenSearch"):
+            with pytest.raises(ValueError, match="cannot set timeout, verify_certs;"):
+                OpenSearchTraceRetriever(client_options={"verify_certs": False, "timeout": 5})
+
+    @pytest.mark.parametrize("timeout", [0, -1, -0.5])
+    def test_timeout_must_be_positive(self, timeout):
+        with unittest.mock.patch("opensearchpy.OpenSearch"):
+            with pytest.raises(ValueError, match="timeout must be greater than 0"):
+                OpenSearchTraceRetriever(timeout=timeout)
+
+    def test_max_retries_cannot_be_negative(self):
+        with unittest.mock.patch("opensearchpy.OpenSearch"):
+            with pytest.raises(ValueError, match="max_retries must be 0 or more"):
+                OpenSearchTraceRetriever(max_retries=-1)
+
+    def test_client_is_used_as_is(self):
+        client = unittest.mock.MagicMock()
+        client.search.return_value = {"aggregations": {"by_trace": {"buckets": [{"key": "t1"}]}}}
+        with unittest.mock.patch("opensearchpy.OpenSearch") as mock_cls:
+            retriever = OpenSearchTraceRetriever(
+                index="my-spans-*", evaluation_index="my-evals*", client=client
+            )
+        mock_cls.assert_not_called()
+        assert retriever._client is client
+        assert retriever._index == "my-spans-*"
+        assert retriever._evaluation_index == "my-evals*"
+        assert retriever.find_evaluated_trace_ids(["t1"]) == {"t1"}
+        assert client.search.call_args.kwargs["index"] == "my-evals*"
+
+    def test_client_does_not_need_opensearchpy_import(self):
+        client = unittest.mock.MagicMock()
+        with unittest.mock.patch.dict("sys.modules", {"opensearchpy": None}):
+            retriever = OpenSearchTraceRetriever(client=client)
+        assert retriever._client is client
+
+    @pytest.mark.parametrize(
+        "name, value",
+        [
+            ("host", "https://other:9200"),
+            ("auth", ("admin", "admin")),
+            ("verify_certs", False),
+            ("timeout", 60),
+            ("max_retries", 5),
+            ("retry_on_timeout", True),
+            ("client_options", {"pool_maxsize": 20}),
+        ],
+    )
+    def test_client_cannot_be_combined_with_client_arguments(self, name, value):
+        with pytest.raises(ValueError, match=f"uses the client as is; set {name} on the client"):
+            OpenSearchTraceRetriever(client=unittest.mock.MagicMock(), **{name: value})
+
+    def test_client_conflicts_are_all_named(self):
+        with pytest.raises(ValueError, match="set auth, timeout on the client"):
+            OpenSearchTraceRetriever(client=unittest.mock.MagicMock(), auth=("a", "b"), timeout=5)
+
 
 class TestGetSession:
     @pytest.fixture
@@ -738,3 +881,20 @@ class TestFindEvaluatedTraceIds:
     def test_none_evaluated(self, retriever):
         retriever._mock_client.search.return_value = {"aggregations": {}}
         assert retriever.find_evaluated_trace_ids(["t1", "t2"]) == set()
+
+
+def test_first_event_with_messages_wins():
+    doc = {
+        "events": [
+            {"attributes": {"gen_ai.input.messages": _msgs(("user", "first"))}},
+            {
+                "attributes": {
+                    "gen_ai.input.messages": _msgs(("user", "second")),
+                    "gen_ai.output.messages": _msgs(("assistant", "answer")),
+                }
+            },
+        ]
+    }
+    inputs, outputs = retrieval_mod._extract_messages_from_doc(doc)
+    assert [m.content for m in inputs] == ["first"]
+    assert [m.content for m in outputs] == ["answer"]

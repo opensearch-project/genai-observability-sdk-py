@@ -218,6 +218,23 @@ def _log_root_hint_once() -> None:
 # ---------------------------------------------------------------------------
 
 
+_DEFAULT_HOST = "https://localhost:9200"
+
+# Client arguments that OpenSearchTraceRetriever sets from its own parameters.
+_RESERVED_CLIENT_OPTIONS = frozenset(
+    {
+        "hosts",
+        "use_ssl",
+        "verify_certs",
+        "http_auth",
+        "connection_class",
+        "timeout",
+        "max_retries",
+        "retry_on_timeout",
+    }
+)
+
+
 class OpenSearchTraceRetriever:
     """Query OpenSearch for GenAI trace spans and return SessionRecords.
 
@@ -229,16 +246,60 @@ class OpenSearchTraceRetriever:
         auth: Authentication — either a ``(username, password)`` tuple for
             basic auth, or a ``RequestsAWSV4SignerAuth`` instance for SigV4.
         verify_certs: Whether to verify TLS certificates.
+        timeout: Seconds to wait for each request (opensearch-py's ``timeout``).
+            ``None`` keeps the opensearch-py default, 10 seconds. Raise it for a
+            backend that can be slow to answer, such as an OpenSearch Serverless
+            collection that is scaling up.
+        max_retries: Retries per request on a connection error, and on a timeout
+            when ``retry_on_timeout`` is ``True``. ``None`` keeps the
+            opensearch-py default, 3.
+        retry_on_timeout: Whether a timed-out request is retried. ``None`` keeps
+            the opensearch-py default, ``False``.
+        client_options: Other keyword arguments for ``opensearchpy.OpenSearch``,
+            for example ``{"pool_maxsize": 20}``. ``hosts``, ``use_ssl``,
+            ``verify_certs``, ``http_auth``, ``connection_class``, ``timeout``,
+            ``max_retries`` and ``retry_on_timeout`` are set by the arguments
+            above and cannot be given here.
+        client: An ``opensearchpy.OpenSearch`` client to use as is, for full
+            control. When given, ``host``, ``auth``, ``verify_certs`` and the
+            other client arguments cannot be set: configure them on the client.
     """
 
     def __init__(
         self,
-        host: str = "https://localhost:9200",
+        host: str = _DEFAULT_HOST,
         index: str = "otel-v1-apm-span-*",
         evaluation_index: str = "otel-v1-genai-evaluation*",
         auth: tuple[str, str] | RequestsAWSV4SignerAuth | None = None,
         verify_certs: bool = True,
+        *,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+        retry_on_timeout: bool | None = None,
+        client_options: dict[str, Any] | None = None,
+        client: Any = None,
     ):
+        self._index = index
+        self._evaluation_index = evaluation_index
+        if client is not None:
+            configured = {
+                "host": host != _DEFAULT_HOST,
+                "auth": auth is not None,
+                "verify_certs": verify_certs is not True,
+                "timeout": timeout is not None,
+                "max_retries": max_retries is not None,
+                "retry_on_timeout": retry_on_timeout is not None,
+                "client_options": client_options is not None,
+            }
+            conflicts = [name for name, is_set in configured.items() if is_set]
+            if conflicts:
+                raise ValueError(
+                    "OpenSearchTraceRetriever(client=...) uses the client as is; "
+                    f"set {', '.join(conflicts)} on the client instead"
+                )
+            self._client = client
+            return
+
         try:
             from opensearchpy import OpenSearch
         except ImportError as e:
@@ -247,20 +308,36 @@ class OpenSearchTraceRetriever:
                 "Install with: pip install opensearch-genai-observability-sdk-py[opensearch]"
             ) from e
 
-        kwargs: dict[str, Any] = {
-            "hosts": [host],
-            "use_ssl": host.startswith("https"),
-            "verify_certs": verify_certs,
-        }
+        if timeout is not None and timeout <= 0:
+            raise ValueError(f"timeout must be greater than 0, got {timeout}")
+        if max_retries is not None and max_retries < 0:
+            raise ValueError(f"max_retries must be 0 or more, got {max_retries}")
+        reserved = sorted(set(client_options or {}) & _RESERVED_CLIENT_OPTIONS)
+        if reserved:
+            raise ValueError(
+                f"client_options cannot set {', '.join(reserved)}; use the "
+                "OpenSearchTraceRetriever argument of the same purpose instead"
+            )
+
+        kwargs: dict[str, Any] = dict(client_options or {})
+        kwargs.update(
+            hosts=[host],
+            use_ssl=host.startswith("https"),
+            verify_certs=verify_certs,
+        )
         if auth:
             kwargs["http_auth"] = auth
             # SigV4 auth requires the requests-based connection class.
             if not isinstance(auth, tuple):
                 kwargs["connection_class"] = self._get_requests_connection()
+        if timeout is not None:
+            kwargs["timeout"] = timeout
+        if max_retries is not None:
+            kwargs["max_retries"] = max_retries
+        if retry_on_timeout is not None:
+            kwargs["retry_on_timeout"] = retry_on_timeout
 
         self._client = OpenSearch(**kwargs)
-        self._index = index
-        self._evaluation_index = evaluation_index
 
     @staticmethod
     def _get_requests_connection() -> Any:
