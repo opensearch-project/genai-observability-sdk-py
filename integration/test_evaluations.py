@@ -91,6 +91,17 @@ def runs() -> Any:
     def broken(input, output, expected) -> float:
         raise ValueError("judge timed out")
 
+    @scorer(
+        name="helpfulness",
+        evaluator_type="llm_judge",
+        judge_model="judge-model-x",
+        judge_prompt_name="helpfulness",
+        judge_prompt_version="v3",
+        description="How helpful the answer is",
+    )
+    def helpfulness(input, output, expected) -> float:
+        return 0.7  # no rule: no verdict
+
     result = evaluate(
         name=f"offline-{uid}",
         task=agent,
@@ -99,7 +110,7 @@ def runs() -> Any:
             {"input": "q2", "expected": "zzz", "case_id": "c2"},
             {"input": "boom", "expected": "x", "case_id": "c3"},
         ],
-        scores=[contains_answer, exact, judged, broken],
+        scores=[contains_answer, exact, judged, broken, helpfulness],
         metadata={"dataset": "smoke"},
         run_name="integration run",
         run_description="evaluate() against a real stack",
@@ -122,6 +133,7 @@ def runs() -> Any:
             agent("Rome?")
             bench.log(scores={"relevance": 0.42}, evaluator="external-judge")
         bench.log(case_id="b3", scores={"accuracy": 0.0}, error_type="TimeoutError")
+        bench.log(case_id="b4", scores=[EvalScore(name="accuracy", value=0.1, threshold=0.5)])
         out["bench_case_trace"] = case.trace_id
         out["bench_case_span"] = case.span_id
     out["bench"] = bench.close()
@@ -164,9 +176,9 @@ def runs() -> Any:
     score("trace_level", 0.3, trace_id=root.trace_id, direction="minimize", threshold=0.5)
     flush()
     out["evaluate_events"] = wait_for_events(
-        {"term": {f"attributes.{RUN}": result.summary.run_id}}, 3 * 4 + 2
+        {"term": {f"attributes.{RUN}": result.summary.run_id}}, 3 * 5 + 2
     )
-    out["bench_events"] = wait_for_events({"term": {f"attributes.{RUN}": bench.run_id}}, 3)
+    out["bench_events"] = wait_for_events({"term": {f"attributes.{RUN}": bench.run_id}}, 4)
     out["online_events"] = wait_for_events({"term": {"traceId": root.trace_id}}, 2)
     out["spans"] = spans_of_service(service)
     yield out
@@ -175,7 +187,7 @@ def runs() -> Any:
 
 
 class TestEvaluateResults:
-    def test_local_summary(self, runs):
+    def test_it_evl_007_local_summary(self, runs):
         result = runs["evaluate"]
         assert [c.status for c in result.cases] == ["error", "error", "error"]
         summary = result.summary
@@ -185,7 +197,7 @@ class TestEvaluateResults:
 
     def test_events_land_in_the_evaluation_index_only(self, runs):
         docs = runs["evaluate_events"]
-        # 3 cases x 4 scorers: one error result per scorer for the failed task,
+        # 3 cases x 5 scorers: one error result per scorer for the failed task,
         # judged() gives two results and broken() an error result.
         names = sorted(_attrs(d)[NAME] for d in docs)
         assert names.count("contains_answer") == 3
@@ -201,7 +213,7 @@ class TestEvaluateResults:
             assert attrs["dataset"] == "smoke"
             assert attrs["gen_ai.agent.name"] == "travel_planner"
 
-    def test_verdicts_values_and_errors(self, runs):
+    def test_it_evl_002_verdicts_values_and_errors(self, runs):
         by_case: dict[str, dict[str, dict[str, Any]]] = {}
         for d in runs["evaluate_events"]:
             attrs = _attrs(d)
@@ -219,7 +231,7 @@ class TestEvaluateResults:
         assert by_case["c2"]["contains_answer"][LABEL] == "fail"
         assert by_case["c3"]["exact"]["error.type"] == "RuntimeError"
 
-    def test_events_join_the_agent_root_span(self, runs):
+    def test_it_evl_001_events_join_the_agent_root_span(self, runs):
         spans = {d["spanId"]: d for d in runs["spans"]}
         case = runs["evaluate"].cases[0]
         root = spans[case.span_id]
@@ -229,20 +241,42 @@ class TestEvaluateResults:
         joined = [d for d in runs["evaluate_events"] if d.get("spanId") == case.span_id]
         assert {d["traceId"] for d in joined} == {case.trace_id}
 
+    def test_it_evl_003_no_verdict_score_without_label_and_with_judge_context(self, runs):
+        first = [
+            _attrs(d)
+            for d in runs["evaluate_events"]
+            if _attrs(d)["test.case.id"] == "c1" and _attrs(d)[NAME] == "helpfulness"
+        ]
+        (attrs,) = first
+        assert attrs[VALUE] == 0.7
+        assert LABEL not in attrs
+        assert attrs["gen_ai.request.model"] == "judge-model-x"
+        assert attrs["gen_ai.prompt.name"] == "helpfulness"
+        assert attrs["gen_ai.prompt.version"] == "v3"
+        assert attrs["opensearch.gen_ai.evaluation.evaluator.type"] == "llm_judge"
+        assert attrs["opensearch.gen_ai.evaluation.evaluator.description"] == (
+            "How helpful the answer is"
+        )
+
 
 class TestBenchmarkResults:
-    def test_case_spans_are_stamped_and_results_parented(self, runs):
+    def test_it_evl_004_case_spans_are_stamped_and_results_parented(self, runs):
         spans = {d["spanId"]: d for d in runs["spans"]}
         root = spans[runs["bench_case_span"]]
         assert _attrs(root)["test.case.id"] == "b1"
         assert _attrs(root)["test.case.name"] == "Paris"
+        assert _attrs(root)[RUN] == runs["bench"].run_id
+        (event,) = [d for d in runs["bench_events"] if _attrs(d)["test.case.id"] == "b1"]
+        assert event["spanId"] == root["spanId"]
+        assert _attrs(event)[LABEL] == "pass"
+        assert "opensearch.test.case.expected" not in _attrs(event)
+
+    def test_it_evl_005_handle_log_parents_to_the_root_the_handle_names(self, runs):
         (event,) = [d for d in runs["bench_events"] if _attrs(d)["test.case.id"] == "b1"]
         assert (event["traceId"], event["spanId"]) == (
             runs["bench_case_trace"],
             runs["bench_case_span"],
         )
-        assert _attrs(event)[LABEL] == "pass"
-        assert "opensearch.test.case.expected" not in _attrs(event)
 
     def test_log_inside_a_case_and_errors(self, runs):
         by_case = {_attrs(d)["test.case.id"]: d for d in runs["bench_events"]}
@@ -253,11 +287,12 @@ class TestBenchmarkResults:
         assert _attrs(timeout)["error.type"] == "TimeoutError"
         assert not timeout.get("spanId")
 
-    def test_local_statuses(self, runs):
-        assert [c.status for c in runs["bench_cases"]] == ["pass", "scored", "error"]
+    def test_it_evl_007_local_statuses(self, runs):
+        assert [c.status for c in runs["bench_cases"]] == ["pass", "scored", "error", "fail"]
         summary = runs["bench"]
         assert (summary.pass_count, summary.scored_count, summary.error_count) == (1, 1, 1)
-        assert summary.pass_rate == 1.0
+        assert summary.fail_count == 1
+        assert summary.pass_rate == 0.5
 
 
 class TestOnlineEvaluation:
@@ -275,7 +310,14 @@ class TestOnlineEvaluation:
         )
         assert _attrs(conversation[0])[NAME] == "conversation_goal"
 
-    def test_find_evaluated_trace_ids(self, runs, retriever):
+    def test_it_evl_006_trace_level_online_result_without_test_attributes(self, runs):
+        root = runs["online_root"]
+        (event,) = [d for d in runs["online_events"] if _attrs(d)[NAME] == "trace_level"]
+        assert event["traceId"] == root.trace_id
+        assert not event.get("spanId")
+        assert not any(k.startswith("test.") for k in _attrs(event))
+
+    def test_it_ret_011_find_evaluated_trace_ids(self, runs, retriever):
         root = runs["online_root"]
         other = uuid.uuid4().hex
         assert retriever.find_evaluated_trace_ids([root.trace_id, other]) == {root.trace_id}
@@ -293,7 +335,7 @@ class TestOnlineEvaluation:
         )
         assert len(everything) == 1 + 3 + 2  # online, evaluate() cases, Benchmark cases
 
-    def test_missing_evaluation_index_is_nothing_evaluated(self, request):
+    def test_it_ret_012_missing_evaluation_index_is_nothing_evaluated(self, request):
         for language in ("dsl", "ppl"):
             r = OpenSearchTraceRetriever(
                 host=OPENSEARCH_URL,

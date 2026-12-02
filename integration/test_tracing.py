@@ -197,7 +197,7 @@ class TestStoredSpans:
         tool = by_name["execute_tool flaky_tool"]
         assert tool["status"]["code"] == 2  # error
 
-    def test_evaluation_roots_are_stamped(self, app):
+    def test_it_evl_001_evaluation_roots_are_stamped(self, app):
         stamped = [
             d
             for d in app["spans"]
@@ -206,9 +206,21 @@ class TestStoredSpans:
         assert [d["name"] for d in stamped] == ["invoke_agent travel_planner"]
         assert stamped[0]["attributes"]["test.case.id"] == "case-1"
 
+    def test_it_trc_001_agent_trace_with_nested_spans(self, app):
+        trace_id = app["agent_traces"][0]
+        spans = [d for d in app["spans"] if d["traceId"] == trace_id]
+        root = next(d for d in spans if d["name"] == "invoke_agent travel_planner")
+        children = [d for d in spans if d is not root]
+        assert sorted(d["name"] for d in children) == ["chat gpt-test", "execute_tool get_weather"]
+        assert all(d["parentSpanId"] == root["spanId"] for d in children)
+        assert root["parentSpanId"] == ""
+        assert root["attributes"]["derived.gen_ai.is_root"] is True
+        tool = next(d for d in children if d["name"].startswith("execute_tool"))
+        assert tool["attributes"]["gen_ai.tool.name"] == "get_weather"
+
 
 class TestGetTraces:
-    def test_by_session(self, app, retriever):
+    def test_it_ret_009_by_session(self, app, retriever):
         session = retriever.get_traces(app["session"])
         assert session.truncated is False
         # The two direct calls and the offline case: all three use the session id.
@@ -231,13 +243,13 @@ class TestGetTraces:
         names = sorted(s.name for s in session.traces[0].spans)
         assert names == ["POST /chat", "booking_agent"]
 
-    def test_limits_truncate(self, app, retriever):
+    def test_it_ret_010_limits_truncate(self, app, retriever):
         assert retriever.get_traces(app["session"], max_spans=2).truncated is True
         one = retriever.get_traces(app["session"], max_traces=1)
         assert one.truncated is True
         assert [t.trace_id for t in one.traces] == [app["agent_traces"][0]]
 
-    def test_messages_from_span_events(self, app, retriever):
+    def test_it_ret_018_messages_from_span_events(self, app, retriever):
         (trace_record,) = retriever.get_traces(app["event_trace"]).traces
         (span,) = trace_record.spans
         assert [(m.role, m.content) for m in span.input_messages] == [("user", "from an event")]
@@ -255,7 +267,7 @@ class TestListRootSpans:
         kwargs.setdefault("since", app["since"])
         return retriever.list_root_spans(**kwargs)
 
-    def test_agent_roots_only(self, app, retriever):
+    def test_it_ret_002_agent_roots_only(self, app, retriever):
         roots = self._roots(app, retriever)
         traces = {r.trace_id for r in roots}
         expected = {
@@ -270,33 +282,48 @@ class TestListRootSpans:
         # The judge's marked chat span and the offline run are left out.
         assert app["judge_trace"] not in traces
         assert app["test_trace"] not in traces
+        # Newest first, with messages, agent and tokens.
+        assert [r.start_time for r in roots] == sorted((r.start_time for r in roots), reverse=True)
+        planner = next(r for r in roots if r.trace_id == app["agent_traces"][0])
+        assert planner.agent_name == "travel_planner"
+        assert planner.input_messages[0].content == "Weather in Paris?"
+        assert planner.output_messages[0].content == "It is sunny in Paris."
+        assert (planner.input_tokens, planner.output_tokens) == (12, 7)
+
+    def test_it_ret_003_marked_agent_span_behind_an_http_root(self, app, retriever):
+        roots = self._roots(app, retriever)
         http_root = next(r for r in roots if r.trace_id == app["http_trace"])
         assert http_root.span_id == app["http_agent_span"]
         assert http_root.agent_name == "booking_agent"
-        # Newest first.
-        assert [r.start_time for r in roots] == sorted((r.start_time for r in roots), reverse=True)
+        assert http_root.name == "booking_agent"  # not the POST /chat server span
 
-    def test_test_runs_on_request(self, app, retriever):
+    def test_it_ret_006_test_runs_on_request(self, app, retriever):
         roots = self._roots(app, retriever, exclude_test_runs=False)
         assert app["test_trace"] in {r.trace_id for r in roots}
         assert app["judge_trace"] not in {r.trace_id for r in roots}
 
-    def test_agent_name(self, app, retriever):
+    def test_it_ret_005_agent_name(self, app, retriever):
         roots = self._roots(app, retriever, agent_name=["booking_agent", "nobody"])
         assert [r.trace_id for r in roots] == [app["http_trace"]]
         assert self._roots(app, retriever, agent_name="travel_planner", max_results=1)
 
-    def test_max_results_and_since(self, app, retriever):
+    def test_it_ret_007_max_results_after_the_filters(self, app, retriever):
+        everything = self._roots(app, retriever)
         (newest,) = self._roots(app, retriever, max_results=1)
-        assert newest.trace_id == self._roots(app, retriever)[0].trace_id
+        assert newest.trace_id == everything[0].trace_id
+        two = self._roots(app, retriever, agent_name="travel_planner", max_results=2)
+        assert [r.agent_name for r in two] == ["travel_planner", "travel_planner"]
+
+    def test_it_ret_008_since(self, app, retriever):
         later = datetime.now(timezone.utc) + timedelta(minutes=5)
         assert self._roots(app, retriever, since=later) == []
+        assert self._roots(app, retriever, since=app["since"])
 
     def test_other_services(self, app, retriever):
         assert self._roots(app, retriever, services=[f"{app['service']}-other"]) == []
 
 
-def test_dsl_and_ppl_read_the_same_records(app):
+def test_it_ret_001_dsl_and_ppl_read_the_same_records(app):
     dsl = OpenSearchTraceRetriever(host=OPENSEARCH_URL, query_language="dsl")
     ppl = OpenSearchTraceRetriever(host=OPENSEARCH_URL)  # PPL is the default
     assert ppl.query_language == "ppl"

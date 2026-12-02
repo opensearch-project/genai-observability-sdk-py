@@ -65,6 +65,11 @@ jobs:
     - name: Run mypy
       run: mypy src/opensearch_genai_observability_sdk_py --ignore-missing-imports
 
+    - name: Check test scenario ids
+      # Every id in tests/SCENARIOS.md and integration/SCENARIOS.md has a test, and tests
+      # name only listed ids (same lists and rules as the TypeScript SDK).
+      run: python scripts/check_scenarios.py
+
   security:
     name: Security Scan
     runs-on: ubuntu-latest

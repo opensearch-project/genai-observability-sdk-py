@@ -114,12 +114,12 @@ def test_retriever_rejects(kwargs, message):
         OpenSearchTraceRetriever(host=OPENSEARCH_URL, **kwargs)
 
 
-def test_retriever_with_a_configured_client():
+def test_it_ret_017_retriever_with_a_configured_client():
     client = OpenSearch(hosts=[OPENSEARCH_URL], timeout=30)
     for language in ("ppl", "dsl"):
         retriever = OpenSearchTraceRetriever(client=client, query_language=language)
         assert retriever.list_root_spans(services=["sdkpy-it-nobody"]) == []
-    assert retriever.get_traces("sdkpy-it-nobody", max_spans=0).traces == []
+    assert retriever.get_traces("sdkpy-it-nobody", max_spans=1).traces == []
     with pytest.raises(ValueError, match="set host, timeout on the client"):
         OpenSearchTraceRetriever(host=OPENSEARCH_URL, client=client, timeout=5)
 
@@ -137,7 +137,7 @@ def test_retriever_options_reach_the_client():
     )
     assert retriever.list_root_spans(services=["sdkpy-it-nobody"]) == []
     ppl = OpenSearchTraceRetriever(host=OPENSEARCH_URL)
-    assert ppl.get_traces("sdkpy-it-nobody", max_spans=0, max_traces=0).traces == []
+    assert ppl.get_traces("sdkpy-it-nobody", max_spans=1, max_traces=1).traces == []
 
 
 def test_retriever_without_opensearch_py(monkeypatch):

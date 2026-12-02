@@ -80,7 +80,9 @@ def uninstrument() -> Iterator[None]:
     OpenAIInstrumentor().uninstrument()
 
 
-def test_openai_calls_are_traced(sdk, service, openai, fake_openai, uninstrument, caplog):
+def test_it_auto_001_openai_calls_are_traced(
+    sdk, service, openai, fake_openai, uninstrument, caplog
+):
     caplog.set_level(logging.DEBUG, logger="opensearch_genai_observability_sdk_py.register")
     sdk(endpoint=OTLP_HTTP_URL, auto_instrument=True, batch=False)
     assert "Instrumented: openai" in caplog.text

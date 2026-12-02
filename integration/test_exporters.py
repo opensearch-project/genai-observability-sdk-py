@@ -14,6 +14,7 @@ import uuid
 from typing import Any
 
 import pytest
+from forward_proxy import ForwardProxy
 from it_helpers import (
     DATA_PREPPER_GRPC_URL,
     OTLP_GRPC_URL,
@@ -113,8 +114,7 @@ def _send_one(uid: str) -> str:
     return trace_id
 
 
-@pytest.mark.parametrize("config", list(CONFIGS))
-def test_transport_delivers_spans_and_events(config, sdk, service, uid, clean_env):
+def _deliver(config, sdk, service, uid, clean_env):
     kwargs, env = CONFIGS[config]
     for name, value in env.items():
         clean_env.setenv(name, value)
@@ -128,6 +128,20 @@ def test_transport_delivers_spans_and_events(config, sdk, service, uid, clean_en
         {"term": {"attributes.gen_ai.evaluation.name": f"transport-{uid}"}}, 1
     )
     assert event["traceId"] == trace_id
+
+
+GRPC_CONFIGS = [c for c in CONFIGS if c.startswith("grpc")]
+
+
+@pytest.mark.parametrize("config", [c for c in CONFIGS if c not in GRPC_CONFIGS])
+def test_transport_delivers_spans_and_events(config, sdk, service, uid, clean_env):
+    _deliver(config, sdk, service, uid, clean_env)
+
+
+@pytest.mark.parametrize("config", GRPC_CONFIGS)
+def test_it_otlp_001_grpc_export_lands(config, sdk, service, uid, clean_env):
+    """OTLP/gRPC, through the collector and straight to Data Prepper, from code and env vars."""
+    _deliver(config, sdk, service, uid, clean_env)
 
 
 def test_service_name_from_the_environment(sdk, clean_env):
@@ -162,3 +176,29 @@ def test_auto_instrument_with_no_instrumentors(sdk, service, caplog):
     sdk(endpoint=OTLP_HTTP_URL, auto_instrument=True, batch=False)
     _send_one(uuid.uuid4().hex[:8])
     assert wait_for_spans(service, 1)
+
+
+@pytest.mark.parametrize("status", [503, 429])
+def test_a_retryable_status_is_retried(sdk, service, uid, status):
+    """The OTLP exporter retries 429 / 5xx; the span lands after the endpoint recovers."""
+    with ForwardProxy(OTLP_HTTP_URL, faults=[(status, {"Retry-After": "1"})]) as proxy:
+        sdk(
+            traces_endpoint=f"{proxy.url}/v1/traces",
+            logs_endpoint=f"{OTLP_HTTP_URL}/v1/logs",
+            batch=False,
+        )
+        trace_id = _send_one(uid)
+        (span,) = wait_for_spans(service, 1)
+        assert span["traceId"] == trace_id
+        assert [s for _, s in proxy.seen][:2] == [status, 200]
+
+
+def test_a_client_error_is_not_retried(sdk, service, uid):
+    with ForwardProxy(OTLP_HTTP_URL, faults=[(400, {})]) as proxy:
+        sdk(
+            traces_endpoint=f"{proxy.url}/v1/traces",
+            logs_endpoint=f"{OTLP_HTTP_URL}/v1/logs",
+            batch=False,
+        )
+        _send_one(uid)
+        assert proxy.seen == [("/v1/traces", 400)]

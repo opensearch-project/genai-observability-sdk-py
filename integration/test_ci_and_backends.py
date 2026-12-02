@@ -65,7 +65,7 @@ _CI_VARS = {name for env, _ in CI_ENVIRONMENTS.values() for name in env}
 
 
 @pytest.mark.parametrize("ci", list(CI_ENVIRONMENTS))
-def test_offline_run_in_ci_is_stamped(ci, sdk, service, uid, monkeypatch):
+def test_it_ci_001_offline_run_in_ci_is_stamped(ci, sdk, service, uid, monkeypatch):
     for name in _CI_VARS:
         monkeypatch.delenv(name, raising=False)
     env, (name, run_id, url) = CI_ENVIRONMENTS[ci]

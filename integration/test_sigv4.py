@@ -21,6 +21,7 @@ from opensearchpy import RequestsAWSV4SignerAuth
 from sigv4_proxy import SigV4Proxy
 
 from opensearch_genai_observability_sdk_py import (
+    AwsSigV4Auth,
     AWSSigV4OTLPExporter,
     AWSSigV4OTLPLogExporter,
     Op,
@@ -89,7 +90,9 @@ def _assert_signed(proxy: SigV4Proxy, service: str, paths: set[str]) -> None:
     ids=["osis-explicit-region", "es-env-region", "default"],
 )
 @pytest.mark.parametrize("compression", ["none", "gzip"])
-def test_register_signs_traces_and_logs(sdk, service, uid, collector_proxy, sigv4, compression):
+def test_it_sig_001_register_signs_traces_and_logs(
+    sdk, service, uid, collector_proxy, sigv4, compression
+):
     sdk(endpoint=collector_proxy.url, sigv4=sigv4, compression=compression, batch=False)
     trace_id = _send(uid)
     (span,) = wait_for_spans(service, 1)
@@ -149,3 +152,74 @@ def test_retriever_signs_its_reads(sdk, service, uid, opensearch_proxy, fake_aws
     assert retriever.find_evaluated_trace_ids([trace_id, uuid.uuid4().hex]) == {trace_id}
     assert all(r.valid for r in opensearch_proxy.requests_seen)
     assert {r.service for r in opensearch_proxy.requests_seen} == {"es"}
+
+
+@pytest.mark.parametrize("language", ["ppl", "dsl"])
+def test_it_sig_002_retriever_aws_sigv4_shorthand(sdk, service, uid, opensearch_proxy, language):
+    """auth="aws_sigv4": region from the env, service from the host, botocore credentials."""
+    sdk(endpoint=OTLP_HTTP_URL, batch=False)
+    trace_id = _send(uid)
+    wait_for_spans(service, 1)
+    retriever = OpenSearchTraceRetriever(
+        host=opensearch_proxy.url, auth="aws_sigv4", query_language=language
+    )
+    assert [t.trace_id for t in retriever.get_traces(trace_id).traces] == [trace_id]
+    assert opensearch_proxy.requests_seen
+    assert all(r.valid for r in opensearch_proxy.requests_seen)
+    assert {(r.service, r.region) for r in opensearch_proxy.requests_seen} == {("es", REGION)}
+
+
+def test_it_sig_003_retriever_aws_sigv4_object_for_aoss(sdk, service, uid, opensearch_proxy):
+    sdk(endpoint=OTLP_HTTP_URL, batch=False)
+    trace_id = _send(uid)
+    wait_for_spans(service, 1)
+    retriever = OpenSearchTraceRetriever(
+        host=opensearch_proxy.url,
+        auth=AwsSigV4Auth(region=REGION, service="aoss", credentials=FAKE),
+    )
+    (root,) = retriever.list_root_spans(services=[service])
+    assert root.trace_id == trace_id
+    assert {(r.service, r.region, r.valid) for r in opensearch_proxy.requests_seen} == {
+        ("aoss", REGION, True)
+    }
+
+
+def test_an_unsigned_retriever_is_rejected(opensearch_proxy):
+    from opensearchpy.exceptions import AuthorizationException
+
+    retriever = OpenSearchTraceRetriever(host=opensearch_proxy.url, query_language="dsl")
+    with pytest.raises(AuthorizationException):
+        retriever.list_root_spans(services=["sdkpy-it-nobody"])
+    assert {r.reason for r in opensearch_proxy.requests_seen} == {"no SigV4 Authorization header"}
+
+
+def test_it_sig_004_a_read_signed_with_other_credentials_is_rejected(opensearch_proxy):
+    from opensearchpy.exceptions import AuthorizationException
+
+    other = Credentials("AKIDSOMEONEELSE", "another-secret", "another-token")
+    retriever = OpenSearchTraceRetriever(
+        host=opensearch_proxy.url, auth=AwsSigV4Auth(region=REGION, credentials=other)
+    )
+    with pytest.raises(AuthorizationException):
+        retriever.list_root_spans(services=["sdkpy-it-nobody"])
+    assert {r.reason for r in opensearch_proxy.requests_seen} == {"unknown access key"}
+
+
+def test_it_exp_001_signed_exporter_retries_a_503_then_a_429(sdk, service, uid, fake_aws):
+    """Busy endpoint in front of the signing proxy: the export is retried, signed, and lands."""
+    from forward_proxy import ForwardProxy
+
+    with SigV4Proxy(OTLP_HTTP_URL, fake_aws) as signing:
+        faults = [(503, {}), (429, {"Retry-After": "1"})]
+        with ForwardProxy(signing.url, faults=faults) as busy:
+            sdk(
+                traces_endpoint=f"{busy.url}/v1/traces",
+                logs_endpoint=f"{OTLP_HTTP_URL}/v1/logs",
+                sigv4={"service": "osis", "region": REGION},
+                batch=False,
+            )
+            trace_id = _send(uid)
+            (span,) = wait_for_spans(service, 1)
+            assert span["traceId"] == trace_id
+            assert [s for _, s in busy.seen][:3] == [503, 429, 200]
+        assert signing.requests_seen and all(r.valid for r in signing.requests_seen)

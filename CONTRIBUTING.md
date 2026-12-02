@@ -140,6 +140,10 @@ pytest integration/ --cov=opensearch_genai_observability_sdk_py --cov-branch --c
 docker compose -p sdkpy-it -f integration/stack/docker-compose.yml down -v
 ```
 
+Every scenario listed in `tests/SCENARIOS.md` and `integration/SCENARIOS.md` is tested in both SDKs (Python and TypeScript), with its id at the start of the test name: `IT-RET-013` is `test_it_ret_013_...`. Add a listed id to a new test that covers it; ask before adding an id, so both SDKs keep the same lists. `python scripts/check_scenarios.py` (run in the CI lint job) fails when a listed id has no test or a test names an unlisted id.
+
+The integration tests lower the cluster setting `plugins.query.size_limit` for the paging tests and restore it afterwards.
+
 CI runs them in the `integration` job and fails below 95% line and branch coverage of the package (integration tests alone). Override the stack URLs with `SDKPY_IT_OPENSEARCH_URL`, `SDKPY_IT_OTLP_HTTP_URL`, `SDKPY_IT_OTLP_GRPC_URL` and `SDKPY_IT_DATA_PREPPER_GRPC_URL`.
 
 ### Documentation
