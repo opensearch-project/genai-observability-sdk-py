@@ -152,7 +152,10 @@ def _parse_messages(raw: str | list | None) -> list[Message]:
     """Parse a JSON-encoded messages string into Message objects.
 
     Handles the GenAI semconv ``[{"role": ..., "parts": [{"content": ...}]}]``
-    format used by both span attributes and event attributes.
+    format used by both span attributes and event attributes, one message
+    object instead of a list, and plain ``{"role": ..., "content": "..."}``
+    messages. Items that are not objects, and messages without text, are
+    skipped.
     """
     if not raw:
         return []
@@ -164,13 +167,16 @@ def _parse_messages(raw: str | list | None) -> list[Message]:
     for item in items if isinstance(items, list) else [items]:
         if not isinstance(item, dict):
             continue  # not a GenAI message, for example a JSON-encoded plain string
-        role = item.get("role", "unknown")
-        parts = item.get("parts", [])
+        role = item.get("role") or "unknown"
+        parts = item.get("parts") or []
         text_parts = [
             p.get("content", "") for p in parts if isinstance(p, dict) and p.get("type") == "text"
         ]
         if text_parts:
             messages.append(Message(role=role, content="\n".join(text_parts)))
+        elif isinstance(item.get("content"), str) and item["content"]:
+            # Plain content, as some instrumentations write it.
+            messages.append(Message(role=role, content=item["content"]))
     return messages
 
 

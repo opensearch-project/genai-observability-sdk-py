@@ -78,6 +78,9 @@ class TestRetrieverShared:
         one = {"role": "user", "parts": [{"type": "text", "content": "hi"}]}
         for raw in (json.dumps(one), [one], one, json.dumps([one])):
             assert [(m.role, m.content) for m in _parse_messages(raw)] == [("user", "hi")]
+        plain = {"role": "user", "content": "hi"}
+        assert [(m.role, m.content) for m in _parse_messages([plain, None])] == [("user", "hi")]
+        assert _parse_messages([{"role": "user", "content": ""}]) == []
 
     def test_ut_ret_049_the_response_model_wins_over_the_request_model(self):
         doc = {"attributes": {"gen_ai.request.model": "asked", "gen_ai.response.model": "answered"}}

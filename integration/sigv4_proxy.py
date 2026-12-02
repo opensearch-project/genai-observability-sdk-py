@@ -46,6 +46,7 @@ class Verified:
     signed_headers: list[str]
     valid: bool
     reason: str = ""
+    headers: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -68,6 +69,7 @@ class SigV4Proxy:
                 body = self.rfile.read(length) if length else b""
                 headers = {k.lower(): v for k, v in self.headers.items()}
                 verified = proxy.verify(self.command, self.path, headers, body)
+                verified.headers = headers
                 proxy.requests_seen.append(verified)
                 if not verified.valid:
                     self.send_response(403)

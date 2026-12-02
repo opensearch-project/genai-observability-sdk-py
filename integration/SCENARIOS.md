@@ -69,8 +69,8 @@ Integration scenarios the Python SDK tested without an id. Same rules as above.
 
 | ID | Scenario |
 |---|---|
-| IT-AUTO-002 | a second register() does not enable an instrumentation that is already active |
-| IT-AUTO-003 | discovery activates a working instrumentor and skips a missing library, an unsupported version, a failing load, constructor or instrument call, and one that does not activate |
+| IT-AUTO-002 | a second setup does not enable an instrumentation that is already active |
+| IT-AUTO-003 | auto-instrumentation skips a missing library, and warns for one that fails to load |
 | IT-AUTO-004 | auto-instrumentation with nothing to instrument still traces |
 
 ### IT-CFG
@@ -79,14 +79,14 @@ Integration scenarios the Python SDK tested without an id. Same rules as above.
 |---|---|
 | IT-CFG-001 | register rejects a base URL with a signal path, a lone signal URL, invalid SigV4 options, an unknown compression or protocol, a protocol that contradicts the URL scheme, and SigV4 over gRPC |
 | IT-CFG-002 | an OTLP base URL environment variable that ends in a signal path is rejected |
-| IT-CFG-003 | SigV4 export without a region or without credentials fails at setup |
+| IT-CFG-003 | SigV4 export without a region fails at setup; without credentials it fails before anything is sent, with a clear error |
 | IT-CFG-004 | a custom span exporter without a logs destination warns |
 | IT-CFG-005 | a LoggerProvider the application set globally is kept |
 | IT-CFG-006 | the retriever rejects an unknown query language, a timeout of 0, negative retries and client options it sets itself |
 | IT-CFG-007 | client options, timeout, retries, basic auth and TLS verification reach the client the retriever builds, and reads work |
 | IT-CFG-008 | a missing optional OpenSearch client package is explained |
 | IT-CFG-009 | an invalid scorer declaration (direction, evaluator type, non-numeric threshold) is rejected |
-| IT-CFG-010 | Benchmark rejects an empty run id, a trace id without a span id, an unknown status, an empty case id, and use after close |
+| IT-CFG-010 | Benchmark rejects an empty run id, a span id without a trace id, an unknown status, an empty case id, and use after close |
 
 ### IT-EDGE
 
@@ -167,3 +167,111 @@ Integration scenarios the Python SDK tested without an id. Same rules as above.
 | IT-TRN-003 | the project name is an alias of the service name |
 | IT-TRN-004 | a provider that is not set globally exports its own spans |
 | IT-TRN-005 | with logs turned off only spans are exported |
+
+## Added in round 4 (to implement in Python)
+
+TypeScript integration scenarios without an id until now. Same rules as above.
+
+### IT-AUTO
+
+| ID | Scenario |
+|---|---|
+| IT-AUTO-005 | an instrumentation the application set up first keeps its patch: each LLM call is traced once, by the application's pipeline, and the SDK never unwraps it |
+| IT-AUTO-006 | an LLM client already patched by the application warns once, naming the option that turns the SDK's instrumentation off |
+| IT-AUTO-007 | a new global register() takes over the active instrumentations, and turning on the AWS SDK instrumentation traces Bedrock calls under the agent |
+| IT-AUTO-008 | a non-global pipeline does not take the instrumentations |
+| IT-AUTO-009 | each auto-instrumentation setting turns on the documented instrumentations: OpenAI by default, the AWS SDK on request, none when off |
+| IT-AUTO-010 | an instrumentation that failed to load warns once per process, also when loaded again or by two setups at once |
+| IT-AUTO-011 | an installed instrumentation with a missing dependency is a broken install and warns, unlike one that is not installed |
+
+### IT-CFG
+
+| ID | Scenario |
+|---|---|
+| IT-CFG-011 | a Benchmark log rejects invalid scores and evaluator defaults before anything is sent |
+| IT-CFG-012 | an online score with a span id but no trace id is stored without trace context, with a warning |
+| IT-CFG-013 | a run name that is not a string is rejected before the run starts |
+| IT-CFG-014 | the SigV4 exporter takes its region from the option, else AWS_DEFAULT_REGION, else AWS_REGION, and fails without one |
+
+### IT-CI
+
+| ID | Scenario |
+|---|---|
+| IT-CI-002 | an unknown CI pipeline override key is ignored with a warning |
+
+### IT-EDGE
+
+| ID | Scenario |
+|---|---|
+| IT-EDGE-006 | a hex id is read with or without a 0x prefix |
+
+### IT-EVL
+
+| ID | Scenario |
+|---|---|
+| IT-EVL-012 | a Benchmark case stamps a synchronous agent and a failing one; the failing case's error result is parented to its root |
+| IT-EVL-013 | within a case, a fail of a score name is not replaced by a later pass, and the failing value is kept |
+| IT-EVL-014 | the results of an anonymous scorer are named score |
+| IT-EVL-015 | an unused declaration warning names the evaluator it belongs to, and each one is given once per process |
+| IT-EVL-016 | a task that throws a value that is not an error records its type; Benchmark log ids that are not hex give no trace context |
+| IT-EVL-017 | a FAIL label, a boolean and a minimize rule are verdicts in an offline run |
+| IT-EVL-018 | run and case metadata keep scalar values only; a reserved key warns once and does not replace the SDK attribute |
+| IT-EVL-019 | a task that throws gets an error result for every scorer, without a value |
+| IT-EVL-020 | expected outputs of any type are recorded as JSON or text, capped at 8192 characters with a truncation flag |
+| IT-EVL-021 | an offline result carries the agent name and version of the evaluated span |
+| IT-EVL-022 | an inline score under a remote parent span, or in a span that names no agent, is parented to that span and carries the configured default agent |
+| IT-EVL-023 | a trace-level result sent through a logger provider without the trace-only context processor warns once that it lost its trace id |
+
+### IT-EXP
+
+| ID | Scenario |
+|---|---|
+| IT-EXP-004 | the SigV4 exporter gives up after three attempts on a retryable status |
+| IT-EXP-005 | the SigV4 exporter does not retry a 4xx; a 413 warns about the batch size |
+| IT-EXP-006 | the SigV4 exporter retries network errors and timeouts, then fails |
+| IT-EXP-007 | an OTLP protobuf log exporter is made to send whole-number scores as doubles, once; other exporters are left alone |
+| IT-EXP-008 | the whole-number-as-double rewrite rejects malformed protobuf, and a batch it cannot rewrite is sent as is |
+| IT-EXP-009 | the SigV4 log exporter retries a 503 and the result lands, a whole-number score stored as a number |
+
+### IT-RET
+
+| ID | Scenario |
+|---|---|
+| IT-RET-034 | a service filter on an index that maps no service name matches nothing; blank service names are no filter |
+| IT-RET-035 | a request for no results or for no trace ids is answered without a query |
+| IT-RET-036 | messages are read from the shapes instrumentations write: one object, plain content, parts without text, null items |
+| IT-RET-037 | PPL remembers the fields an index maps and checks unmapped ones again after a minute |
+
+### IT-RUN
+
+| ID | Scenario |
+|---|---|
+| IT-RUN-005 | overlapping runs stamp their own cases apart |
+| IT-RUN-006 | a tracer provider the application built with the case stamping processor is used as is |
+| IT-RUN-007 | a root span started in the case's own context replaces one attached from outside it as the only running case |
+| IT-RUN-008 | the agent's own name on the case root wins over the declared one; the declared version fills in |
+
+### IT-SIG
+
+| ID | Scenario |
+|---|---|
+| IT-SIG-010 | the SigV4 span exporter signs gzipped bodies with headers from the environment and from code, and the span lands |
+| IT-SIG-011 | the SigV4 service is inferred from the host: aoss or es |
+
+### IT-TRC
+
+| ID | Scenario |
+|---|---|
+| IT-TRC-003 | a traced plain function records its name, its input by parameter name and its output, without GenAI attributes |
+| IT-TRC-004 | a traced generator, sync or async, records what it yielded, also when it is closed early |
+| IT-TRC-005 | a span opened around a block records its name, operation and kind, and the block gets the span |
+| IT-TRC-006 | argument names are read from the function source; a value whose source cannot be read has none |
+
+### IT-TRN
+
+| ID | Scenario |
+|---|---|
+| IT-TRN-006 | per-signal environment variables send traces over gRPC and logs over HTTP; invalid values warn and are ignored |
+| IT-TRN-007 | a gRPC endpoint in code wins over an HTTP protocol from the environment |
+| IT-TRN-008 | the results resource carries the service name and version |
+| IT-TRN-009 | with nothing configured, export goes to the OTel default endpoints |

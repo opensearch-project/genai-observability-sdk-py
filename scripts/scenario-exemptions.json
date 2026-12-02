@@ -1,0 +1,291 @@
+{
+  "_comment": "Scenario ids that only some SDKs implement. languages: the SDKs that implement the scenario (ts, py); reason: why the others do not. Shared by both repos: check-scenarios accepts a listed id without a test in an SDK not named in languages, and fails if that SDK gets a test for it.",
+  "UT-AUTO-005": {
+    "languages": [
+      "py"
+    ],
+    "reason": "The TypeScript SDK has no instrumentor discovery: a library that is not installed is skipped quietly (UT-AUTO-002), so there is nothing to warn about."
+  },
+  "UT-EVL-012": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "TypeScript types only: the declared return type of evaluate() says when the run may be asynchronous."
+  },
+  "UT-EXP-015": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "JavaScript module interop only: the signing library (aws4) is loaded as an ES module or a CommonJS default export."
+  },
+  "UT-RET-063": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "An implementation detail of the TypeScript PPL reader: field checks are cached, and an unmapped field is checked again after a minute."
+  },
+  "UT-AUTO-007": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "TypeScript auto-instrumentation settings: Python discovers every installed instrumentor (the AWS SDK one included) through entry points; there is no per-library default to turn off."
+  },
+  "UT-AUTO-008": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "TypeScript module patching: Python instrumentors are activated once per process and keep the provider they were given; register() does not hand them to a newer provider."
+  },
+  "UT-AUTO-009": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "Behavior differs: a Python instrumentor that fails to load or instrument is skipped with a debug log, not a warning. Pending a decision."
+  },
+  "UT-AUTO-010": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "JavaScript module patching only: an instrumentation the application registered first."
+  },
+  "UT-AUTO-011": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "JavaScript module patching only: an instrumentation the application registers after register()."
+  },
+  "UT-AUTO-012": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "TypeScript option shape only: Python's auto_instrument is a boolean."
+  },
+  "UT-AUTO-013": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "Node module resolution only: Python skips any instrumentor whose import fails (UT-AUTO-002)."
+  },
+  "UT-BEN-056": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "JavaScript getters only: a Python EvalScore is a dataclass."
+  },
+  "UT-EVL-011": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "JavaScript async context only: Python context variables follow awaits natively."
+  },
+  "UT-EVL-018": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "Python evaluate() is synchronous: async tasks are not supported, so there is no awaited run."
+  },
+  "UT-EVL-019": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "Python evaluate() is synchronous and always returns its result directly."
+  },
+  "UT-EVL-020": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "Python evaluate() is synchronous: there is no promise to reject."
+  },
+  "UT-EVL-034": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "Python evaluate() calls scorers synchronously; an async scorer is an error result (UT-EVL-008)."
+  },
+  "UT-EVL-035": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "JavaScript async context only: Python ties a span to a case by its context, never to the only running case."
+  },
+  "UT-EXP-007": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "Protobuf integer encoding: Python scores are floats, which OTLP encodes as doubles natively."
+  },
+  "UT-EXP-008": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "Protobuf integer encoding: Python has no score re-encoding step."
+  },
+  "UT-EXP-010": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "TypeScript exporter: Python's SigV4 exporters sign the content type, host and date (and the session token), not custom headers; header merging is UT-REG-039."
+  },
+  "UT-EXP-011": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "TypeScript exporter: the Python SigV4 exporters use the OTel exporter's own timeout handling (UT-REG-038)."
+  },
+  "UT-EXP-012": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "TypeScript exporter: the Python SigV4 exporters use the OTel exporter's own retry policy (IT-EXP-002, IT-EXP-001)."
+  },
+  "UT-EXP-013": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "TypeScript exporter: the OTel Python exporter's retry policy decides the backoff."
+  },
+  "UT-EXP-014": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "JavaScript only: non-Error throws; the OTel Python exporter serializes the batch itself."
+  },
+  "UT-REG-037": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "JavaScript async context only: Python context variables follow awaits natively."
+  },
+  "UT-RET-060": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "Behavior differs by language: Python imports opensearch-py when the retriever is created, so a missing package fails at construction with the install hint (IT-CFG-008)."
+  },
+  "UT-RET-061": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "Python's AWS credential library (botocore) is a required dependency, so it cannot be missing."
+  },
+  "UT-SCO-030": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "OTel Python keeps the trace id of a trace-level result natively; there is no trace-only context processor."
+  },
+  "UT-TRC-035": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "JavaScript async context only: Python context variables follow awaits natively."
+  },
+  "IT-AUTO-005": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "JavaScript module patching only: an instrumentation the application set up first."
+  },
+  "IT-AUTO-006": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "JavaScript module patching only: an LLM client already patched by the application."
+  },
+  "IT-AUTO-007": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "TypeScript auto-instrumentation settings: Python instrumentors keep the provider they were activated with, and the AWS SDK instrumentor is discovered like any other."
+  },
+  "IT-AUTO-008": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "Behavior differs: a Python set_global=False pipeline with auto_instrument=True instruments with that provider. Pending a decision."
+  },
+  "IT-AUTO-009": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "TypeScript option shape only: Python's auto_instrument is a boolean (IT-AUTO-004)."
+  },
+  "IT-AUTO-010": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "Behavior differs: a Python instrumentor that fails to load is skipped with a debug log (IT-AUTO-003). Pending a decision."
+  },
+  "IT-AUTO-011": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "Node module resolution only: Python skips an instrumentor whose import fails."
+  },
+  "IT-EVL-016": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "JavaScript only: a task that throws a value that is not an Error; Python raises exceptions only (invalid Benchmark log ids are UT-BEN-027)."
+  },
+  "IT-EVL-023": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "OTel Python keeps the trace id of a trace-level result natively; there is no trace-only context processor."
+  },
+  "IT-EXP-004": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "TypeScript exporter: the Python SigV4 exporters use the OTel exporter's own retry policy (IT-EXP-001, IT-EXP-002)."
+  },
+  "IT-EXP-005": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "TypeScript exporter: the OTel Python exporter does not retry a 4xx (IT-EXP-003) and has no batch size warning."
+  },
+  "IT-EXP-006": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "TypeScript exporter: the OTel Python exporter's retry policy handles network errors and timeouts."
+  },
+  "IT-EXP-007": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "Protobuf integer encoding: Python scores are floats, which OTLP encodes as doubles natively."
+  },
+  "IT-EXP-008": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "Protobuf integer encoding: Python has no score re-encoding step."
+  },
+  "IT-RET-037": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "An implementation detail of the TypeScript PPL reader (UT-RET-063)."
+  },
+  "IT-RUN-006": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "The TypeScript SDK exports its test-case span processor; the Python one is internal and installed by evaluate() and Benchmark.case() (IT-RUN-004)."
+  },
+  "IT-RUN-007": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "JavaScript async context only: Python ties a root span to a case by its context."
+  },
+  "IT-TRC-006": {
+    "languages": [
+      "ts"
+    ],
+    "reason": "JavaScript only: argument names read from the function source; Python reads them from the signature (UT-TRC-029)."
+  }
+}
