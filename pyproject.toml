@@ -156,3 +156,17 @@ testpaths = ["tests"]
 python_files = "test_*.py"
 python_functions = "test_*"
 addopts = "-v --tb=short"
+markers = [
+    "integration: needs the OpenSearch and Data Prepper stack of integration/docker-compose.yml",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["opensearch_genai_observability_sdk_py"]
+
+[tool.coverage.report]
+# The unit suite covers every line and branch. The integration job runs with
+# --cov-fail-under=95, which overrides this value.
+fail_under = 100
+show_missing = true
+skip_covered = false
