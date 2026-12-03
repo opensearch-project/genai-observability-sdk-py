@@ -580,13 +580,10 @@ def test_it_ret_050_roots_are_ordered_by_their_newest_span_in_the_range(language
         requests.delete(f"{OPENSEARCH_URL}/{index}", timeout=30)
 
 
-@LANGUAGES
-def test_paging_through_more_traces_than_the_cluster_size_limit(language, small_cap):
-    """page_traces() past plugins.query.size_limit, each trace once, in every order,
-    the same in both languages; page_sessions() with a session id filter."""
+def _paged_index() -> tuple[str, list[dict[str, Any]]]:
     docs = []
     for i in range(3 * CAP + 2):
-        session = "s-new" if i == 0 else "s-old"
+        session = "s-new" if i == 0 else f"s-{i % 3}"
         docs.append(
             _span(
                 f"t{i:02d}",
@@ -596,23 +593,57 @@ def test_paging_through_more_traces_than_the_cluster_size_limit(language, small_
                 gen_ai__conversation__id=session,
             )
         )
-    index = _own_index(docs)
+    return _own_index(docs), docs
+
+
+def _every_page(read: Any, items: str, **kw: Any) -> list[str]:
+    seen, cursor = [], None
+    while True:
+        page = read(cursor=cursor, **kw)
+        records = getattr(page, items)
+        seen += [getattr(x, "trace_id", None) or x.session_id for x in records]
+        cursor = page.next_cursor
+        if cursor is None:
+            return seen
+
+
+def test_it_ret_052_paging_past_the_size_limit_in_every_order_ppl_as_dsl(small_cap):
+    """page_traces() past plugins.query.size_limit, each trace once, in every order,
+    the same in both languages."""
+    index, docs = _paged_index()
     try:
-        r = OpenSearchTraceRetriever(
-            host=OPENSEARCH_URL, index=index, query_language=language, page_size=2
-        )
+        readers = {
+            lang: OpenSearchTraceRetriever(
+                host=OPENSEARCH_URL, index=index, query_language=lang, page_size=2
+            )
+            for lang in ("dsl", "ppl")
+        }
         for sort in [None, ("startTime", "asc"), ("endTime", "asc"), ("endTime", "desc")]:
-            seen, cursor = [], None
-            while True:
-                page = r.page_traces(**ALL, sort=sort, page_size=CAP, cursor=cursor)
-                seen += [t.trace_id for t in page.traces]
-                cursor = page.next_cursor
-                if cursor is None:
-                    break
-            assert sorted(seen) == sorted(d["traceId"] for d in docs), sort
-            assert len(seen) == len(set(seen)), sort
-        sessions = r.page_sessions(**ALL, session_ids=["s-new"])
-        assert [s.session_id for s in sessions.sessions] == ["s-new"]
-        assert sessions.next_cursor is None
+            orders = {
+                lang: _every_page(r.page_traces, "traces", **ALL, sort=sort, page_size=CAP)
+                for lang, r in readers.items()
+            }
+            assert orders["dsl"] == orders["ppl"], sort
+            assert sorted(orders["dsl"]) == sorted(d["traceId"] for d in docs), sort
+    finally:
+        requests.delete(f"{OPENSEARCH_URL}/{index}", timeout=30)
+
+
+@LANGUAGES
+def test_it_ret_053_cursor_pages_of_traces_and_sessions(language):
+    index, docs = _paged_index()
+    try:
+        r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, index=index, query_language=language)
+        sessions = _every_page(r.page_sessions, "sessions", **ALL, page_size=2)
+        assert sorted(sessions) == ["s-0", "s-1", "s-2", "s-new"]
+        only = r.page_sessions(**ALL, session_ids=["s-new"])
+        assert [s.session_id for s in only.sessions] == ["s-new"]
+        assert [t.trace_id for t in only.sessions[0].traces] == ["t00"]
+        first = r.page_traces(**ALL, page_size=3)
+        assert len(first.traces) == 3 and first.next_cursor is not None
+        with pytest.raises(ValueError, match="cursor does not match this query"):
+            r.page_traces(**ALL, page_size=3, cursor=first.next_cursor, services="other")
+        with pytest.raises(ValueError, match="not a valid page cursor"):
+            r.page_traces(**ALL, cursor="not-a-cursor")
     finally:
         requests.delete(f"{OPENSEARCH_URL}/{index}", timeout=30)

@@ -485,9 +485,9 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | UT-RET-085 | span filters: attribute equality on strings, numbers and booleans, and leaving out test runs |
 | UT-RET-086 | list spans sorts by start or end time, ascending or descending, ties by trace and span id |
 | UT-RET-087 | filters are checked: strings, booleans, durations, attributes, sort, and a PPL filter outside PPL |
-| UT-RET-088 | list traces returns whole traces with a span matching every filter, newest first by default, without offline runs, up to the limits |
-| UT-RET-089 | a trace crossing a bound is returned whole when its start (or end) is in the range |
-| UT-RET-090 | list sessions returns the sessions of the listed traces, each with its whole traces, up to the limits |
+| UT-RET-088 | list traces returns whole traces with a span matching every filter in the window, newest first by default, without offline runs, up to the limits |
+| UT-RET-089 | a trace with a matching span in the window is returned whole, also when other spans lie outside it |
+| UT-RET-090 | list sessions returns the sessions of the candidate traces, each with its traces, up to the limits |
 | UT-RET-091 | a PPL filter drops a leading where and rejects another command |
 
 ## Added in round 7 (propagated attributes, both SDKs)
@@ -534,9 +534,6 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | UT-RET-093 | a PPL filter honors escaped and doubled quotes, so a pipe after an escaped quote is still rejected; an unterminated quote is rejected |
 | UT-PRP-007 | by default propagated attributes stay in-process (no baggage header), and incoming baggage cannot set user, session or version attributes |
 | UT-PRP-008 | a key a span already has when it starts keeps its value, against propagated attributes and accepted baggage |
-| UT-RET-094 | list traces picks the head of its order (newest first by default, every sort and time field) whatever the number of traces in the window |
-| UT-RET-095 | the span budget of list traces reads the traces in result order: a trace it cuts is marked truncated, and none is dropped silently |
-| UT-RET-096 | list sessions finds the newest sessions when every span carries the session id and the window holds more spans than one read |
 | UT-RET-097 | with a to time, roots are ordered by their newest span in the range in both languages |
 | UT-RET-098 | retriever SigV4 takes the region of the profile in the AWS shared config file when no option or env var sets one |
 | UT-EXP-016 | export headers that differ only in case are one header: the later source wins, sent and signed once |
@@ -553,15 +550,22 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 
 | ID | Scenario |
 |---|---|
-| UT-RET-099 | the list read walk takes its cursor from the normalized sort value, whatever time format the documents have |
 | UT-DOC-001 | each documented helper carries its own doc comment |
-| UT-RET-100 | a trace with several session values belongs to the session of its earliest span that carries one, in both languages |
-| UT-RET-101 | list traces reads the selected traces in a few batched requests within the span budget, not one request per trace |
-| UT-RET-102 | the list read walk takes the filters and the session id, and stops at its cap (100000 spans or 10000 traces), marking the last result truncated |
 | UT-PRP-010 | a generator scoped by propagate attributes is a real generator of the same kind, and each step keeps the consumer's active span as the parent |
 | UT-PRP-011 | a scoped generator's body keeps its context across yields: the consumer's active span at the first step stays the parent at later steps, and as-baggage holds at every step |
-| UT-RET-103 | when spans are added while the whole-trace read runs, the read stops at the first trace it cut, returned marked truncated with the spans read (possibly none) |
-| UT-RET-104 | the pushed-down walk is bounded on both sides of a start range, so a window in the past does not page newer matching spans |
-| UT-RET-105 | a walk that reaches its cap on its last page finished: nothing is marked; at the cap with nothing found, the read warns |
 | UT-RET-106 | a trace that comes back on another page of a paged aggregate is read once |
-| UT-RET-107 | the session read takes the earliest-span session per trace (DSL one bucket ordered by the earliest start, PPL every pair of the chunk); a session with no start time comes last |
+
+## Added in round 14 (cursor-paged list reads, both SDKs)
+
+Removed in round 14 (the span walk they tested is gone): UT-RET-094, UT-RET-095, UT-RET-096, UT-RET-099, UT-RET-100, UT-RET-101, UT-RET-102, UT-RET-103, UT-RET-104, UT-RET-105, UT-RET-107.
+
+| ID | Scenario |
+|---|---|
+| UT-RET-108 | paging through more traces than a page returns each trace once, in order, PPL as DSL, in all four sort orders, ties at the same millisecond by trace id (also many traces in one millisecond), also when PPL caps rows per query |
+| UT-RET-109 | a cursor works only with the query it came from; a malformed cursor is a clear error; the cursor format; the default window is resolved on the first page and frozen into the cursor |
+| UT-RET-110 | with filters, traces are selected and ordered by their matching spans in the window, and returned whole |
+| UT-RET-111 | truncated is set only on the trace whose own read reaches the span budget; the next page goes on after it |
+| UT-RET-112 | list traces is the first page with max traces as its size; list sessions is the first page of sessions |
+| UT-RET-113 | page sessions pages over sessions by their key, ties by session id, each with its traces; a trace with several session values belongs to its earliest span's session |
+| UT-RET-114 | offline runs are left out at the trace level and the page is still full |
+| UT-RET-115 | DSL fails clearly when the window holds more matching traces than one aggregation reads; PPL pages any number |

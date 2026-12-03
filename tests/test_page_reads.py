@@ -131,7 +131,7 @@ def test_ut_ret_108_ppl_equals_dsl_with_filters_and_spans_read_whole():
         assert not any(t.truncated for t in page.traces)
 
 
-def test_ut_ret_109_a_filtered_read_orders_traces_by_their_matching_spans():
+def test_ut_ret_110_a_filtered_read_orders_traces_by_their_matching_spans():
     r = _dsl()
     # Window on the start of t0's second span only: t0 is keyed at 2 s.
     late = r.page_traces(
@@ -146,7 +146,7 @@ def test_ut_ret_109_a_filtered_read_orders_traces_by_their_matching_spans():
     assert [t.trace_id for t in by_session.traces] == ["t0", "t1", "t4"]
 
 
-def test_ut_ret_110_cursor_errors_and_the_frozen_default_window(monkeypatch):
+def test_ut_ret_109_cursor_errors_and_the_frozen_default_window(monkeypatch):
     r = _dsl()
     first = r.page_traces(page_size=1, **WINDOW)
     assert first.next_cursor is not None
@@ -163,18 +163,18 @@ def test_ut_ret_110_cursor_errors_and_the_frozen_default_window(monkeypatch):
             to_time=datetime(2026, 3, 1, 12, tzinfo=timezone.utc),
         )
     for bad in ("", "!!!", base64.urlsafe_b64encode(b"[1]").decode(), 5):
-        with pytest.raises(ValueError, match="malformed cursor"):
+        with pytest.raises(ValueError, match="not a valid page cursor"):
             r.page_traces(cursor=bad, **WINDOW)  # type: ignore[arg-type]
     body = json.loads(base64.urlsafe_b64decode(first.next_cursor + "=="))
     assert list(body) == ["v", "kind", "sort", "time_field", "window", "key", "q"]
-    assert body["key"] == ["2026-03-01T10:00:10.000000000Z", "t5"]
+    assert body["key"] == ["2026-03-01T10:00:10.000Z", "t5"]
     body["window"] = ["not a time", None]
     forged = base64.urlsafe_b64encode(json.dumps(body).encode()).decode()
-    with pytest.raises(ValueError, match="malformed cursor"):
+    with pytest.raises(ValueError, match="not a valid page cursor"):
         r.page_traces(cursor=forged)
     body["window"] = [5, None]
     forged = base64.urlsafe_b64encode(json.dumps(body).encode()).decode()
-    with pytest.raises(ValueError, match="malformed cursor"):
+    with pytest.raises(ValueError, match="not a valid page cursor"):
         r.page_traces(cursor=forged)
     # The default window is resolved on the first page and kept by the cursor.
     now = datetime(2026, 3, 1, 10, 10, tzinfo=timezone.utc)
@@ -208,15 +208,15 @@ def test_ut_ret_111_truncated_only_on_the_trace_the_budget_cuts():
 
 def test_ut_ret_111_a_trace_deleted_before_its_read_is_left_out(monkeypatch):
     r = _dsl()
-    real = r._trace_keys
+    real = r._candidates
 
-    def trace_keys(*args):
-        keys = real(*args)
+    def trace_keys(*args, **kw):
+        keys = real(*args, **kw)
         # t1 is deleted between the key read and the span read.
         r._client.docs = [d for d in r._client.docs if d["traceId"] != "t1"]
         return keys
 
-    monkeypatch.setattr(r, "_trace_keys", trace_keys)
+    monkeypatch.setattr(r, "_candidates", trace_keys)
     page = r.page_traces(page_size=10, sort=("startTime", "asc"), **WINDOW)
     assert "t1" not in [t.trace_id for t in page.traces]
     budget = r.page_traces(page_size=10, max_spans=3, sort=("startTime", "asc"), **WINDOW)
@@ -236,8 +236,6 @@ def test_ut_ret_112_list_reads_are_the_first_page():
             r.list_sessions(max_sessions=2, **WINDOW)
             == r.page_sessions(page_size=2, **WINDOW).sessions
         )
-    with pytest.raises(ValueError, match="page_size must be at most 10000"):
-        _dsl().page_traces(page_size=10001)
     with pytest.raises(ValueError, match="page_size must be a positive integer"):
         _dsl().page_traces(page_size=0)
 
@@ -288,14 +286,14 @@ def test_ut_ret_113_session_ties_by_id_and_by_end():
     assert [s.session_id for s in by_end.sessions] == ["x", "y"]
 
 
-def test_ut_ret_110_a_cursor_with_a_bad_key_is_malformed():
+def test_ut_ret_109_a_cursor_with_a_bad_key_is_malformed():
     r = _dsl()
     body = json.loads(
         base64.urlsafe_b64decode(r.page_traces(page_size=1, **WINDOW).next_cursor + "==")
     )
     body["key"] = [1, "t5"]
     forged = base64.urlsafe_b64encode(json.dumps(body).encode()).decode()
-    with pytest.raises(ValueError, match="malformed cursor"):
+    with pytest.raises(ValueError, match="not a valid page cursor"):
         r.page_traces(cursor=forged, **WINDOW)
 
 
@@ -311,7 +309,7 @@ def test_ut_ret_108_ppl_rows_without_a_key_and_unmapped_filters():
         ]
     )
     r = OpenSearchTraceRetriever(client=client, query_language="ppl")
-    assert r._trace_keys(rt.SpanQuery(), ("startTime", True), None, None) == []
+    assert r._candidates(rt.SpanQuery(), ("startTime", True), 10) == []
     missing = TransportError(
         400, "error", {"error": {"reason": "Field [attributes.user.id] not found"}}
     )
@@ -341,3 +339,40 @@ def test_ut_ret_111_spans_deleted_between_the_reads_of_a_page(monkeypatch):
     page = r.page_traces(page_size=3, max_spans=3, sort=("startTime", "asc"), **WINDOW)
     # t0 (2) and t2 (1) fit once t1 is gone: nothing is cut.
     assert [(t.trace_id, t.truncated) for t in page.traces] == [("t0", False), ("t2", False)]
+
+
+def test_ut_ret_115_ppl_pages_any_number_of_traces_with_capped_rows():
+    r = _ppl()
+    r._client.transport.perform_request.side_effect.cap = 2
+    assert _all_pages(r, page_size=5, **WINDOW) == [EXPECTED[("startTime", "desc")][:5], ["t0"]]
+
+
+def test_ut_ret_114_offline_runs_are_left_out_per_trace_and_the_page_stays_full():
+    spans = [
+        ("t1", "a", "00:01.000", "00:02.000", ""),
+        ("t2", "a", "00:03.000", "00:04.000", ""),
+        ("t3", "a", "00:05.000", "00:06.000", ""),
+        ("t4", "a", "00:07.000", "00:08.000", ""),
+    ]
+    r = _dsl(spans)
+    # t3 and t4 are offline runs: one span of each carries the run id.
+    for d in r._client.docs:
+        if d["traceId"] in ("t3", "t4") and d["spanId"] == "a":
+            d["attributes"]["test.suite.run.id"] = "run-1"
+    r._client.docs.append(dsl_fake.span("t4", "b", _iso("00:07.500"), _iso("00:07.600")))
+    page = r.page_traces(page_size=2, **WINDOW)
+    # t4 and t3 are left out after the first aggregation; the read asks again for t1.
+    assert [t.trace_id for t in page.traces] == ["t2", "t1"]
+    assert page.next_cursor is None
+    with_runs = r.page_traces(page_size=2, exclude_test_runs=False, **WINDOW)
+    assert [t.trace_id for t in with_runs.traces] == ["t4", "t3"]
+
+
+@pytest.mark.parametrize("sort", ORDERS)
+@pytest.mark.parametrize("make", [_dsl, _ppl], ids=["dsl", "ppl"])
+def test_ut_ret_108_many_traces_in_one_millisecond(make, sort):
+    spans = [(f"m{i}", "a", "00:01.000000" + str(i), "00:02.000000" + str(i), "") for i in range(7)]
+    pages = _all_pages(make(spans), page_size=2, sort=sort, **WINDOW)
+    ids = [f"m{i}" for i in range(7)]
+    assert [t for p in pages for t in p] == (ids[::-1] if sort[1] == "desc" else ids)
+    assert [len(p) for p in pages] == [2, 2, 2, 1]

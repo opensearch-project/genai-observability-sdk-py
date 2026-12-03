@@ -131,6 +131,32 @@ def _epoch_ms(value: Any) -> float:
     return seconds * 1000 + int(fraction[:3])
 
 
+def _selected(selector: dict[str, Any], bucket: dict[str, Any]) -> bool:
+    """A bucket_selector of the retriever's shape: ``params.k <op> params.k0``."""
+    ((name, path),) = selector["buckets_path"].items()
+    value = bucket[path]["value"]
+    k0 = selector["script"]["params"]["k0"]
+    op = selector["script"]["source"].split()[1]
+    if value is None:
+        return False
+    return {"==": value == k0, "<": value < k0, ">": value > k0}[op]
+
+
+def _bucket_sorted(spec: dict[str, Any], buckets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out = list(buckets)
+    for clause in reversed(spec.get("sort", [])):
+        ((field, how),) = clause.items()
+        desc = how.get("order") == "desc"
+        if field == "_key":
+            out.sort(key=lambda b: b["key"], reverse=desc)
+        else:
+            # Buckets without a value last either way.
+            known = [b for b in out if b[field]["value"] is not None]
+            known.sort(key=lambda b, f=field: b[f]["value"], reverse=desc)
+            out = known + [b for b in out if b[field]["value"] is None]
+    return out[: spec.get("size", len(out))]
+
+
 class FakeDsl:
     """``client.search(index=..., body=...)`` over a list of span documents."""
 
@@ -223,6 +249,8 @@ class FakeDsl:
                     if "terms" in sub_spec:
                         bucket[sub] = self._aggs({sub: sub_spec}, members)[sub]
                         continue
+                    if "bucket_selector" in sub_spec or "bucket_sort" in sub_spec:
+                        continue  # pipelines: on the final buckets, below
                     ((fn, args),) = sub_spec.items()
                     values = [
                         lookup(m, args["field"])
@@ -257,8 +285,15 @@ class FakeDsl:
             else:
                 buckets.sort(key=lambda b: (-b["doc_count"], b["key"]))
             size = terms.get("size", 10)
+            kept = buckets[:size]
+            for sub_spec in spec.get("aggs", {}).values():
+                if "bucket_selector" in sub_spec:
+                    kept = [b for b in kept if _selected(sub_spec["bucket_selector"], b)]
+            for sub_spec in spec.get("aggs", {}).values():
+                if "bucket_sort" in sub_spec:
+                    kept = _bucket_sorted(sub_spec["bucket_sort"], kept)
             out[name] = {
-                "buckets": buckets[:size],
+                "buckets": kept,
                 "sum_other_doc_count": sum(b["doc_count"] for b in buckets[size:]),
             }
         return out

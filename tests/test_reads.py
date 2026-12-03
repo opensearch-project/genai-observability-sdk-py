@@ -387,13 +387,16 @@ class TestListTracesAndSessions:
         ]
         r = OpenSearchTraceRetriever(client=FakeDsl(docs), query_language="dsl")
         assert [s.session_id for s in r.list_sessions(**ALL_TIME)] == ["s"]
-        # The session's traces were deleted between the two reads.
-        monkeypatch.setattr(r, "_conversation_trace_ids", lambda *_: ([], False))
-        assert r.list_sessions(**ALL_TIME) == []
+        # The session's traces were deleted between the two reads: it has none left.
+        monkeypatch.setattr(r, "_span_docs", lambda *_: [])
+        assert [(s.session_id, s.traces) for s in r.list_sessions(**ALL_TIME)] == [("s", [])]
 
-    def test_a_session_whose_traces_all_leave_the_range_is_skipped(self, dsl):
-        # t1 has a span at 2, in the range, but starts before it: its session has no trace.
-        assert dsl.list_sessions(from_time=_at("2"), to_time=_at("2.5")) == []
+    def test_ut_ret_113_a_session_holds_its_candidate_traces(self, dsl):
+        # t1 has a span at 2, in the range: it is a candidate, and its session holds it.
+        sessions = dsl.list_sessions(from_time=_at("2"), to_time=_at("2.5"))
+        assert [(s.session_id, [t.trace_id for t in s.traces]) for s in sessions] == [
+            ("s1", ["t1"])
+        ]
 
     def test_list_root_spans_takes_the_shared_filters(self, dsl):
         roots = dsl.list_root_spans(**ALL_TIME, user_id="u1")
@@ -619,6 +622,8 @@ class TestPplReads:
                 if "sdk_key < " in query:
                     return _rows(["sdk_key", "traceId"])
                 return _rows(["sdk_key", "traceId"], ["2026-03-01 10:00:01.5", "t1"])
+            if "stats count() as spans" in query:
+                return _rows(["spans", "traceId"])  # no offline run
             if "cast(`startTime` as string) >" in query:
                 return _rows(SPAN_COLUMNS)
             return _rows(SPAN_COLUMNS, span_row)
@@ -642,7 +647,7 @@ class TestPplReads:
             services="svc",
             page_size=1,
             cursor=_cursor_after(
-                r, "2026-03-01 10:00:01.500000000", "t1", from_time=_at("1"), services="svc"
+                r, "2026-03-01T10:00:01.500Z", "t1", from_time=_at("1"), services="svc"
             ),
         )
         nxt = _queries(client)[0]
@@ -825,19 +830,16 @@ class TestLargeWindows:
             ]
         return OpenSearchTraceRetriever(client=FakeDsl(docs + extra), query_language="dsl")
 
-    def test_ut_ret_094_the_newest_trace_is_found_in_a_window_of_more_than_10000(self):
+    def test_ut_ret_115_dsl_fails_clearly_past_10000_matching_traces(self):
         r = self._busy([span("newest", "n", f"{T}9.000Z", gen_ai__agent__name="needle")])
-        (first,) = r.list_traces(**ALL_TIME, max_traces=1)
-        assert first.trace_id == "newest"
-        # A filter that only the newest trace matches finds it too.
+        with pytest.raises(ValueError, match="holds more than 10000 matching traces"):
+            r.list_traces(**ALL_TIME, max_traces=1)
+        with pytest.raises(ValueError, match="query_language='ppl'"):
+            r.list_sessions(**ALL_TIME)
+        # A filter that narrows the candidates reads fine.
         assert [t.trace_id for t in r.list_traces(**ALL_TIME, agent_name="needle")] == ["newest"]
 
-    def test_ut_ret_096_the_newest_session_is_found_past_10000_session_spans(self):
-        r = self._busy([span("newest", "n", f"{T}9.000Z", gen_ai__conversation__id="new-session")])
-        sessions = r.list_sessions(**ALL_TIME, max_sessions=1, max_spans=50)
-        assert [s.session_id for s in sessions] == ["new-session"]
-
-    def test_ut_ret_095_max_spans_cuts_the_last_trace_and_marks_it(self, dsl):
+    def test_ut_ret_111_max_spans_cuts_the_last_trace_and_marks_it(self, dsl):
         traces = dsl.list_traces(**ALL_TIME, max_spans=2)
         # Newest first: t3 and t2 (one span each) whole; the budget is spent, so t1 is
         # returned cut to nothing and marked, as the TypeScript SDK does.
@@ -898,7 +900,7 @@ def test_in_range_reads_the_documents_time_field():
     assert not _in_range(doc, sq.Range(to_time=_at("5")))
 
 
-def test_ut_ret_100_ppl_picks_the_session_of_each_traces_earliest_span():
+def test_ut_ret_113_ppl_picks_the_session_of_each_traces_earliest_span():
     """One rule in both languages: the session value of the trace's earliest span
     with one (ties at the millisecond by the smaller value)."""
     from opensearchpy.exceptions import TransportError
@@ -954,7 +956,7 @@ def test_ut_ret_100_ppl_picks_the_session_of_each_traces_earliest_span():
     assert "`attributes.gen_ai.conversation.id` in ('z')" in queries[0]
 
 
-def test_ut_ret_100_dsl_picks_the_session_of_each_traces_earliest_span():
+def test_ut_ret_113_dsl_picks_the_session_of_each_traces_earliest_span():
     docs = [
         span("t1", "a", f"{T}1.000Z", gen_ai__conversation__id="z"),
         span("t1", "b", f"{T}2.000Z", parent="a", gen_ai__conversation__id="a"),
@@ -965,7 +967,7 @@ def test_ut_ret_100_dsl_picks_the_session_of_each_traces_earliest_span():
     assert [s.session_id for s in r.list_sessions(**ALL_TIME)] == ["z"]
 
 
-def test_ut_ret_099_the_walk_cursor_comes_from_the_sort_value_whatever_the_format():
+def test_ut_ret_108_times_in_any_stored_format_page_in_order():
     """Documents with epoch milliseconds or a +00:00 offset still walk in time order."""
     from opensearch_genai_observability_sdk_py.retrieval import _sort_value_time
 
@@ -1017,7 +1019,7 @@ def test_ut_ret_097_a_trace_the_second_read_misses_in_range_is_ordered_by_any_ti
     assert [root.trace_id for root in roots] == ["A", "B"]
 
 
-def test_ut_ret_107_dsl_reads_one_bucket_the_earliest_session():
+def test_ut_ret_113_dsl_reads_one_bucket_the_earliest_session():
     docs = [
         span("t1", "a", f"{T}1.000Z", gen_ai__conversation__id="z"),
         span("t1", "b", f"{T}2.000Z", parent="a", gen_ai__conversation__id="a"),
@@ -1054,7 +1056,7 @@ def test_ut_ret_106_ppl_paged_aggregates_dedupe_on_the_trace_not_the_whole_key()
     assert [row["traceId"] for row in rows] == ["t1", "t2", "t3"]
 
 
-def test_ut_ret_107_dsl_a_value_without_a_start_sorts_last():
+def test_ut_ret_113_dsl_a_value_without_a_start_sorts_last():
     docs = [
         {"traceId": "t1", "spanId": "a", "attributes": {"gen_ai.conversation.id": "a"}},
         span("t1", "b", f"{T}9.000Z", gen_ai__conversation__id="b"),
@@ -1063,7 +1065,7 @@ def test_ut_ret_107_dsl_a_value_without_a_start_sorts_last():
     assert r._session_ids_of(["t1"], None) == {"t1": "b"}
 
 
-def test_ut_ret_104_a_start_range_selects_by_a_matching_span_that_starts_in_it():
+def test_ut_ret_110_a_start_range_selects_by_a_matching_span_that_starts_in_it():
     docs = [
         span("t1", "a", f"{T}1.000Z"),
         span("t1", "b", f"{T}6.000Z", parent="a", gen_ai__request__model="gpt"),

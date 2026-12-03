@@ -17,7 +17,7 @@ import logging
 import warnings
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Literal
 
 from opensearch_genai_observability_sdk_py import _ppl
@@ -376,112 +376,132 @@ class SessionPage:
 
 
 _CURSOR_MISMATCH = "cursor does not match this query; start without a cursor"
-# The aggregated key column of a PPL trace-key read.
+_CURSOR_INVALID = "cursor is not a valid page cursor: pass the next_cursor of a previous page"
+# The most candidate traces one page read aggregates (DSL: one terms bucket each).
+_MAX_PAGED_TRACES = 10000
+_TOO_MANY_TRACES = (
+    f"the time range holds more than {_MAX_PAGED_TRACES} matching traces: narrow the time"
+    " range or add filters (or read with query_language='ppl')"
+)
+# The aggregated key column of a PPL candidate read.
 _PPL_KEY = "sdk_key"
-# "Every row" for a paged aggregate that reads to the end.
-_UNLIMITED = 2**62
-
-
-def _page_size(value: Any) -> int:
-    """A page size: a positive integer, at most ``_MAX_ROWS``."""
-    if _is_int(value) and value > _MAX_ROWS:
-        raise ValueError(f"page_size must be at most {_MAX_ROWS}; got {value!r}")
-    return _limit("page_size", value)
 
 
 def _is_after(item: tuple[str, str], after: tuple[str, str], descending: bool) -> bool:
-    """Whether *item* (key, id) comes strictly after *after* in the order (keys to the ms)."""
-    mine, theirs = (item[0][:23], item[1]), (after[0][:23], after[1])
-    return mine < theirs if descending else mine > theirs
+    """Whether *item* (key, id) comes strictly after *after* in the order."""
+    return item < after if descending else item > after
 
 
-def _key_iso(key: str, plus_ms: int = 0) -> str:
-    """The ISO time (to the millisecond, UTC) of a time key, *plus_ms* later."""
-    moment = datetime.strptime(key[:23], "%Y-%m-%dT%H:%M:%S.%f").replace(tzinfo=timezone.utc)
-    moment += timedelta(milliseconds=plus_ms)
-    return moment.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+def _iso_ms(value: str) -> str:
+    """``YYYY-MM-DDTHH:MM:SS.mmmZ`` (UTC, to the millisecond) of an ISO time."""
+    key = _ppl.time_key(value)
+    return key[:23].replace(" ", "T", 1) + "Z"
 
 
-def _ppl_ms(key: str) -> str:
-    """The PPL timestamp literal (to the millisecond) of a time key."""
-    return key[:23].replace("T", " ", 1)
+def _moment(iso: str) -> datetime:
+    return datetime.strptime(iso[:23], "%Y-%m-%dT%H:%M:%S.%f").replace(tzinfo=timezone.utc)
 
 
-def _iso_ns(key: str) -> str:
-    """``YYYY-MM-DDTHH:MM:SS.fffffffffZ`` of a time key."""
-    return key + "Z"
+def _epoch_ms(iso: str) -> int:
+    """The epoch milliseconds of an ISO time with milliseconds."""
+    delta = _moment(iso) - datetime(1970, 1, 1, tzinfo=timezone.utc)
+    return delta.days * 86_400_000 + delta.seconds * 1000 + delta.microseconds // 1000
+
+
+def _ppl_ms(iso: str) -> str:
+    """The PPL timestamp literal (to the millisecond) of an ISO time with milliseconds."""
+    return iso[:23].replace("T", " ", 1)
 
 
 def _cursor_time(value: datetime | None) -> str | None:
-    return None if value is None else value.strftime("%Y-%m-%dT%H:%M:%S.%f") + "000Z"
-
-
-def _parse_cursor_time(value: Any) -> datetime | None:
+    """A window bound as in a cursor: ISO, UTC, to the millisecond (as JavaScript writes it)."""
     if value is None:
         return None
+    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def _parse_cursor_time(value: str | None) -> datetime | None:
+    return None if value is None else _moment(value)
+
+
+def _is_iso_ms(value: Any) -> bool:
     if not isinstance(value, str):
-        raise ValueError("malformed cursor: a window bound is not a time")
+        return False
     try:
-        return datetime.fromisoformat(value[:26] + "+00:00")
+        _moment(value)
     except ValueError:
-        raise ValueError("malformed cursor: a window bound is not a time") from None
+        return False
+    return True
 
 
-def _query_hash(index: str, language: str, kind: str, q: SpanQuery, sort: tuple[str, bool]) -> str:
-    """A short hash of what a paged read reads: a cursor works only with its own query."""
-    described = {
-        "index": index,
-        "language": language,
-        "kind": kind,
-        "query": asdict(q),
-        "sort": [sort[0], "desc" if sort[1] else "asc"],
-    }
-    text = json.dumps(described, sort_keys=True, default=str, separators=(",", ":"))
+def _canonical_filters(q: SpanQuery) -> dict[str, Any]:
+    """The filters of a span query as plain JSON, keys sorted, without the time range."""
+    described = asdict(q)
+    described.pop("range")
+    return {k: described[k] for k in sorted(described) if described[k] is not None}
+
+
+def _query_hash(parts: list[Any]) -> str:
+    """The query hash of a cursor: the first 16 hex digits of the SHA-256 of the JSON of
+    *parts* (index, query language, time field, sort field and order, the given time
+    range, the filters). A cursor works only with the query it came from."""
+    text = json.dumps(parts, separators=(",", ":"), default=str)
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
 def _encode_cursor(
     kind: str, sort: tuple[str, bool], range_: Range, last: tuple[str, str], query_hash: str
 ) -> str:
+    """A page cursor: base64url (no padding) of the JSON ``{"v":1,"kind":...,
+    "sort":[field,order],"time_field":...,"window":[from|null,to|null],"key":[iso,id],
+    "q":hash}``, keys in that order, no spaces. ``window`` is the resolved range (the
+    default window frozen on the first page), ``key`` the last item's key (ISO, to the
+    millisecond) and trace or session id."""
     body = {
         "v": 1,
         "kind": kind,
         "sort": [sort[0], "desc" if sort[1] else "asc"],
         "time_field": range_.field,
         "window": [_cursor_time(range_.from_time), _cursor_time(range_.to_time)],
-        "key": [_iso_ns(last[0]), last[1]],
+        "key": [last[0], last[1]],
         "q": query_hash,
     }
     raw = json.dumps(body, separators=(",", ":")).encode()
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
-def _decode_cursor(cursor: Any, kind: str) -> dict[str, Any]:
-    """The fields of a cursor of a *kind* read; a ValueError for anything else."""
-    if not isinstance(cursor, str) or not cursor:
-        raise ValueError("malformed cursor: pass the next_cursor of a page")
-    try:
-        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
-        body = json.loads(raw)
-    except (ValueError, binascii.Error):
-        raise ValueError("malformed cursor: pass the next_cursor of a page") from None
-    if not isinstance(body, dict) or body.get("v") != 1:
-        raise ValueError("malformed cursor: pass the next_cursor of a page")
-    key = body.get("key")
-    window = body.get("window")
-    if (
-        not isinstance(key, list)
-        or len(key) != 2
-        or not all(isinstance(k, str) for k in key)
-        or not isinstance(window, list)
-        or len(window) != 2
-        or not isinstance(body.get("sort"), list)
-        or not isinstance(body.get("q"), str)
-    ):
-        raise ValueError("malformed cursor: pass the next_cursor of a page")
-    if body.get("kind") != kind:
-        raise ValueError(_CURSOR_MISMATCH)
-    return body
+def _decode_cursor(cursor: Any) -> dict[str, Any]:
+    """The fields of a cursor of _encode_cursor(); a ValueError for anything else."""
+    body: Any = None
+    if isinstance(cursor, str):
+        try:
+            body = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+        except (ValueError, binascii.Error):
+            body = None
+    sort = body.get("sort") if isinstance(body, dict) else None
+    window = body.get("window") if isinstance(body, dict) else None
+    key = body.get("key") if isinstance(body, dict) else None
+    valid = (
+        isinstance(body, dict)
+        and body.get("v") == 1
+        and body.get("kind") in ("traces", "sessions")
+        and isinstance(sort, list)
+        and len(sort) == 2
+        and sort[0] in _sq.TIME_FIELDS
+        and sort[1] in ("asc", "desc")
+        and body.get("time_field") in _sq.TIME_FIELDS
+        and isinstance(window, list)
+        and len(window) == 2
+        and all(w is None or _is_iso_ms(w) for w in window)
+        and isinstance(key, list)
+        and len(key) == 2
+        and _is_iso_ms(key[0])
+        and isinstance(key[1], str)
+        and isinstance(body.get("q"), str)
+    )
+    if not valid:
+        raise ValueError(_CURSOR_INVALID)
+    return dict(body)
 
 
 def _log_root_hint_once() -> None:
@@ -949,7 +969,7 @@ class OpenSearchTraceRetriever:
         size = _limit("max_spans", max_spans)
         max_traces = _limit("max_traces", max_traces)
         range_ = _sq.range_of(from_time, to_time, time_field)
-        return self._session(session_id, range_, max_traces, size, exclude_test_runs=False)
+        return self._session(session_id, range_, max_traces, size)
 
     def list_spans(
         self,
@@ -1022,17 +1042,19 @@ class OpenSearchTraceRetriever:
                 or ``ppl_filter`` with ``query_language="dsl"``.
             TypeError: an unknown keyword argument.
         """
-        page_size = _page_size(page_size)
+        page_size = _limit("page_size", page_size)
         max_spans = _limit("max_spans", max_spans)
         q, sort_, after, query_hash = self._paged_query(
             "traces", cursor, from_time, to_time, time_field, sort, filters, "page_traces"
         )
-        keys = self._trace_keys(q, sort_, after, page_size + 1)
-        page = keys[:page_size]
-        traces = self._read_whole([tid for _, tid in page], max_spans)
+        page = self._candidates(q, sort_, page_size + 1, after)
+        traces = self._read_whole([tid for _, tid in page[:page_size]], max_spans)
+        # More may follow: a full page, or one the span budget cut short.
+        more = len(page) > page_size or len(traces) < min(len(page), page_size)
+        last = next((c for c in page if traces and c[1] == traces[-1].trace_id), None)
         next_cursor = (
-            _encode_cursor("traces", sort_, q.range, page[-1], query_hash)
-            if len(keys) > page_size
+            _encode_cursor("traces", sort_, q.range, last, query_hash)
+            if more and last is not None
             else None
         )
         return TracePage(traces=traces, next_cursor=next_cursor)
@@ -1096,7 +1118,7 @@ class OpenSearchTraceRetriever:
                 or ``ppl_filter`` with ``query_language="dsl"``.
             TypeError: an unknown keyword argument.
         """
-        page_size = _page_size(page_size)
+        page_size = _limit("page_size", page_size)
         max_traces = _limit("max_traces", max_traces)
         budget = _limit("max_spans", max_spans)
         if session_ids is not None:
@@ -1105,33 +1127,42 @@ class OpenSearchTraceRetriever:
             "sessions", cursor, from_time, to_time, time_field, sort, filters, "page_sessions"
         )
         field_name, descending = sort_
-        # Every selected trace with its key, then its session: a session's key is the
-        # first of its traces' keys in the sort's own direction (min of starts, max
-        # of ends).
-        keyed = self._trace_keys(q, sort_, None, None)
-        session_of = self._session_ids_of([tid for _, tid in keyed], q.session_ids)
-        first: dict[str, str] = {}
-        pick = min if field_name == _START_FIELD else max
-        for key, tid in keyed:
-            sid = session_of.get(tid)
+        # Every candidate trace of the window (at most _MAX_PAGED_TRACES) with its session,
+        # to place each session exactly: its key is the earliest of its traces' keys by
+        # start, the latest by end.
+        candidates = self._candidates(q, sort_, _MAX_PAGED_TRACES)
+        session_of = self._session_ids_of([tid for _, tid in candidates], q.session_ids)
+        by_session: dict[str, list[tuple[str, str]]] = {}
+        for candidate in candidates:
+            sid = session_of.get(candidate[1])
             if sid is not None:
-                first[sid] = pick(first[sid], key) if sid in first else key
-        ordered = sorted(((k, sid) for sid, k in first.items()), reverse=descending)
-        if after is not None:
-            ordered = [item for item in ordered if _is_after(item, after, descending)]
-        page = ordered[:page_size]
+                by_session.setdefault(sid, []).append(candidate)
+        pick = min if field_name == _START_FIELD else max
+        ordered = sorted(
+            ((pick(k for k, _ in traces), sid) for sid, traces in by_session.items()),
+            reverse=descending,
+        )
+        rest = [x for x in ordered if after is None or _is_after(x, after, descending)]
         sessions: list[SessionRecord] = []
-        for _, sid in page:
+        last: tuple[str, str] | None = None
+        for item in rest[:page_size]:
             if budget <= 0:
                 break
-            session = self._session(sid, q.range, max_traces, budget, q.exclude_test_runs)
-            if session is None:
-                continue
-            budget -= sum(len(t.spans) for t in session.traces)
-            sessions.append(session)
+            # Its candidate traces earliest first, at most max_traces, whole, in the budget.
+            ids = [tid for _, tid in sorted(by_session[item[1]])]
+            traces = self._read_whole(ids[:max_traces], budget)
+            budget -= sum(len(t.spans) for t in traces)
+            sessions.append(
+                SessionRecord(
+                    session_id=item[1],
+                    traces=traces,
+                    truncated=len(ids) > max_traces or any(t.truncated for t in traces),
+                )
+            )
+            last = item
         next_cursor = (
-            _encode_cursor("sessions", sort_, q.range, page[-1], query_hash)
-            if len(ordered) > page_size
+            _encode_cursor("sessions", sort_, q.range, last, query_hash)
+            if len(rest) > len(sessions) and last is not None
             else None
         )
         return SessionPage(sessions=sessions, next_cursor=next_cursor)
@@ -1182,71 +1213,100 @@ class OpenSearchTraceRetriever:
         """The query of a page, its sort, the key the page starts after, and its hash.
 
         Without a cursor the window is resolved now (the default 15 minutes
-        when no bound is given); with one, the window the first page
-        resolved, so every page reads the same window.
+        when no bound is given); with one, the window the first page resolved
+        (frozen in the cursor), so every page reads the same window.
         """
         sort_ = _sq.sort_of(sort, "desc")
-        decoded = _decode_cursor(cursor, kind) if cursor is not None else None
-        if decoded is None:
+        given = _sq.range_of(from_time, to_time, time_field)
+        unranged = self._query(filters, _NO_RANGE, exclude_test_runs=True, method=method)
+        query_hash = _query_hash(
+            [
+                self._index,
+                self._query_language,
+                given.field,
+                sort_[0],
+                "desc" if sort_[1] else "asc",
+                _cursor_time(given.from_time),
+                _cursor_time(given.to_time),
+                _canonical_filters(unranged),
+            ]
+        )
+        if cursor is None:
             range_ = _sq.range_of(from_time, to_time, time_field, default_window=True)
-        else:
-            # Checked as given (an invalid range still raises), then the frozen window.
-            given = _sq.range_of(from_time, to_time, time_field)
-            frozen_from, frozen_to = decoded["window"]
-            range_ = Range(
-                field=given.field,
-                from_time=_parse_cursor_time(frozen_from),
-                to_time=_parse_cursor_time(frozen_to),
-            )
-            if given.bounded and (given.from_time, given.to_time) != (
-                range_.from_time,
-                range_.to_time,
-            ):
-                raise ValueError(_CURSOR_MISMATCH)
-        q = self._query(filters, range_, exclude_test_runs=True, method=method)
-        query_hash = _query_hash(self._index, self._query_language, kind, q, sort_)
-        after: tuple[str, str] | None = None
-        if decoded is not None:
-            if (
-                decoded["q"] != query_hash
-                or tuple(decoded["sort"]) != (sort_[0], "desc" if sort_[1] else "asc")
-                or decoded["time_field"] != range_.field
-            ):
-                raise ValueError(_CURSOR_MISMATCH)
-            key, item_id = decoded["key"]
-            after = (_ppl.time_key(key), item_id)
-        return q, sort_, after, query_hash
+            return unranged.but(range=range_), sort_, None, query_hash
+        decoded = _decode_cursor(cursor)
+        if decoded["kind"] != kind or decoded["q"] != query_hash:
+            raise ValueError(_CURSOR_MISMATCH)
+        frozen_from, frozen_to = decoded["window"]
+        range_ = Range(
+            field=decoded["time_field"],
+            from_time=_parse_cursor_time(frozen_from),
+            to_time=_parse_cursor_time(frozen_to),
+        )
+        key, item_id = decoded["key"]
+        return unranged.but(range=range_), sort_, (key, item_id), query_hash
 
-    def _trace_keys(
+    def _candidates(
         self,
         q: SpanQuery,
         sort: tuple[str, bool],
-        after: tuple[str, str] | None,
-        limit: int | None,
+        limit: int,
+        after: tuple[str, str] | None = None,
     ) -> list[tuple[str, str]]:
-        """The ``(key, trace id)`` of the traces with a span matching *q*, in *sort* order,
-        after *after*, at most *limit* (all without one).
+        """The candidate traces of *q* as ``(key, trace id)``, in *sort* order after
+        *after* (a keyset on the key and trace id), at most *limit*.
 
-        The key of a trace is the earliest ``startTime`` of its matching spans
-        (sorting on ``startTime``) or the latest ``endTime`` (on ``endTime``),
-        to the millisecond aggregations compute (both languages alike), as a
-        sortable time key.
+        A candidate has at least one matching span (the window and every
+        filter); its key is the earliest start (sorting on ``startTime``) or
+        the latest end (``endTime``) of its matching spans, to the millisecond
+        (both engines aggregate times to it), as ISO text. One aggregation per
+        request; with ``exclude_test_runs``, the traces of offline runs are
+        left out and the read asks again after the last one when that left
+        the page short.
         """
-        field_name, descending = sort
-        fn = "min" if field_name == _START_FIELD else "max"
-        if self._query_language == "ppl":
-            return self._ppl_trace_keys(q, field_name, fn, descending, after, limit)
-        return self._dsl_trace_keys(q, field_name, fn, descending, after, limit)
+        matching = q.but(exclude_test_runs=False)
+        found: list[tuple[str, str]] = []
+        last = after
+        while True:
+            want = limit - len(found)
+            batch = self._candidate_batch(matching, sort, want, last)
+            runs = (
+                self._trace_ids_where([t for _, t in batch], SpanQuery(test_runs_only=True))
+                if q.exclude_test_runs and batch
+                else set()
+            )
+            found.extend(c for c in batch if c[1] not in runs)
+            if len(batch) < want or len(found) >= limit:
+                return found
+            last = batch[-1]
 
-    def _ppl_trace_keys(
+    def _candidate_batch(
         self,
         q: SpanQuery,
-        field_name: str,
-        fn: str,
-        descending: bool,
+        sort: tuple[str, bool],
+        limit: int,
         after: tuple[str, str] | None,
-        limit: int | None,
     ) -> list[tuple[str, str]]:
+        """One request of ``_candidates()``: at most *limit* candidates after *after*."""
+        field_name, descending = sort
+        fn = "min" if field_name == _START_FIELD else "max"
+        if self._query_language == "dsl":
+            query = _sq.dsl_query(q)
+            if after is None:
+                return self._dsl_candidates(query, sort, limit)
+            # A bucket_selector tests numbers only, not the trace id, so the keyset is two
+            # requests: the traces tied at the last key with a trace id past it (a span-level
+            # range on traceId, exact: every span of a trace has its id), then the traces
+            # with a key past it.
+            k0 = _epoch_ms(after[0])
+            past_id = {"lt" if descending else "gt": after[1]}
+            tied = {"bool": {"filter": [query, {"range": {_TRACE_ID_FIELD: past_id}}]}}
+            ties = self._dsl_candidates(tied, sort, limit, "params.k == params.k0", k0)
+            if len(ties) >= limit:
+                return ties
+            beyond = "params.k < params.k0" if descending else "params.k > params.k0"
+            return ties + self._dsl_candidates(query, sort, limit - len(ties), beyond, k0)
+
         def base(missing: frozenset[str]) -> str | None:
             conditions = _sq.ppl_conditions(q, missing)
             if conditions is None:
@@ -1260,103 +1320,74 @@ class OpenSearchTraceRetriever:
         keys = [(_PPL_KEY, descending), (_TRACE_ID_FIELD, descending)]
         having = None
         if after is not None:
-            having = _keyset_after(keys, {_PPL_KEY: _ppl_ms(after[0]), _TRACE_ID_FIELD: after[1]})
+            literal = _ppl_ms(after[0])
+            having = _keyset_after(keys, {_PPL_KEY: literal, _TRACE_ID_FIELD: after[1]})
+        # PPL returns at most plugins.query.size_limit rows: the paged read asks again
+        # after the last row until the page is full or a request returns nothing.
         rows = self._ppl_paged_aggregates(
-            base,
-            keys,
-            _UNLIMITED if limit is None else limit,
-            _sq.ppl_fields(q),
-            set(),
-            having=having,
+            base, keys, limit, _sq.ppl_fields(q), set(), having=having
         )
         out = []
         for row in rows:
             value = row.get(_PPL_KEY)
             tid = str(row.get(_TRACE_ID_FIELD) or "")
             if value is not None and tid:
-                out.append((_ppl.time_key(_ppl.iso_time(value)), tid))
+                out.append((_iso_ms(_ppl.iso_time(value)), tid))
         return out
 
-    def _dsl_trace_keys(
+    def _dsl_candidates(
         self,
-        q: SpanQuery,
-        field_name: str,
-        fn: str,
-        descending: bool,
-        after: tuple[str, str] | None,
-        limit: int | None,
+        query: dict[str, Any],
+        sort: tuple[str, bool],
+        limit: int,
+        selector: str | None = None,
+        k0: int | None = None,
     ) -> list[tuple[str, str]]:
-        # Every trace with a matching span, by a composite aggregation (exact: no
-        # shard-level ordering), then ordered and cut here. In the two orders where
-        # the condition is the same span by span (newest earliest-start first, oldest
-        # latest-end first), the page's key is also pushed into the query.
-        query = _sq.dsl_query(q)
-        if after is not None and (fn == "min") == descending:
-            # Keys are whole milliseconds (an aggregation's value, truncated): a span's
-            # key is below the page's key k when its time is before k, and at most k
-            # when before k + 1 ms.
-            key, tid = after
-            at, next_ms = _key_iso(key), _key_iso(key, plus_ms=1)
-            if descending:
-                beyond: dict[str, Any] = {"lt": at}
-                tied: dict[str, Any] = {"lt": next_ms}
-            else:
-                beyond, tied = {"gte": next_ms}, {"gte": at}
-            query = {
-                "bool": {
-                    "filter": [query],
-                    "should": [
-                        {"range": {field_name: beyond}},
-                        {
-                            "bool": {
-                                "filter": [
-                                    {"range": {field_name: tied}},
-                                    {
-                                        "range": {
-                                            _TRACE_ID_FIELD: {"lt" if descending else "gt": tid}
-                                        }
-                                    },
-                                ]
-                            }
-                        },
-                    ],
-                    "minimum_should_match": 1,
+        """One DSL candidate aggregation: the traces of *query* as terms buckets with
+        their key, those the *selector* script keeps (on the key and *k0*), sorted by
+        key then trace id, at most *limit*. Every candidate is one bucket, so the
+        selector and the sort see them all; past ``_MAX_PAGED_TRACES`` it raises
+        rather than read a part."""
+        field_name, descending = sort
+        fn = "min" if field_name == _START_FIELD else "max"
+        order = "desc" if descending else "asc"
+        sub: dict[str, Any] = {"k": {fn: {"field": field_name}}}
+        if selector is not None:
+            sub["after"] = {
+                "bucket_selector": {
+                    "buckets_path": {"k": "k"},
+                    "script": {"source": selector, "params": {"k0": k0}},
                 }
             }
-        found: list[tuple[str, str]] = []
-        after_key: dict[str, Any] | None = None
-        while True:
-            composite: dict[str, Any] = {
-                "size": self._page_size,
-                "sources": [{"trace": {"terms": {"field": _TRACE_ID_FIELD}}}],
+        sub["page"] = {
+            "bucket_sort": {
+                "sort": [{"k": {"order": order}}, {"_key": {"order": order}}],
+                "size": limit,
             }
-            if after_key is not None:
-                composite["after"] = after_key
-            body = {
-                "size": 0,
-                "query": query,
-                "aggs": {
-                    "by_trace": {
-                        "composite": composite,
-                        "aggs": {"k": {fn: {"field": field_name}}},
-                    }
-                },
-            }
-            agg = self._client.search(index=self._index, body=body).get("aggregations", {})
-            result = agg.get("by_trace", {})
-            buckets = result.get("buckets", [])
-            for b in buckets:
-                value = (b.get("k") or {}).get("value")
-                if isinstance(value, int | float):
-                    tid = str(b["key"]["trace"])
-                    found.append((_ppl.time_key(_sort_value_time(int(value))), tid))
-            after_key = result.get("after_key")
-            if not buckets or after_key is None:
-                break
-        found.sort(reverse=descending)
-        if after is not None:
-            found = [item for item in found if _is_after(item, after, descending)]
-        return found if limit is None else found[:limit]
+        }
+        body = {
+            "size": 0,
+            "query": query,
+            "aggs": {
+                "by_trace": {
+                    "terms": {"field": _TRACE_ID_FIELD, "size": _MAX_PAGED_TRACES},
+                    "aggs": sub,
+                }
+            },
+        }
+        by_trace = (
+            self._client.search(index=self._index, body=body)
+            .get("aggregations", {})
+            .get("by_trace", {})
+        )
+        if by_trace.get("sum_other_doc_count", 0) > 0:
+            raise ValueError(_TOO_MANY_TRACES)
+        out = []
+        for b in by_trace.get("buckets", []):
+            value = (b.get("k") or {}).get("value")
+            if isinstance(value, int | float):
+                out.append((_iso_ms(_sort_value_time(int(value))), str(b["key"])))
+        return out
 
     def _read_whole(self, trace_ids: list[str], max_spans: int) -> list[TraceRecord]:
         """The traces of *trace_ids*, in that order, each whole (spans earliest first),
@@ -1536,20 +1567,15 @@ class OpenSearchTraceRetriever:
         range_: Range,
         max_traces: int,
         size: int,
-        exclude_test_runs: bool,
     ) -> SessionRecord | None:
         """A session's whole traces in the range (see get_session()), or ``None``."""
-        narrowed = range_.bounded or exclude_test_runs
+        narrowed = range_.bounded
         trace_ids, more = self._conversation_trace_ids(
             session_id, _MAX_ROWS if narrowed else max_traces
         )
-        if range_.bounded:
+        if narrowed:
             in_range = self._traces_in_range(trace_ids, range_)
             trace_ids = [t for t in trace_ids if t in in_range]
-        if exclude_test_runs and trace_ids:
-            runs = self._trace_ids_where(trace_ids, SpanQuery(test_runs_only=True))
-            trace_ids = [t for t in trace_ids if t not in runs]
-        if narrowed:
             more = len(trace_ids) > max_traces
             trace_ids = trace_ids[:max_traces]
         if not trace_ids:

@@ -294,7 +294,7 @@ Against the security-enabled OpenSearch (`opensearch-secure`), over real TLS, in
 | ID | Scenario |
 |---|---|
 | IT-RET-038 | get session, get trace, list spans, list traces and list sessions read the agent runs, in both languages; unknown ids return nothing |
-| IT-RET-039 | with plugins.query.size_limit lowered, get trace, list spans and list traces read the same in both languages; span bounds cut at the millisecond, trace bounds keep traces whole |
+| IT-RET-039 | with plugins.query.size_limit lowered, get trace, list spans and list traces read the same in both languages; span bounds cut at the millisecond, list reads return traces whole |
 | IT-RET-040 | DSL and PPL agree on get session, list spans, list traces and list sessions |
 | IT-RET-041 | find evaluated trace ids counts only results in the time range, in both languages |
 | IT-RET-042 | time ranges, ids and limits of the reads are checked before any request; the deprecated since still works |
@@ -335,9 +335,9 @@ Against the security-enabled OpenSearch (`opensearch-secure`), over real TLS, in
 
 | ID | Scenario |
 |---|---|
-| IT-RET-047 | list traces returns the head of its order with more traces in the window than one aggregation returns, in both languages |
-| IT-RET-048 | the span budget of list traces reads traces in result order; a cut trace is marked truncated and none is dropped silently |
-| IT-RET-049 | list sessions finds the newest session when every span carries the session id and the window holds more spans than one read |
+| IT-RET-047 | a window with more matching traces than DSL aggregates in one request: PPL pages it newest first, DSL throws a clear error |
+| IT-RET-048 | the span budget reads the page's traces in order; the trace whose own read reaches it is marked truncated |
+| IT-RET-049 | list sessions finds the newest session when every span carries the session id |
 | IT-RET-050 | with a to time, roots are ordered by their newest span in the range, in both languages |
 
 
@@ -347,7 +347,15 @@ Against the security-enabled OpenSearch (`opensearch-secure`), over real TLS, in
 |---|---|
 | IT-PRP-003 | a streaming agent (sync and async generators) under propagate attributes stamps the spans of every step, and they reach OpenSearch |
 | IT-PRP-004 | invalid propagated values are dropped with a warning and the call goes on |
-| IT-RET-051 | the list read walk takes the filters and the session id in every sort order, and stops at its cap marking the last result truncated |
+
+## Added in round 14 (cursor-paged list reads, both SDKs)
+
+Removed in round 14 (the span walk it tested is gone): IT-RET-051.
+
+| ID | Scenario |
+|---|---|
+| IT-RET-052 | paging through more traces than the cluster size_limit returns each trace once, PPL as DSL, in all four sort orders |
+| IT-RET-053 | cursor pages of traces and sessions on the real cluster in both languages; a cursor of another query or a malformed one is a clear error |
 ## Python only (integrations with other Python libraries)
 
 | ID | Scenario |
