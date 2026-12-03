@@ -531,11 +531,12 @@ def test_it_ret_047_the_walk_finds_the_newest_traces_page_by_page(spans_index, l
 @LANGUAGES
 def test_it_ret_048_max_spans_marks_the_trace_it_cuts(spans_index, language):
     r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, index=spans_index, query_language=language)
+    # t1 (2 spans) fits; t2 does not and is left to the next page.
     traces = r.list_traces(**ALL, max_spans=2, sort=("startTime", "asc"))
-    assert [(t.trace_id, len(t.spans), t.truncated) for t in traces] == [
-        ("t1", 2, False),
-        ("t2", 0, True),
-    ]
+    assert [(t.trace_id, len(t.spans), t.truncated) for t in traces] == [("t1", 2, False)]
+    # A first trace over the whole budget is returned with the spans that fit.
+    cut = r.list_traces(**ALL, max_spans=1, sort=("startTime", "asc"))
+    assert [(t.trace_id, len(t.spans), t.truncated) for t in cut] == [("t1", 1, True)]
 
 
 def _own_index(docs: list[dict[str, Any]]) -> str:
@@ -661,7 +662,7 @@ def test_it_ret_053_cursor_pages_of_traces_and_sessions(language):
         ones = _every_page(r.page_traces, "traces", **ALL, page_size=1)
         assert sorted(ones) == sorted(d["traceId"] for d in docs)
         cut = r.page_traces(**ALL, page_size=5, max_spans=1)
-        assert [(len(t.spans), t.truncated) for t in cut.traces] == [(1, False), (0, True)]
+        assert [(len(t.spans), t.truncated) for t in cut.traces] == [(1, False)]
         assert cut.next_cursor is not None
         budget = r.page_sessions(**ALL, page_size=4, max_spans=1)
         assert len(budget.sessions) == 1 and budget.next_cursor is not None
