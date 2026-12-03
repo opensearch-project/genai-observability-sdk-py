@@ -1224,16 +1224,16 @@ class OpenSearchTraceRetriever:
             counts = self._span_counts([t for _, ids, _ in batch for t in ids])
             for item, ids, total in batch:
                 live = [t for t in ids if t in counts]
-                size = sum(counts[t] for t in live)
+                size = sum(counts[t][0] for t in live)
                 if live and used + size > budget:
                     if fitted:
                         cut = True
                         break
-                    # A first session over the budget: its traces in start order while they
-                    # fit, then the next one with what is left of the budget, truncated.
+                    # A first session over the budget: its traces by start while they fit,
+                    # then the next one with what is left of the budget, truncated.
                     consumed += 1
-                    traces, complete = self._first_session(live, counts, budget)
-                    partial = (item, traces, not complete or total > max_traces)
+                    traces, short = self._traces_by_start(live, budget)
+                    partial = (item, traces, short or total > max_traces)
                     break
                 consumed += 1
                 if not live:
@@ -1252,12 +1252,11 @@ class OpenSearchTraceRetriever:
             consumed = fitted[max(at, 1) - 1][3]
             cut = at > 0
             if at == 0:
-                # The first session, read again alone in start order with fresh counts.
+                # The first session's traces, read alone, by start, as a first session
+                # over the budget.
                 item, ids, total, _ = fitted[0]
-                fresh = self._span_counts(ids)
-                live = [t for t in ids if t in fresh]
-                traces, complete = self._first_session(live, fresh, budget)
-                partial = (item, traces, not complete or total > max_traces)
+                traces, short = self._traces_by_start(ids, budget)
+                partial = (item, traces, short or total > max_traces)
                 fitted = []
             else:
                 fitted = fitted[:at]
@@ -1546,37 +1545,83 @@ class OpenSearchTraceRetriever:
             for b in by_trace.get("buckets", [])
         ]
 
-    def _span_counts(self, trace_ids: list[str]) -> dict[str, int]:
-        """The number of spans of each trace of *trace_ids* that has any (one aggregation
-        per ``_ID_CHUNK`` ids). A trace with none (gone since it was found) is absent."""
-        counts: dict[str, int] = {}
+    def _span_counts(self, trace_ids: list[str]) -> dict[str, tuple[int, str]]:
+        """The number of spans and the start (earliest span ``startTime``, to the
+        millisecond, as a sortable time key) of each trace of *trace_ids* that has any
+        (one aggregation per ``_ID_CHUNK`` ids). A trace with none (gone since it was
+        found) is absent."""
+        counts: dict[str, tuple[int, str]] = {}
         for chunk in _chunks(trace_ids):
             if self._query_language == "dsl":
                 body = {
                     "size": 0,
                     "query": {"terms": {_TRACE_ID_FIELD: chunk}},
-                    "aggs": {"by_trace": {"terms": {"field": _TRACE_ID_FIELD, "size": len(chunk)}}},
+                    "aggs": {
+                        "by_trace": {
+                            "terms": {"field": _TRACE_ID_FIELD, "size": len(chunk)},
+                            "aggs": {"trace_start": {"min": {"field": _START_FIELD}}},
+                        }
+                    },
                 }
                 resp = self._client.search(
                     index=self._index, body=body, ignore_unavailable=True, allow_no_indices=True
                 )
+                # A count without aggregations finds no spans.
                 for b in resp.get("aggregations", {}).get("by_trace", {}).get("buckets", []):
-                    counts[str(b["key"])] = int(b["doc_count"])
+                    value = (b.get("trace_start") or {}).get("value")
+                    start = (
+                        _ppl.time_key(_sort_value_time(int(value)))
+                        if isinstance(value, int | float)
+                        else ""
+                    )
+                    counts[str(b["key"])] = (int(b["doc_count"]), start)
                 continue
 
             def base(missing: frozenset[str], chunk: list[str] = chunk) -> str:
                 return (
                     f"{_ppl.source(self._index)}"
                     f" | where {_TRACE_ID_FIELD} in {_ppl.quote_list(chunk)}"
-                    f" | stats count() as spans by {_TRACE_ID_FIELD}"
+                    f" | stats count() as spans, min({_ppl.field(_START_FIELD)}) as trace_start"
+                    f" by {_TRACE_ID_FIELD}"
                 )
 
+            # (Not a span index, an unmapped startTime: no spans.)
             rows = self._ppl_paged_aggregates(
                 base, [(_TRACE_ID_FIELD, False)], len(chunk), (), set(), missing_index_ok=True
             )
             for row in rows:
-                counts[str(row.get(_TRACE_ID_FIELD))] = int(row.get("spans") or 0)
+                first = row.get("trace_start")
+                start = "" if first is None else _ppl.time_key(_ppl.iso_time(first))
+                counts[str(row.get(_TRACE_ID_FIELD))] = (int(row.get("spans") or 0), start)
         return counts
+
+    def _traces_by_start(self, ids: list[str], budget: int) -> tuple[list[TraceRecord], bool]:
+        """Traces within *budget* spans, by start time (earliest first, ties by trace
+        id): their span counts, the traces that fit in that order, read in one read
+        limited to the spans they count, then the first that does not fit with what is
+        left of the budget, truncated. Spans arriving after the count can cut the trace
+        read last by id (truncated); the traces the overflow left unread are left out.
+        Second: whether the budget cut a trace or left one out. Gone traces are skipped."""
+        counts = self._span_counts(ids)
+        live = sorted((t for t in ids if t in counts), key=lambda t: (counts[t][1], t))
+        used = 0
+        k = 0
+        while k < len(live) and used + counts[live[k]][0] <= budget:
+            used += counts[live[k]][0]
+            k += 1
+        fit = live[:k]
+        by_trace, cut, _ = self._read_traces(fit, used)
+        traces = [
+            TraceRecord(trace_id=t, spans=by_trace[t], truncated=t == cut)
+            for t in fit
+            if t in by_trace
+        ]
+        if k < len(live) and budget > used:
+            tail = self._span_docs(SpanQuery(trace_ids=[live[k]]), budget - used)
+            if tail:
+                spans = [map_span_doc(d) for d in tail]
+                traces.append(TraceRecord(trace_id=live[k], spans=spans, truncated=True))
+        return traces, cut is not None or k < len(live)
 
     def _read_traces(
         self, trace_ids: list[str], max_spans: int
@@ -1639,82 +1684,6 @@ class OpenSearchTraceRetriever:
             docs.append(_ppl.to_document(row))
         return docs
 
-    def _first_session(
-        self, live: list[str], counts: dict[str, int], budget: int
-    ) -> tuple[list[TraceRecord], bool]:
-        """A first session's traces within *budget*: in start order while they fit by
-        their counts (read once), then the next one with what is left of the budget,
-        truncated; and whether the session came back whole."""
-        starts = self._trace_starts(live)
-        order = sorted(live, key=lambda t: (starts.get(t, "~"), t))
-        used = 0
-        k = 0
-        while k < len(order) and used + counts[order[k]] <= budget:
-            used += counts[order[k]]
-            k += 1
-        taken = order[:k]
-        # Read with the whole budget: spans that arrived after the count still fit it.
-        by_trace, cut, unread = self._read_traces(taken, budget) if taken else ({}, None, set())
-        traces = [
-            TraceRecord(trace_id=t, spans=by_trace[t], truncated=t == cut)
-            for t in taken
-            if t in by_trace
-        ]
-        spent = sum(len(t.spans) for t in traces)
-        overflow = cut is not None or bool(unread)
-        if not overflow and k < len(order) and budget > spent:
-            tail = self._span_docs(SpanQuery(trace_ids=[order[k]]), budget - spent)
-            if tail:
-                spans = [map_span_doc(d) for d in tail]
-                traces.append(TraceRecord(trace_id=order[k], spans=spans, truncated=True))
-        return traces, not overflow and k == len(order)
-
-    def _trace_starts(self, trace_ids: list[str]) -> dict[str, str]:
-        """The earliest span start of each trace of *trace_ids* (a sortable time key), by
-        aggregation, ``_ID_CHUNK`` ids per request."""
-        starts: dict[str, str] = {}
-        for chunk in _chunks(trace_ids):
-            if self._query_language == "dsl":
-                body = {
-                    "size": 0,
-                    "query": {"terms": {_TRACE_ID_FIELD: chunk}},
-                    "aggs": {
-                        "by_trace": {
-                            "terms": {"field": _TRACE_ID_FIELD, "size": len(chunk)},
-                            "aggs": {"first": {"min": {"field": _START_FIELD}}},
-                        }
-                    },
-                }
-                resp = self._client.search(
-                    index=self._index, body=body, ignore_unavailable=True, allow_no_indices=True
-                )
-                for b in resp.get("aggregations", {}).get("by_trace", {}).get("buckets", []):
-                    value = (b.get("first") or {}).get("value")
-                    # A trace without a start sorts last.
-                    starts[str(b["key"])] = (
-                        _ppl.time_key(_sort_value_time(int(value)))
-                        if isinstance(value, int | float)
-                        else "~"
-                    )
-                continue
-
-            def base(missing: frozenset[str], chunk: list[str] = chunk) -> str:
-                return (
-                    f"{_ppl.source(self._index)}"
-                    f" | where {_TRACE_ID_FIELD} in {_ppl.quote_list(chunk)}"
-                    f" | stats min({_ppl.field(_START_FIELD)}) as first by {_TRACE_ID_FIELD}"
-                )
-
-            rows = self._ppl_paged_aggregates(
-                base, [(_TRACE_ID_FIELD, False)], len(chunk), (), set(), missing_index_ok=True
-            )
-            for row in rows:
-                first = row.get("first")
-                starts[str(row.get(_TRACE_ID_FIELD))] = (
-                    "~" if first is None else _ppl.time_key(_ppl.iso_time(first))
-                )
-        return starts
-
     def _page_of_traces(
         self, trace_ids: list[str], max_spans: int
     ) -> tuple[list[TraceRecord], str | None]:
@@ -1727,11 +1696,12 @@ class OpenSearchTraceRetriever:
         result order the overflow left unread. A trace gone since it was found is
         skipped."""
 
-        def alone(trace_id: str) -> tuple[list[TraceRecord], str | None]:
+        def alone(trace_id: str) -> tuple[list[TraceRecord], str | None] | None:
+            # A trace read alone, up to max_spans spans (truncated when over); None, gone.
             by_trace, cut, _ = self._read_traces([trace_id], max_spans)
             spans = by_trace.get(trace_id)
             if spans is None:
-                return [], trace_id
+                return None
             return [
                 TraceRecord(trace_id=trace_id, spans=spans, truncated=cut is not None)
             ], trace_id
@@ -1741,22 +1711,29 @@ class OpenSearchTraceRetriever:
         used = 0
         up_to: str | None = None
         for trace_id in trace_ids:
-            n = counts.get(trace_id)
+            n = counts[trace_id][0] if trace_id in counts else None
             if n is not None and used + n > max_spans:
                 if fit:
                     break
-                # A first trace over the whole budget: its earliest spans, truncated.
-                return alone(trace_id)
+                # A first trace over the whole budget: its earliest spans, truncated; gone,
+                # the walk goes on.
+                one = alone(trace_id)
+                if one is not None:
+                    return one
             up_to = trace_id
-            if n is None:
+            if n is None or used + n > max_spans:
                 continue
             fit.append(trace_id)
             used += n
         by_trace, cut, unread = self._read_traces(fit, max_spans)
-        # The page ends before the first trace the overflow left unread (first: read alone).
+        # The page ends before the first trace the overflow left unread. First, it is read
+        # alone; gone, it is skipped and the page keeps the traces read.
+        while fit and fit[0] in unread:
+            one = alone(fit[0])
+            if one is not None:
+                return one
+            fit = fit[1:]
         at = next((i for i, t in enumerate(fit) if t in unread), None)
-        if at == 0:
-            return alone(fit[0])
         if at is not None:
             fit = fit[:at]
             up_to = fit[-1]
@@ -1931,34 +1908,10 @@ class OpenSearchTraceRetriever:
             trace_ids = trace_ids[:max_traces]
         if not trace_ids:
             return None
-        # Its traces earliest first while they fit by their span counts, as a session page.
-        counts = self._span_counts(trace_ids)
-        live = [t for t in trace_ids if t in counts]
-        used = 0
-        fit: list[str] = []
-        for trace_id in live:
-            if used + counts[trace_id] > size:
-                break
-            fit.append(trace_id)
-            used += counts[trace_id]
-        if not fit and live:
-            # The first trace alone is over the budget: its earliest spans.
-            spans = [map_span_doc(d) for d in self._span_docs(SpanQuery(trace_ids=live[:1]), size)]
-            traces = [TraceRecord(trace_id=live[0], spans=spans, truncated=True)]
-            return SessionRecord(session_id=session_id, traces=traces, truncated=True)
-        by_trace, cut, unread = self._read_traces(fit, size)
-        traces = [
-            TraceRecord(trace_id=t, spans=by_trace[t], truncated=t == cut)
-            for t in fit
-            if t in by_trace and t not in unread
-        ]
-        if not traces and not live:
-            return None
-        return SessionRecord(
-            session_id=session_id,
-            traces=traces,
-            truncated=more or len(fit) < len(live) or cut is not None or bool(unread),
-        )
+        # Its traces fit max_spans by start time; the first that does not fit gets what is
+        # left of the budget, truncated, and the ones after it are left out.
+        traces, short = self._traces_by_start(trace_ids, size)
+        return SessionRecord(session_id=session_id, traces=traces, truncated=more or short)
 
     def _traces_in_range(self, trace_ids: list[str], range_: Range) -> set[str]:
         """The traces of *trace_ids* whose start or end is in the range, exact to the nanosecond.

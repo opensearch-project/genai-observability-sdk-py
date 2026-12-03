@@ -570,13 +570,19 @@ def _three(trace_id: str, at_ms: int, **attributes: Any) -> list[dict]:
     ]
 
 
-def _stale(r: OpenSearchTraceRetriever, monkeypatch: Any, stale: dict[str, int]) -> None:
-    """The span counts miss spans that arrived after them."""
+def _stale(
+    r: OpenSearchTraceRetriever, monkeypatch: Any, stale: dict[str, int], times: int | None = None
+) -> None:
+    """The span counts miss spans that arrived after them (the first *times* counts)."""
     real = r._span_counts
+    calls = [0]
 
-    def counts(trace_ids: list[str]) -> dict[str, int]:
+    def counts(trace_ids: list[str]) -> dict[str, tuple[int, str]]:
         found = real(trace_ids)
-        return {t: stale.get(t, n) for t, n in found.items()}
+        calls[0] += 1
+        if times is not None and calls[0] > times:
+            return found
+        return {t: (stale.get(t, n), start) for t, (n, start) in found.items()}
 
     monkeypatch.setattr(r, "_span_counts", counts)
 
@@ -639,7 +645,7 @@ def test_ut_ret_120_sessions_end_before_the_first_session_the_overflow_left_unre
         *_three("z", z_at, gen_ai__conversation__id="s-z"),
     ]
     r = OpenSearchTraceRetriever(client=dsl_fake.FakeDsl(docs), query_language="dsl")
-    _stale(r, monkeypatch, {"a": 1, "z": 1})
+    _stale(r, monkeypatch, {"a": 1, "z": 1}, times=1)
     one = r.page_sessions(**WINDOW, max_spans=3)
     two = r.page_sessions(**WINDOW, max_spans=3, cursor=one.next_cursor)
     assert [[x.session_id for x in p.sessions] for p in (one, two)] == pages
@@ -680,11 +686,9 @@ def test_ut_ret_121_gone_traces_and_sessions_are_skipped_and_the_walk_goes_on(mo
     monkeypatch.setattr(r, "_span_counts", counts_then_delete)
     assert [x.session_id for x in r.page_sessions(**WINDOW).sessions] == ["s-a"]
     r._client.docs = [*_three("x1", 500, gen_ai__conversation__id="s-x"), *_three("a1", 100)]
-    # A first trace over the budget, deleted after the count: an empty page; the next goes on.
+    # A first trace over the budget, deleted after the count: skipped, and the walk goes on.
     over = r.page_traces(**WINDOW, max_spans=2)
-    assert over.traces == [] and over.next_cursor is not None
-    nxt = r.page_traces(**WINDOW, max_spans=2, cursor=over.next_cursor)
-    assert [(t.trace_id, t.truncated) for t in nxt.traces] == [("a1", True)]
+    assert [(t.trace_id, t.truncated) for t in over.traces] == [("a1", True)]
     # Gone before the count: skipped, and the walk continues.
     monkeypatch.setattr(r, "_span_counts", real)
     counted = OpenSearchTraceRetriever(client=dsl_fake.FakeDsl(docs), query_language="dsl")
@@ -827,24 +831,28 @@ def test_ut_ret_122_a_read_whose_budget_is_filled_reads_no_more_ids():
     assert len(fake.bodies) == 1  # the second chunk of ids is not read
 
 
-def test_ut_ret_120_get_session_fits_its_traces_earliest_first_by_count(monkeypatch):
+def test_ut_ret_123_get_session_fits_its_traces_by_start_by_count(monkeypatch):
     docs = [
         *_three("o2", 200, gen_ai__conversation__id="s"),
         *_three("o1", 100, gen_ai__conversation__id="s"),
     ]
     r = OpenSearchTraceRetriever(client=dsl_fake.FakeDsl(docs), query_language="dsl")
-    # Earliest first: o1 fits 4, o2 does not.
+    # By start: o1 fits 4; o2, which does not, gets what is left (1 span), truncated.
     session = r.get_session("s", max_spans=4)
     assert session is not None
-    assert [(t.trace_id, len(t.spans)) for t in session.traces] == [("o1", 3)]
+    assert [(t.trace_id, len(t.spans), t.truncated) for t in session.traces] == [
+        ("o1", 3, False),
+        ("o2", 1, True),
+    ]
     assert session.truncated
     # The first trace alone over the budget: its earliest spans.
     alone = r.get_session("s", max_spans=2)
     assert alone is not None
     assert [(t.trace_id, len(t.spans), t.truncated) for t in alone.traces] == [("o1", 2, True)]
-    # Every trace gone after it was found: no session.
+    # Every trace gone after it was found: no traces.
     monkeypatch.setattr(r, "_span_counts", lambda ids: {})
-    assert r.get_session("s") is None
+    gone = r.get_session("s")
+    assert gone is not None and gone.traces == []
 
 
 def test_ut_ret_122_list_root_spans_reads_its_trace_ids_in_chunks_under_one_cap(monkeypatch):
@@ -887,3 +895,27 @@ def test_ut_ret_122_list_root_spans_reads_its_trace_ids_in_chunks_under_one_cap(
     monkeypatch.setattr(rt, "_MAX_ROWS", 2)
     capped = r.list_root_spans(**WINDOW, max_results=3)
     assert [x.trace_id for x in capped] == ["B"]
+
+
+def test_ut_ret_121_a_first_unread_trace_gone_by_its_own_read_is_skipped(monkeypatch):
+    docs = [*_three("a", 200), *_three("m", 100), *_three("z", 300)]
+    r = OpenSearchTraceRetriever(client=dsl_fake.FakeDsl(docs), query_language="dsl")
+    _stale(r, monkeypatch, {"a": 2, "m": 2, "z": 2})
+    real = r._read_traces
+    calls = [0]
+
+    def read_then_delete(trace_ids, max_spans):
+        calls[0] += 1
+        found = real(trace_ids, max_spans)
+        if calls[0] == 1:
+            r._client.docs = [d for d in r._client.docs if d["traceId"] != "z"]
+        return found
+
+    monkeypatch.setattr(r, "_read_traces", read_then_delete)
+    # The read fills before z (unread, first in result order); z is gone by its own read:
+    # skipped, and the page keeps the traces read.
+    page = r.page_traces(**WINDOW, max_spans=6)
+    assert [(t.trace_id, len(t.spans), t.truncated) for t in page.traces] == [
+        ("a", 3, False),
+        ("m", 3, False),
+    ]

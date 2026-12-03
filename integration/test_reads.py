@@ -815,8 +815,8 @@ def test_it_ret_055_traces_that_change_while_a_page_is_read(language, monkeypatc
         assert [t.trace_id for t in r.page_traces(**ALL, **asc).traces] == ["t1", "t3"]
         monkeypatch.setattr(r, "_candidates", real_candidates)
 
-        # t1 opens the page over the budget and is deleted after its count: an empty
-        # page, and the next one goes on with t3, over the budget too, truncated.
+        # t1 opens the page over the budget and is deleted after its count: skipped, and
+        # the walk goes on with t3, over the budget too, truncated.
         real_counts = r._span_counts
 
         def counts_then_delete(trace_ids: list[str]) -> dict[str, int]:
@@ -827,9 +827,7 @@ def test_it_ret_055_traces_that_change_while_a_page_is_read(language, monkeypatc
 
         monkeypatch.setattr(r, "_span_counts", counts_then_delete)
         page = r.page_traces(**ALL, **asc, max_spans=1)
-        assert page.traces == [] and page.next_cursor is not None
-        nxt = r.page_traces(**ALL, **asc, max_spans=1, cursor=page.next_cursor)
-        assert [(t.trace_id, len(t.spans), t.truncated) for t in nxt.traces] == [("t3", 1, True)]
+        assert [(t.trace_id, len(t.spans), t.truncated) for t in page.traces] == [("t3", 1, True)]
     finally:
         requests.delete(f"{OPENSEARCH_URL}/{index}", timeout=30)
 
