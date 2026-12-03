@@ -389,7 +389,7 @@ def test_it_auto_010_a_failing_instrumentation_logs_once_per_process(fake_instru
         sdkpy_it_instrumentors.Working().uninstrument()
 
 
-def test_it_auto_008_a_non_global_pipeline_instruments_with_its_own_provider(
+def test_it_auto_008_the_first_non_global_pipeline_instruments_with_its_own_provider(
     fake_instrumentors, service
 ):
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -403,10 +403,16 @@ def test_it_auto_008_a_non_global_pipeline_instruments_with_its_own_provider(
     import sdkpy_it_fake_llm
     import sdkpy_it_instrumentors
 
+    later_spans = InMemorySpanExporter()
+    later = register(exporter=later_spans, set_global=False, auto_instrument=True, batch=False)
     try:
         assert sdkpy_it_fake_llm.complete("hi") == "fake answer to hi"
         provider.force_flush()
+        later.force_flush()
         assert [s.name for s in own.get_finished_spans()] == ["chat fake-llm"]
+        # A later pipeline leaves the instrumentations on the live one.
+        assert later_spans.get_finished_spans() == ()
     finally:
         sdkpy_it_instrumentors.Working().uninstrument()
         provider.shutdown()
+        later.shutdown()

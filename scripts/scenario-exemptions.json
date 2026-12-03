@@ -10,7 +10,7 @@
   },
   "IT-AUTO-007": {
     "languages": ["ts"],
-    "reason": "Pending a user decision: TypeScript points the instrumentations at the newest register(); Python keeps an active instrumentor on the provider it was activated with."
+    "reason": "TypeScript AWS SDK instrumentation setting: Python discovers the botocore instrumentor like any other. The takeover after a shutdown is UT-AUTO-008."
   },
   "IT-AUTO-009": {
     "languages": ["ts"],
@@ -64,17 +64,9 @@
     "languages": ["ts"],
     "reason": "TypeScript auto-instrumentation settings: Python discovers every installed instrumentor (the AWS SDK one included) through entry points; there is no per-library default to turn off."
   },
-  "UT-AUTO-008": {
-    "languages": ["ts"],
-    "reason": "Pending a user decision: TypeScript points the instrumentations at the newest register(); Python keeps an active instrumentor on the provider it was activated with."
-  },
   "UT-AUTO-010": {
     "languages": ["ts"],
     "reason": "JavaScript module patching only: an instrumentation the application registered first."
-  },
-  "UT-AUTO-011": {
-    "languages": ["ts"],
-    "reason": "JavaScript module patching only: an instrumentation the application registers after register()."
   },
   "UT-AUTO-012": {
     "languages": ["ts"],

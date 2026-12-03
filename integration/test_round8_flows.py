@@ -39,11 +39,18 @@ def test_it_cfg_015_a_second_global_register_keeps_the_first_setup(sdk, service,
     # Spans still go through the first setup, under its service.
     (span,) = wait_for_spans(service, 1)
     assert span["name"] == "invoke_agent kept_agent"
-    # After the globals are reset, register() starts over.
-    reset_otel()
+    # After the first provider is shut down, register() replaces the setup.
+    first.shutdown()
     fresh = sdk(batch=False, service_name=other)
     assert fresh is not first
     assert trace.get_tracer_provider() is fresh
+    agent()
+    flush()
+    (replaced,) = wait_for_spans(other, 1)
+    assert replaced["name"] == "invoke_agent kept_agent"
+    # After the globals are reset, register() starts over too.
+    reset_otel()
+    assert sdk(batch=False) is not fresh
 
 
 def test_it_evl_024_an_offline_run_on_a_provider_without_span_processors_warns_once(caplog, uid):

@@ -286,10 +286,10 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | ID | Scenario |
 |---|---|
 | UT-AUTO-007 | the AWS SDK instrumentation is off by default |
-| UT-AUTO-008 | registering again does not instrument twice and follows the newest provider that turned auto-instrumentation on, a non-global pipeline included |
+| UT-AUTO-008 | the first register that turns auto-instrumentation on wins, a non-global one included: a later register does not instrument twice or repoint (a debug message), until that provider is shut down and the globals are reset |
 | UT-AUTO-009 | a failing instrumentor logs one error per process, with the error, also across concurrent or repeated calls |
 | UT-AUTO-010 | an instrumentation the application registered first keeps its patch, with one warning naming the option that turns the SDK's off |
-| UT-AUTO-011 | an instrumentation the application registers after register replaces the SDK's, so each call is traced once |
+| UT-AUTO-011 | an instrumentation the application sets up after register is not doubled: each call is traced once |
 | UT-AUTO-012 | the auto-instrument option: unset or true is the default set, other falsy values turn all off, an object picks per library |
 | UT-AUTO-013 | a module-not-found error means not installed only when it names the instrumentation package itself |
 
