@@ -989,11 +989,16 @@ def _auto_instrument(provider: TracerProvider) -> None:
     from the OTel ecosystem are discovered automatically. An instrumentor is
     activated only when the library it instruments is installed: it is
     skipped when it cannot be imported (instrumentors import their library),
-    or when its own dependency check (``BaseInstrumentor``) fails. A library
-    that is not installed is skipped quietly (DEBUG); a library installed at
-    a version the instrumentor does not support is a WARNING naming the
-    library and the required version. Only instrumentors that really
-    activated are counted.
+    or when its own dependency check (``BaseInstrumentor``) fails. The log
+    levels follow opentelemetry-instrumentation's loader: a library that is
+    not installed is skipped at DEBUG; a library installed at a version the
+    instrumentor does not support is an ERROR naming the instrumentor, the
+    required version and the installed one; an instrumentor that fails to
+    import (other than a missing module) or to instrument is an ERROR with
+    the traceback, and is skipped: register() never raises for it (OTel's
+    loader re-raises an instrument() failure). Each error is logged once per
+    instrumentor per process. Only instrumentors that really activated are
+    counted.
 
     The instrumentor distribution's ``instruments`` extra is deliberately not
     used: it can name an umbrella package the instrumentor does not need
@@ -1016,14 +1021,20 @@ def _auto_instrument(provider: TracerProvider) -> None:
 
             try:
                 instrumentor = ep.load()()
-            except ImportError as exc:
-                # The instrumentor imports its library at load time.
+            except ModuleNotFoundError as exc:
+                # The instrumentor imports its library at load time: not installed.
                 skipped.append(ep.name)
-                logger.debug("Skipped instrumentor %s: library not importable (%s)", ep.name, exc)
+                logger.debug("Skipping instrumentation %s: %s", ep.name, exc.msg)
                 continue
-            except Exception as exc:
+            except ImportError:
                 skipped.append(ep.name)
-                logger.debug("Skipped instrumentor %s: %s", ep.name, exc)
+                if first_warnings("auto-instrument", [ep.name]):
+                    logger.exception("Importing of %s failed, skipping it", ep.name)
+                continue
+            except Exception:
+                skipped.append(ep.name)
+                if first_warnings("auto-instrument", [ep.name]):
+                    logger.exception("Instrumenting of %s failed", ep.name)
                 continue
 
             if getattr(instrumentor, "is_instrumented_by_opentelemetry", False) is True:
@@ -1032,17 +1043,19 @@ def _auto_instrument(provider: TracerProvider) -> None:
                 continue
             try:
                 conflict = _instrument_one(instrumentor, provider)
-            except Exception as exc:
+            except Exception:
+                # Logged, not raised: register() must not stop the application.
                 skipped.append(ep.name)
-                logger.debug("Skipped instrumentor %s: %s", ep.name, exc)
+                if first_warnings("auto-instrument", [ep.name]):
+                    logger.exception("Instrumenting of %s failed", ep.name)
                 continue
             if conflict:
                 skipped.append(ep.name)
                 version_conflict, reason = _describe_conflict(conflict)
-                if version_conflict:
-                    logger.warning("Skipped instrumentor %s: %s", ep.name, reason)
-                else:
+                if not version_conflict:
                     logger.debug("Skipped instrumentor %s: %s", ep.name, reason)
+                elif first_warnings("auto-instrument", [ep.name]):
+                    logger.error("Skipped instrumentor %s: %s", ep.name, reason)
                 continue
             # instrument() can return without activating (its own check said no).
             if getattr(instrumentor, "is_instrumented_by_opentelemetry", True) is False:

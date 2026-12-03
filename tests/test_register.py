@@ -1251,10 +1251,24 @@ class TestAutoInstrument:
             raise ModuleNotFoundError("No module named 'google.genai'")
 
         records = self._run([_FakeEntryPoint("google_generativeai", load)], caplog)
-        assert any(
-            "google_generativeai: library not importable" in m
-            for m in self._messages(records, "DEBUG")
+        assert "Skipping instrumentation google_generativeai: No module named 'google.genai'" in (
+            self._messages(records, "DEBUG")
         )
+        assert not [
+            r
+            for r in records
+            if r.levelname in ("WARNING", "ERROR")
+            and not r.getMessage().startswith("No instrumented")
+        ]
+
+    def test_ut_auto_002_an_import_failure_other_than_a_missing_module_is_an_error(self, caplog):
+        def load():
+            raise ImportError("libc mismatch")
+
+        records = self._run([_FakeEntryPoint("binary", load)], caplog)
+        (error,) = [r for r in records if r.levelname == "ERROR"]
+        assert error.getMessage() == "Importing of binary failed, skipping it"
+        assert error.exc_info is not None  # with the traceback
 
     def test_only_real_activations_are_counted(self, caplog):
         present = _instrumentor_class(_SATISFIED)
@@ -1315,17 +1329,21 @@ class TestAutoInstrument:
         assert any("inert: not activated" in m for m in self._messages(records, "DEBUG"))
         assert self._messages(records, "WARNING")[0].startswith("No instrumented libraries found")
 
-    def test_ut_auto_003_version_conflict_is_a_warning_naming_library_and_version(self, caplog):
-        """openai 0.28 installed, instrumentor needs openai >= 1.0: WARNING, not DEBUG."""
+    def test_ut_auto_003_version_conflict_is_an_error_naming_library_and_version(self, caplog):
+        """openai 0.28 installed, instrumentor needs openai >= 1.0: ERROR, as OTel logs it."""
         cls = _instrumentor_class(["opentelemetry-api >= 999.0"])
         records = self._run([_FakeEntryPoint("openai", lambda: cls)], caplog)
         assert cls.calls == []
-        warnings_ = self._messages(records, "WARNING")
-        conflict = [m for m in warnings_ if m.startswith("Skipped instrumentor openai:")]
+        errors = self._messages(records, "ERROR")
+        conflict = [m for m in errors if m.startswith("Skipped instrumentor openai:")]
         assert len(conflict) == 1
         assert "requires opentelemetry-api >= 999.0" in conflict[0]
         assert "opentelemetry-api 1." in conflict[0]  # the installed version
-        assert not [r for r in records if r.levelname == "ERROR"]
+        assert not [
+            r
+            for r in records
+            if r.levelname == "WARNING" and not r.getMessage().startswith("No instrumented")
+        ]
 
     def test_missing_library_stays_debug(self, caplog):
         cls = _instrumentor_class(_MISSING)
@@ -1369,9 +1387,8 @@ class TestAutoInstrument:
         assert bad.calls == []
         assert any(
             m.startswith("Skipped instrumentor bad: it requires")
-            for m in self._messages(records, "WARNING")
+            for m in self._messages(records, "ERROR")
         )
-        assert not [r for r in records if r.levelname == "ERROR"]
 
     def test_non_base_instrumentor_without_dependencies_is_activated(self, caplog):
         """Entry points that only define instrument(tracer_provider=...) still activate."""
@@ -1463,7 +1480,9 @@ class TestAutoInstrumentEdges:
         eps = [_FakeEntryPoint("broken", lambda: broken)]
         with patch.object(_register_mod, "entry_points", return_value=eps):
             _register_mod._auto_instrument(MagicMock())
-        assert any("Skipped instrumentor broken: boom" in r.getMessage() for r in caplog.records)
+        (error,) = [r for r in caplog.records if r.levelname == "ERROR"]
+        assert error.getMessage() == "Instrumenting of broken failed"
+        assert error.exc_info is not None
 
     def test_ut_auto_006_instrumentor_whose_instrument_raises_is_skipped(self, caplog):
         class Raises:
@@ -1474,8 +1493,53 @@ class TestAutoInstrumentEdges:
         eps = [_FakeEntryPoint("raises", lambda: Raises)]
         with patch.object(_register_mod, "entry_points", return_value=eps):
             _register_mod._auto_instrument(MagicMock())
-        msgs = [r.getMessage() for r in caplog.records]
-        assert any("Skipped instrumentor raises: instrument failed" in m for m in msgs)
+        # Logged with the traceback, never raised: register() must not stop the app.
+        (error,) = [r for r in caplog.records if r.levelname == "ERROR"]
+        assert error.getMessage() == "Instrumenting of raises failed"
+        assert "instrument failed" in str(error.exc_info[1])
+
+
+def _unbuildable():
+    raise RuntimeError("cannot construct")
+
+
+class TestAutoInstrumentErrorsOnce:
+    def test_ut_auto_009_a_failing_instrumentor_logs_once_per_process(self, caplog):
+        import threading
+
+        class Raises:
+            def instrument(self, **kwargs):
+                raise RuntimeError("instrument failed")
+
+        def broken():
+            raise ImportError("libc mismatch")
+
+        too_old = _instrumentor_class(["opentelemetry-api >= 999.0"])
+        eps = [
+            _FakeEntryPoint("raises", lambda: Raises),
+            _FakeEntryPoint("binary", broken),
+            _FakeEntryPoint("old", lambda: too_old),
+            _FakeEntryPoint("unbuildable", lambda: _unbuildable),
+        ]
+        caplog.set_level("DEBUG")
+        with patch.object(_register_mod, "entry_points", return_value=eps):
+            _register_mod._auto_instrument(MagicMock())
+            _register_mod._auto_instrument(MagicMock())  # registered again
+            threads = [
+                threading.Thread(target=_register_mod._auto_instrument, args=(MagicMock(),))
+                for _ in range(4)
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        errors = sorted(r.getMessage() for r in caplog.records if r.levelname == "ERROR")
+        assert errors[:3] == [
+            "Importing of binary failed, skipping it",
+            "Instrumenting of raises failed",
+            "Instrumenting of unbuildable failed",
+        ]
+        assert len(errors) == 4 and errors[3].startswith("Skipped instrumentor old: it requires")
 
 
 class TestSecondRegister:

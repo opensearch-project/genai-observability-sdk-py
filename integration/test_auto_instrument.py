@@ -305,6 +305,9 @@ def fake_instrumentors(tmp_path, monkeypatch):
 
 
 def test_it_auto_003_discovered_instrumentors(sdk, service, fake_instrumentors, caplog):
+    from opensearch_genai_observability_sdk_py._internal import reset_warnings
+
+    reset_warnings()  # errors are logged once per process
     caplog.set_level(logging.DEBUG, logger="opensearch_genai_observability_sdk_py.register")
     sdk(endpoint=OTLP_HTTP_URL, auto_instrument=True, batch=False)
     log = caplog.text
@@ -312,17 +315,21 @@ def test_it_auto_003_discovered_instrumentors(sdk, service, fake_instrumentors, 
     assert "Instrumented: sdkpy_it_plain" in log
     assert "Skipped instrumentor sdkpy_it_missing_library: it requires" in log
     old = [r for r in caplog.records if "sdkpy_it_old_library" in r.getMessage()]
-    assert old and old[0].levelname == "WARNING" and "is installed" in old[0].getMessage()
-    assert "Skipped instrumentor sdkpy_it_failing: instrumentation failed" in log
+    assert old and old[0].levelname == "ERROR" and "is installed" in old[0].getMessage()
+    errors = {r.getMessage(): r for r in caplog.records if r.levelname == "ERROR"}
+    # Failures are errors with the traceback, as OTel's loader logs them; never raised.
+    assert errors["Instrumenting of sdkpy_it_failing failed"].exc_info is not None
     assert "Skipped instrumentor sdkpy_it_declining: not activated" in log
-    assert "Skipped instrumentor sdkpy_it_broken_constructor: cannot construct" in log
-    assert "Skipped instrumentor sdkpy_it_not_importable: library not importable" in log
+    assert errors["Instrumenting of sdkpy_it_broken_constructor failed"].exc_info is not None
+    # A missing module is a library that is not installed: DEBUG.
+    assert "Skipping instrumentation sdkpy_it_not_importable: No module named" in log
+    assert "sdkpy_it_not_importable" not in " ".join(errors)
     assert (
         "Skipped instrumentor sdkpy_it_any_missing: it requires sdkpy-it-any-a >= 1 or "
         "sdkpy-it-any-b >= 1, none of which is installed" in log
     )
     too_old = [r for r in caplog.records if "sdkpy_it_any_too_old" in r.getMessage()]
-    assert too_old and too_old[0].levelname == "WARNING"
+    assert too_old and too_old[0].levelname == "ERROR"
     assert "it requires pytest >= 999 or sdkpy-it-any-b >= 1, but pytest" in too_old[0].getMessage()
 
     import sdkpy_it_fake_llm
@@ -337,6 +344,46 @@ def test_it_auto_003_discovered_instrumentors(sdk, service, fake_instrumentors, 
         names = {d["name"] for d in wait_for_spans(service, 2)}
         assert names == {"invoke_agent fake_llm_agent", "chat fake-llm"}
     finally:
+        import sdkpy_it_instrumentors
+
+        sdkpy_it_instrumentors.Working().uninstrument()
+
+
+def test_it_auto_010_a_failing_instrumentation_logs_once_per_process(fake_instrumentors, caplog):
+    """Loaded again, and by two setups at once: each failure is one error."""
+    import threading
+
+    from opensearch_genai_observability_sdk_py import register
+    from opensearch_genai_observability_sdk_py._internal import reset_warnings
+
+    reset_warnings()
+    caplog.set_level(logging.DEBUG, logger="opensearch_genai_observability_sdk_py.register")
+    providers = [register(endpoint=OTLP_HTTP_URL, set_global=False, auto_instrument=True)]
+    threads = [
+        threading.Thread(
+            target=lambda: providers.append(
+                register(endpoint=OTLP_HTTP_URL, set_global=False, auto_instrument=True)
+            )
+        )
+        for _ in range(2)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    try:
+        failed = [
+            r.getMessage()
+            for r in caplog.records
+            if r.levelname == "ERROR" and r.getMessage().startswith("Instrumenting of")
+        ]
+        assert sorted(failed) == [
+            "Instrumenting of sdkpy_it_broken_constructor failed",
+            "Instrumenting of sdkpy_it_failing failed",
+        ]
+    finally:
+        for provider in providers:
+            provider.shutdown()
         import sdkpy_it_instrumentors
 
         sdkpy_it_instrumentors.Working().uninstrument()

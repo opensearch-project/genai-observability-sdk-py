@@ -36,12 +36,6 @@
     ],
     "reason": "TypeScript module patching: Python instrumentors are activated once per process and keep the provider they were given; register() does not hand them to a newer provider."
   },
-  "UT-AUTO-009": {
-    "languages": [
-      "ts"
-    ],
-    "reason": "Behavior differs: a Python instrumentor that fails to load or instrument is skipped with a debug log, not a warning. Pending a decision."
-  },
   "UT-AUTO-010": {
     "languages": [
       "ts"
@@ -161,12 +155,6 @@
       "ts"
     ],
     "reason": "TypeScript option shape only: Python's auto_instrument is a boolean (IT-AUTO-004)."
-  },
-  "IT-AUTO-010": {
-    "languages": [
-      "ts"
-    ],
-    "reason": "Behavior differs: a Python instrumentor that fails to load is skipped with a debug log (IT-AUTO-003). Pending a decision."
   },
   "IT-AUTO-011": {
     "languages": [
