@@ -317,3 +317,88 @@ def test_it_prp_004_invalid_values_are_dropped_with_a_warning_and_the_call_goes_
         "metadata must be a dict",
     ):
         assert reason in caplog.text, reason
+
+
+def test_it_prp_003_a_stream_stepped_in_copied_contexts_and_thrown_into(sdk, service, caplog):
+    """A sync stream stepped in a fresh copy of the context each time (as a thread pool
+    that copies it per call does), and an async stream thrown into: every step's span
+    reaches OpenSearch with the session, under the right parent."""
+    import asyncio
+    import contextvars
+    import logging
+
+    sdk(batch=False)
+    session = f"prp-copied-{uuid.uuid4().hex[:8]}"
+    tracer = trace.get_tracer("copied")
+
+    @propagate_attributes(session_id=session)
+    def stream():
+        with tracer.start_as_current_span("copied outer"):
+            yield 0
+        yield 1
+        tracer.start_span("copied after").end()
+        yield 2
+
+    @propagate_attributes(session_id=session)
+    async def guarded():
+        try:
+            yield 1
+        except KeyError:
+            tracer.start_span("async caught").end()
+            yield 2
+
+    caplog.set_level(logging.ERROR, logger="opentelemetry.context")
+    with tracer.start_as_current_span("copied consumer") as consumer:
+        gen = stream()
+        assert [contextvars.copy_context().run(next, gen) for _ in range(3)] == [0, 1, 2]
+
+    async def throw_in() -> int:
+        agen = guarded()
+        await agen.__anext__()
+        item = await agen.athrow(KeyError("k"))
+        await agen.aclose()
+        return item
+
+    assert asyncio.run(throw_in()) == 2
+    flush()
+    spans = {s["name"]: s for s in wait_for_spans(service, 4)}
+    for name in ("copied outer", "copied after", "async caught"):
+        assert _attrs(spans[name])["gen_ai.conversation.id"] == session, name
+    # The body's span exited in another copy of the context: the step after it goes
+    # back to the first step's parent, the consumer.
+    consumer_id = format(consumer.get_span_context().span_id, "016x")
+    assert spans["copied after"]["parentSpanId"] == consumer_id
+
+
+def test_it_prp_002_a_downstream_service_takes_only_the_keys_it_trusts(service):
+    """The receiving side's predicate drops a key, and a span's own value wins."""
+    from it_helpers import reset_otel
+
+    reset_otel()
+    provider = register(
+        endpoint=OTLP_HTTP_URL,
+        service_name=service,
+        batch=False,
+        auto_instrument=False,
+        set_global=False,
+        baggage_key_predicate=lambda key: key == "user.id",
+    )
+    try:
+        incoming = propagate.extract(
+            {"baggage": "user.id=from-caller,gen_ai.conversation.id=untrusted"}
+        )
+        token = context.attach(incoming)
+        try:
+            tracer = provider.get_tracer("downstream")
+            tracer.start_span("trusted key").end()
+            tracer.start_span("own value", attributes={"user.id": "own"}).end()
+        finally:
+            context.detach(token)
+        provider.force_flush()
+        spans = {s["name"]: s for s in wait_for_spans(service, 2)}
+        assert _attrs(spans["trusted key"]).get("user.id") == "from-caller"
+        assert "gen_ai.conversation.id" not in _attrs(spans["trusted key"])
+        assert _attrs(spans["own value"])["user.id"] == "own"
+    finally:
+        provider.shutdown()
+        reset_otel()

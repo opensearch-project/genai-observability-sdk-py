@@ -89,6 +89,9 @@ Pipfile.lock
 # poetry
 poetry.lock
 
+# uv (CI installs with `uv pip`; a local `uv run` writes a lock file)
+uv.lock
+
 # pdm
 .pdm.toml
 

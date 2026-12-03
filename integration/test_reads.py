@@ -668,3 +668,159 @@ def test_it_ret_053_cursor_pages_of_traces_and_sessions(language):
         assert len(budget.sessions) == 1 and budget.next_cursor is not None
     finally:
         requests.delete(f"{OPENSEARCH_URL}/{index}", timeout=30)
+
+
+def _delete_trace(index: str, trace_id: str) -> None:
+    requests.post(
+        f"{OPENSEARCH_URL}/{index}/_delete_by_query",
+        params={"refresh": "true"},
+        json={"query": {"term": {"traceId": trace_id}}},
+        timeout=30,
+    ).raise_for_status()
+
+
+@LANGUAGES
+def test_it_ret_053_the_default_window_is_frozen_across_pages(language):
+    """No bounds: the last 15 minutes of the first page, kept by its cursor."""
+    now = datetime.now(timezone.utc)
+    docs = []
+    for i in range(3):
+        doc = _span(f"w{i}", f"s{i}", "1Z", "1Z", gen_ai__conversation__id=f"ws{i}")
+        doc["startTime"] = doc["endTime"] = (now - timedelta(minutes=i + 1)).isoformat()
+        docs.append(doc)
+    old = _span("old", "o", "1Z", "1Z")  # 2026-03-01: outside the window
+    index = _own_index([*docs, old])
+    try:
+        r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, index=index, query_language=language)
+        assert _every_page(r.page_traces, "traces", page_size=1) == ["w0", "w1", "w2"]
+        assert _every_page(r.page_sessions, "sessions", page_size=2) == ["ws0", "ws1", "ws2"]
+    finally:
+        requests.delete(f"{OPENSEARCH_URL}/{index}", timeout=30)
+
+
+@LANGUAGES
+def test_it_ret_053_many_traces_in_one_millisecond(language):
+    index = _own_index([_span(f"m{i}", f"s{i}", "2.000Z", "3Z") for i in range(5)])
+    try:
+        r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, index=index, query_language=language)
+        for sort in [None, ("startTime", "asc")]:
+            ids = _every_page(r.page_traces, "traces", **ALL, sort=sort, page_size=1)
+            expected = [f"m{i}" for i in range(5)]
+            assert ids == (expected if sort else expected[::-1]), sort
+    finally:
+        requests.delete(f"{OPENSEARCH_URL}/{index}", timeout=30)
+
+
+@LANGUAGES
+def test_it_ret_053_session_pages_within_a_span_budget(language):
+    # Sessions newest first: c (one trace of 2 spans), b (two traces of 1), a (one of 3);
+    # and a trace without a session, which no session holds.
+    docs = [
+        _span("tc", "c1", "8Z", "8Z", gen_ai__conversation__id="c"),
+        _span("tc", "c2", "8.5Z", "8.5Z", parent="c1"),
+        _span("tb1", "b1", "6Z", "6Z", gen_ai__conversation__id="b"),
+        _span("tb2", "b2", "5Z", "5Z", gen_ai__conversation__id="b"),
+        _span("ta", "a1", "2Z", "2Z", gen_ai__conversation__id="a"),
+        _span("ta", "a2", "2.1Z", "2.1Z", parent="a1"),
+        _span("ta", "a3", "2.2Z", "2.2Z", parent="a1"),
+        _span("none", "n", "7Z", "7Z"),
+    ]
+    index = _own_index(docs)
+    try:
+        r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, index=index, query_language=language)
+
+        def page(**kw: Any) -> list[tuple[str, list[str], bool]]:
+            sessions = r.page_sessions(**ALL, page_size=10, **kw).sessions
+            return [(s.session_id, [t.trace_id for t in s.traces], s.truncated) for s in sessions]
+
+        # c fits; b's first trace is over what is left: b moves to the next page.
+        assert page(max_spans=2) == [("c", ["tc"], False)]
+        # c and b fit, a is over the budget: the page ends before it.
+        assert page(max_spans=4) == [("c", ["tc"], False), ("b", ["tb2", "tb1"], False)]
+        # The budget spent exactly by the last session: no cursor.
+        exact = r.page_sessions(**ALL, page_size=10, max_spans=7)
+        assert len(exact.sessions) == 3 and exact.next_cursor is None
+        # b opens a page with 1 span: tb1 (its earliest key by the sort) fits, then tb2
+        # does not: b is returned with tb1, truncated, and the page ends.
+        oldest_first = r.page_sessions(
+            **ALL, page_size=10, max_spans=1, session_ids=["b"], sort=("startTime", "asc")
+        )
+        assert [(s.session_id, s.truncated) for s in oldest_first.sessions] == [("b", True)]
+    finally:
+        requests.delete(f"{OPENSEARCH_URL}/{index}", timeout=30)
+
+
+@LANGUAGES
+def test_it_ret_053_more_candidates_than_one_read_places(language, monkeypatch):
+    from opensearch_genai_observability_sdk_py import retrieval
+
+    index = _own_index([_span(f"t{i}", f"s{i}", f"{i}Z", f"{i}Z") for i in range(5)])
+    monkeypatch.setattr(retrieval, "_MAX_PAGED_TRACES", 3)
+    try:
+        r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, index=index, query_language=language)
+        with pytest.raises(ValueError, match="matching traces: narrow the time range") as info:
+            r.page_sessions(**ALL)
+        assert "query_language" not in str(info.value)
+        if language == "dsl":
+            with pytest.raises(ValueError, match="query_language='ppl'"):
+                r.page_traces(**ALL)
+        else:
+            assert len(_every_page(r.page_traces, "traces", **ALL, page_size=2)) == 5
+    finally:
+        requests.delete(f"{OPENSEARCH_URL}/{index}", timeout=30)
+
+
+@LANGUAGES
+def test_it_ret_053_traces_that_change_while_a_page_is_read(language, monkeypatch):
+    """Spans deleted, or added, between the reads of a page on the real cluster."""
+    docs = [
+        _span("t1", "a", "1Z", "1Z"),
+        _span("t1", "b", "1.5Z", "1.5Z", parent="a"),
+        _span("t2", "c", "2Z", "2Z"),
+        _span("t3", "d", "3Z", "3Z"),
+        _span("t3", "e", "3.5Z", "3.5Z", parent="d"),
+    ]
+    index = _own_index(docs)
+    try:
+        r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, index=index, query_language=language)
+        asc = {"sort": ("startTime", "asc")}
+        real_counts = r._span_counts
+
+        # t2 is deleted after the candidates were read: passed over.
+        real_candidates = r._candidates
+
+        def candidates(*args: Any, **kw: Any) -> Any:
+            found = real_candidates(*args, **kw)
+            _delete_trace(index, "t2")
+            return found
+
+        monkeypatch.setattr(r, "_candidates", candidates)
+        assert [t.trace_id for t in r.page_traces(**ALL, **asc).traces] == ["t1", "t3"]
+        monkeypatch.setattr(r, "_candidates", real_candidates)
+
+        # t1 opens the page over the budget, and is deleted after its count: the page is
+        # planned again without it.
+        def counts_then_delete(trace_ids: list[str]) -> dict[str, int]:
+            counts = real_counts(trace_ids)
+            if "t1" in counts:
+                _delete_trace(index, "t1")
+            return counts
+
+        monkeypatch.setattr(r, "_span_counts", counts_then_delete)
+        page = r.page_traces(**ALL, **asc, max_spans=1)
+        assert [(t.trace_id, len(t.spans), t.truncated) for t in page.traces] == [("t3", 1, True)]
+
+        # t3 keeps growing after every count (its count stays low): the read still holds
+        # more spans than counted, so t3, the trace of the latest span, is returned
+        # truncated as the page's first trace.
+        def low_counts(trace_ids: list[str]) -> dict[str, int]:
+            counts = real_counts(trace_ids)
+            if "t3" in counts:
+                counts["t3"] = 1
+            return counts
+
+        monkeypatch.setattr(r, "_span_counts", low_counts)
+        grown = r.page_traces(**ALL, **asc)
+        assert [(t.trace_id, t.truncated) for t in grown.traces] == [("t3", True)]
+    finally:
+        requests.delete(f"{OPENSEARCH_URL}/{index}", timeout=30)
