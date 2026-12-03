@@ -220,3 +220,49 @@ def test_it_prp_002_a_forged_baggage_header_does_not_stamp_a_default_service(sdk
     flush()
     (span,) = wait_for_spans(service, 1)
     assert "user.id" not in _attrs(span) and "gen_ai.conversation.id" not in _attrs(span)
+
+
+@LANGUAGES
+def test_a_streamed_session_stamps_the_spans_each_step_starts(sdk, service, language):
+    """A streaming agent as a decorated generator (sync and async): the spans its body
+    starts carry the session; a span the consumer starts between chunks does not."""
+    import asyncio
+
+    sdk(batch=False)
+    session = f"prp-stream-{uuid.uuid4().hex[:8]}"
+    tracer = trace.get_tracer("stream")
+
+    @propagate_attributes(session_id=session, user_id="streamer")
+    def stream(question: str):
+        for i in range(2):
+            with tracer.start_as_current_span(f"chunk {i}"):
+                pass
+            yield f"{question}-{i}"
+
+    @propagate_attributes(session_id=session)
+    async def astream(question: str):
+        for i in range(2):
+            await asyncio.sleep(0)
+            with tracer.start_as_current_span(f"achunk {i}"):
+                pass
+            yield f"{question}-{i}"
+
+    for _ in stream("q"):
+        tracer.start_span("consumer").end()
+
+    async def consume() -> list[str]:
+        out = [c async for c in astream("a")]
+        early = astream("b")
+        await early.__anext__()
+        await early.aclose()  # a client that stops reading
+        return out
+
+    assert asyncio.run(consume()) == ["a-0", "a-1"]
+    flush()
+    spans = {s["name"]: s for s in wait_for_spans(service, 6)}
+    for name in ("chunk 0", "chunk 1", "achunk 0", "achunk 1"):
+        assert _attrs(spans[name])["gen_ai.conversation.id"] == session, name
+    assert _attrs(spans["chunk 1"])["user.id"] == "streamer"
+    assert "gen_ai.conversation.id" not in _attrs(spans["consumer"])
+    r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, query_language=language)
+    assert r.get_session(session) is not None
