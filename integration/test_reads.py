@@ -31,7 +31,10 @@ KEYWORD = {"type": "keyword"}
 
 
 def _at(seconds: str) -> datetime:
-    return datetime.fromisoformat(f"{DAY}{seconds}+00:00")
+    """A datetime at 10:00:0<seconds> on 2026-03-01 (UTC); ``seconds`` may have up to 6 decimals."""
+    whole, _, fraction = seconds.partition(".")
+    micros = int((fraction + "000000")[:6])
+    return datetime(2026, 3, 1, 10, 0, int(whole), micros, tzinfo=timezone.utc)
 
 
 def _span(
@@ -365,12 +368,31 @@ def test_it_ret_042_options_are_checked_before_any_request(language):
         (lambda: r.get_trace(""), "trace_id must be a non-empty string"),
         (lambda: r.list_sessions(sort=("name", "asc")), "sort must be"),
         (lambda: r.list_root_spans(since=_at("1"), from_time=_at("1")), "since"),
+        (lambda: r.list_spans(services=3), "services must be a string or a list of strings"),
+        (lambda: r.list_spans(is_root="yes"), "is_root must be a boolean"),
+        (lambda: r.list_spans(min_duration_ms=-1), "must be a number of milliseconds"),
+        (lambda: r.list_spans(min_duration_ms=5, max_duration_ms=1), "must not be greater"),
+        (lambda: r.list_spans(attributes=["x"]), "attributes must be a dict"),
+        (lambda: r.list_spans(attributes={"": 1}), "is not an attribute name"),
+        (lambda: r.list_spans(attributes={"x": None}), "must be a string, number or boolean"),
+        (lambda: r.list_spans(time_field="@timestamp"), "time_field must be"),
+        (lambda: r.list_spans(from_time="today"), "from_time must be a datetime"),
+        (lambda: r.list_traces(sort=("endTime", "up")), "sort must be"),
+        (lambda: r.get_session(""), "session_id must be a non-empty string"),
+        (lambda: r.list_sessions(max_sessions=0), "max_sessions must be a positive integer"),
     ):
         with pytest.raises(ValueError, match=message):
             call()
     bad_filter = "outside quotes" if language == "ppl" else 'needs query_language="ppl"'
     with pytest.raises(ValueError, match=bad_filter):
         r.list_spans(ppl_filter="a = 1 | head 1")
+    if language == "ppl":
+        for expression, message in (
+            ("| where ", "must be a boolean expression"),
+            (5, "ppl_filter must be a string"),
+        ):
+            with pytest.raises(ValueError, match=message):
+                r.list_spans(ppl_filter=expression)  # type: ignore[arg-type]
 
 
 @LANGUAGES

@@ -146,3 +146,56 @@ def test_it_prp_002_a_downstream_service_stamps_its_spans_from_the_baggage_heade
 
     recent = datetime.now(timezone.utc) - timedelta(minutes=10)
     assert len(r.list_traces(from_time=recent, services=BACK, session_id=SESSION)) == 2
+
+
+@LANGUAGES
+def test_it_prp_001_decorated_handlers_and_invalid_values_in_a_real_session(
+    sdk, service, language, caplog
+):
+    import asyncio
+    import logging
+
+    from opensearch_genai_observability_sdk_py._internal import reset_warnings
+
+    reset_warnings()
+    caplog.set_level(logging.WARNING)
+    sdk(batch=False)
+    session = f"prp-deco-{uuid.uuid4().hex[:8]}"
+
+    @observe(name="deco_agent", op=Op.INVOKE_AGENT)
+    def agent() -> str:
+        return "ok"
+
+    @propagate_attributes(
+        session_id=session,
+        user_id="é-not-ascii",
+        version="x" * 201,
+        metadata={"app.ok": 1, "gen_ai.conversation.id": "sneaky", "": "x", "bad": [1]},
+    )
+    def sync_handler() -> str:
+        return agent()
+
+    @propagate_attributes(session_id=session, metadata="not a dict")  # type: ignore[arg-type]
+    async def async_handler() -> str:
+        await asyncio.sleep(0)
+        return agent()
+
+    assert sync_handler() == "ok"
+    assert asyncio.run(async_handler()) == "ok"
+    flush()
+    spans = wait_for_spans(service, 2)
+    for span in spans:
+        a = _attrs(span)
+        assert a["gen_ai.conversation.id"] == session
+        assert "user.id" not in a and "gen_ai.agent.version" not in a
+    assert {_attrs(s).get("app.ok") for s in spans} == {"1", None}
+    for reason in (
+        "the value must be 1 to 200 US-ASCII characters",
+        "the SDK sets this key",
+        "a metadata key must be a non-empty US-ASCII string",
+        "the value must be a string, number or boolean",
+        "metadata must be a dict",
+    ):
+        assert reason in caplog.text, reason
+    r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, query_language=language)
+    assert len(r.get_session(session).traces) == 2
