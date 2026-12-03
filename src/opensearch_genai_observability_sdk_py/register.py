@@ -159,11 +159,33 @@ SECOND_REGISTER_MESSAGE = (
 )
 
 
+#: Logged on every global register() after the first provider was shut down.
+SHUT_DOWN_REGISTER_MESSAGE = (
+    "register() was already called and its provider was shut down: the returned provider "
+    "exports nothing. Python cannot replace the global provider; use set_global=False for a "
+    "new pipeline or restart the process."
+)
+
+
 @dataclass
 class _FirstSetup:
     """The global setup of the first global register()."""
 
     provider: weakref.ref[TracerProvider]
+    shut_down: bool = False
+
+
+class _FirstSetupLifecycle(SpanProcessor):
+    """Records that the first global provider was shut down."""
+
+    def __init__(self, setup: _FirstSetup) -> None:
+        self._setup = setup
+
+    def shutdown(self) -> None:
+        self._setup.shut_down = True
+
+    def force_flush(self, timeout_millis: int = 30000) -> bool:
+        return True
 
 
 #: Logged once per process for a set_global=False register() given its own logs destination.
@@ -350,14 +372,16 @@ def register(
         timeout: Seconds per export for the exporters register() builds.
             When omitted, the exporters read ``OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT``,
             then ``OTEL_EXPORTER_OTLP_TIMEOUT``, else use 10 seconds.
-        baggage_key_predicate: More baggage keys to copy onto every span,
-            besides ``gen_ai.conversation.id``, ``user.id``,
-            ``gen_ai.agent.version`` and the metadata keys of
-            ``propagate_attributes()`` in this process (Strands Agents'
-            ``baggage_key_predicate``), for example
-            ``lambda key: key.startswith("app.")``. Every provider
-            register() builds copies those baggage entries onto spans when
-            they start.
+        baggage_key_predicate: Copy incoming W3C baggage entries onto every
+            span, for the keys this accepts (OTel's BaggageSpanProcessor
+            predicate, Strands Agents' ``baggage_key_predicate``). Off by
+            default: any caller can set baggage, so trust only keys you
+            expect from your own services, for example the ones a caller's
+            ``propagate_attributes(..., as_baggage=True)`` writes:
+            ``lambda key: key in (SESSION_ID_KEY, USER_ID_KEY,
+            "gen_ai.agent.version")``. The attributes of a
+            ``propagate_attributes()`` scope in this process are always
+            stamped. A key a span already has keeps its value.
         headers: Additional headers for the OTLP exporters register() builds
             (both signals). Over gRPC they are sent as metadata with the names
             lowercased. Merged per key over ``OTEL_EXPORTER_OTLP_HEADERS``,
@@ -417,15 +441,6 @@ def register(
         )
     """
     global _first_global
-    if set_global:
-        first = _active_first_global()
-        if first is not None:
-            # The first setup stays: nothing new is built, exported or instrumented.
-            if first_warnings("register", ["second-global-register"]):
-                logger.warning(SECOND_REGISTER_MESSAGE)
-            return first
-        # A side pipeline (set_global=False) leaves the process defaults alone.
-        set_agent_defaults(agent_name, agent_version)
     if timeout is not None and (
         isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout <= 0
     ):
@@ -441,6 +456,24 @@ def register(
     sigv4_opts = _sigv4_options(sigv4)
     if compression is not None:
         _normalize_compression(compression, "compression=")
+
+    if set_global:
+        first = _active_first_global()
+        if first is not None:
+            # A second call is checked like a first one: a configuration error raises.
+            if exporter is None:
+                _resolve_signal("traces", traces_endpoint, endpoint, protocol, compression)
+            if enable_logs and log_exporter is None:
+                _resolve_signal("logs", logs_endpoint, endpoint, protocol, compression)
+            # The first setup stays: nothing new is built, exported or instrumented.
+            if _first_global is not None and _first_global.shut_down:
+                # A shut-down provider exports nothing: say so every time.
+                logger.warning(SHUT_DOWN_REGISTER_MESSAGE)
+            elif first_warnings("register", ["second-global-register"]):
+                logger.warning(SECOND_REGISTER_MESSAGE)
+            return first
+        # A side pipeline (set_global=False) leaves the process defaults alone.
+        set_agent_defaults(agent_name, agent_version)
 
     name = (
         service_name
@@ -477,7 +510,7 @@ def register(
     else:
         processor = SimpleSpanProcessor(exporter)
     provider.add_span_processor(processor)
-    # Copies propagate_attributes() / baggage entries (session, user, version) onto spans.
+    # Copies the propagate_attributes() scope (and accepted baggage, opt-in) onto spans.
     provider.add_span_processor(propagation_processor(baggage_key_predicate))
 
     # Step 5: Set as global provider
@@ -486,6 +519,7 @@ def register(
         trace.set_tracer_provider(provider)
         if trace.get_tracer_provider() is provider:
             setup = _FirstSetup(provider=weakref.ref(provider))
+            provider.add_span_processor(_FirstSetupLifecycle(setup))
             _first_global = setup
 
     # A side pipeline builds no logs pipeline: score() and evaluate() emit through

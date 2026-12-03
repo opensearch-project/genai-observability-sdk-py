@@ -25,6 +25,7 @@ from opensearch_genai_observability_sdk_py import (
     propagate_attributes,
     register,
 )
+from opensearch_genai_observability_sdk_py.propagate import PROPAGATED_KEYS
 
 SESSION = f"prp-session-{uuid.uuid4().hex[:8]}"
 FRONT = f"sdkpy-it-prp-front-{uuid.uuid4().hex[:6]}"
@@ -48,6 +49,8 @@ def session_runs() -> Iterator[None]:
         batch=False,
         auto_instrument=False,
         set_global=False,
+        # The downstream service opts in to the keys it trusts from its callers.
+        baggage_key_predicate=lambda key: key in PROPAGATED_KEYS or key == "app.channel",
     )
     back_tracer = back.get_tracer("downstream")
 
@@ -86,7 +89,11 @@ def session_runs() -> Iterator[None]:
     try:
         for question in ("first", "second"):
             with propagate_attributes(
-                session_id=SESSION, user_id="it-user", version="v9", metadata={"app.channel": "web"}
+                session_id=SESSION,
+                user_id="it-user",
+                version="v9",
+                metadata={"app.channel": "web"},
+                as_baggage=True,
             ):
                 agent(question)
         flush()
@@ -139,7 +146,7 @@ def test_it_prp_002_a_downstream_service_stamps_its_spans_from_the_baggage_heade
             "it-user",
             "v9",
         )
-        # Metadata keys are stamped where propagate_attributes() set them (this process).
+        # The downstream service accepted app.channel too.
         assert a["app.channel"] == "web"
     r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, query_language=language)
     from datetime import datetime, timedelta, timezone
@@ -199,3 +206,17 @@ def test_it_prp_001_decorated_handlers_and_invalid_values_in_a_real_session(
         assert reason in caplog.text, reason
     r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, query_language=language)
     assert len(r.get_session(session).traces) == 2
+
+
+def test_it_prp_002_a_forged_baggage_header_does_not_stamp_a_default_service(sdk, service):
+    """Any caller can send baggage: a service set up with the defaults ignores it."""
+    sdk(batch=False)
+    forged = propagate.extract({"baggage": "user.id=admin,gen_ai.conversation.id=stolen"})
+    token = context.attach(forged)
+    try:
+        trace.get_tracer("server").start_span("forged request").end()
+    finally:
+        context.detach(token)
+    flush()
+    (span,) = wait_for_spans(service, 1)
+    assert "user.id" not in _attrs(span) and "gen_ai.conversation.id" not in _attrs(span)

@@ -15,14 +15,13 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opensearch_genai_observability_sdk_py import propagate_attributes, register
 from opensearch_genai_observability_sdk_py.propagate import (
     PROPAGATED_KEYS,
-    baggage_key_predicate,
-    reset_propagation,
+    SESSION_ID_KEY,
+    USER_ID_KEY,
 )
 
 
 @pytest.fixture()
 def spans():
-    reset_propagation()
     exporter = InMemorySpanExporter()
     provider = register(
         exporter=exporter,
@@ -134,7 +133,7 @@ def test_ut_prp_004_invalid_values_and_sdk_keys_are_dropped_with_a_warning_once(
         propagate_attributes()("nope")  # type: ignore[arg-type]
 
 
-def test_ut_prp_005_baggage_set_directly_is_stamped_the_same(spans):
+def test_ut_prp_005_baggage_is_stamped_only_for_the_keys_the_predicate_accepts(spans):
     _, start_end, attrs = spans
     ctx = baggage.set_baggage("gen_ai.conversation.id", "direct")
     ctx = baggage.set_baggage("app.flag", "on", context=ctx)
@@ -145,31 +144,85 @@ def test_ut_prp_005_baggage_set_directly_is_stamped_the_same(spans):
     finally:
         context.detach(token)
     a = attrs("direct")
-    assert (a["gen_ai.conversation.id"], a["app.flag"]) == ("direct", "on")
-    assert "other.key" not in a
+    # This provider's predicate accepts app.* only.
+    assert a["app.flag"] == "on"
+    assert "gen_ai.conversation.id" not in a and "other.key" not in a
     assert PROPAGATED_KEYS == ("gen_ai.conversation.id", "user.id", "gen_ai.agent.version")
-    assert baggage_key_predicate()("other.key") is False
 
 
-def test_ut_prp_006_the_attributes_cross_services_in_the_w3c_baggage_header(spans):
-    provider, start_end, attrs = spans
+def _downstream(**options):
+    receiving = InMemorySpanExporter()
+    provider = register(
+        exporter=receiving, batch=False, set_global=False, auto_instrument=False, **options
+    )
+    return provider, receiving
+
+
+def test_ut_prp_006_with_as_baggage_the_attributes_cross_to_a_service_that_accepts_them(spans):
+    provider, _, _ = spans
     headers: dict[str, str] = {}
-    with propagate_attributes(session_id="conv-x", user_id="u-x"):
+    with propagate_attributes(session_id="conv-x", user_id="u-x", as_baggage=True):
         with provider.get_tracer("client").start_as_current_span("client"):
             propagate.inject(headers)
     assert "gen_ai.conversation.id=conv-x" in headers["baggage"]
+    downstream, receiving = _downstream(
+        baggage_key_predicate=lambda key: key in (SESSION_ID_KEY, USER_ID_KEY)
+    )
     # The receiving service extracts the context from the request headers.
     incoming = propagate.extract(headers)
     token = context.attach(incoming)
     try:
-        start_end("server")
+        downstream.get_tracer("server").start_span("server").end()
     finally:
         context.detach(token)
-    assert (attrs("server")["gen_ai.conversation.id"], attrs("server")["user.id"]) == (
+    (server,) = receiving.get_finished_spans()
+    assert (server.attributes["gen_ai.conversation.id"], server.attributes["user.id"]) == (
         "conv-x",
         "u-x",
     )
     assert trace.get_current_span(incoming).get_span_context().is_remote
+    downstream.shutdown()
+
+
+def test_ut_prp_007_by_default_attributes_stay_in_process_and_baggage_cannot_set_them(spans):
+    provider, _, attrs = spans
+    headers: dict[str, str] = {}
+    with propagate_attributes(session_id="conv-local", user_id="u-local"):
+        with provider.get_tracer("t").start_as_current_span("local"):
+            propagate.inject(headers)
+    assert (attrs("local")["gen_ai.conversation.id"], attrs("local")["user.id"]) == (
+        "conv-local",
+        "u-local",
+    )
+    assert "baggage" not in headers
+    # A forged header reaches a service set up with the defaults: nothing is stamped.
+    downstream, receiving = _downstream()
+    forged = propagate.extract({"baggage": "user.id=admin,gen_ai.conversation.id=stolen"})
+    token = context.attach(forged)
+    try:
+        downstream.get_tracer("server").start_span("server").end()
+    finally:
+        context.detach(token)
+    (server,) = receiving.get_finished_spans()
+    assert "user.id" not in server.attributes
+    assert "gen_ai.conversation.id" not in server.attributes
+    downstream.shutdown()
+
+
+def test_ut_prp_008_a_key_the_span_has_when_it_starts_keeps_its_value(spans):
+    provider, _, attrs = spans
+    tracer = provider.get_tracer("t")
+    with propagate_attributes(user_id="propagated", metadata={"app.tier": "gold"}):
+        tracer.start_span("own", attributes={"user.id": "own-user", "app.tier": "own-tier"}).end()
+        tracer.start_span("plain").end()
+    token = context.attach(baggage.set_baggage("app.flag", "from-baggage"))
+    try:
+        tracer.start_span("own-flag", attributes={"app.flag": "own-flag"}).end()
+    finally:
+        context.detach(token)
+    assert (attrs("own")["user.id"], attrs("own")["app.tier"]) == ("own-user", "own-tier")
+    assert (attrs("plain")["user.id"], attrs("plain")["app.tier"]) == ("propagated", "gold")
+    assert attrs("own-flag")["app.flag"] == "own-flag"
 
 
 def test_a_decorated_generator_stamps_spans_its_body_starts_not_the_consumers(spans):

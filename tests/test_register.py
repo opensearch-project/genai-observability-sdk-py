@@ -1638,19 +1638,24 @@ class TestSecondRegister:
         _register_mod.register(log_exporter=_in_memory_log_exporter(), **options)
         assert _register_mod._logs.get_logger_provider() is not first_logs
 
-    def test_ut_reg_042_after_shutdown_a_global_register_still_returns_the_first_provider(
+    def test_after_shutdown_a_global_register_warns_every_time_and_returns_it(
         self, no_globals, caplog
     ):
         from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
         caplog.set_level("WARNING")
         first = _register_mod.register(exporter=InMemorySpanExporter(), auto_instrument=False)
+        assert first.force_flush() is True
         first.shutdown()
-        # OpenTelemetry Python cannot replace a global provider: nothing new is built.
-        again = _register_mod.register(exporter=InMemorySpanExporter(), auto_instrument=False)
-        assert again is first
+        # OpenTelemetry Python cannot replace a global provider: nothing new is built,
+        # and every call says the provider it returns is shut down.
+        for _ in range(2):
+            again = _register_mod.register(exporter=InMemorySpanExporter(), auto_instrument=False)
+            assert again is first
         assert _register_mod.trace.get_tracer_provider() is first
-        assert caplog.text.count(_register_mod.SECOND_REGISTER_MESSAGE) == 1
+        assert caplog.text.count(_register_mod.SHUT_DOWN_REGISTER_MESSAGE) == 2
+        assert _register_mod.SECOND_REGISTER_MESSAGE not in caplog.text
+        assert "shut down" in _register_mod.SHUT_DOWN_REGISTER_MESSAGE
         # A set_global=False pipeline still works.
         spans = InMemorySpanExporter()
         side = _register_mod.register(
@@ -1659,6 +1664,27 @@ class TestSecondRegister:
         side.get_tracer("t").start_span("side").end()
         assert [x.name for x in spans.get_finished_spans()] == ["side"]
         side.shutdown()
+
+    @pytest.mark.parametrize(
+        ("options", "error"),
+        [
+            ({"timeout": 0}, "timeout must be a number of seconds"),
+            ({"endpoint": "http://h:4318/v1/traces"}, "is the OTLP base URL"),
+            ({"traces_endpoint": "http://t:4318/v1/traces"}, "logs_endpoint"),
+            ({"compression": "zip"}, "compression"),
+            ({"sigv4": {"bogus": "x"}}, "sigv4"),
+            ({"endpoint": "grpc://h:4317", "protocol": "http"}, "onflicting protocol"),
+        ],
+    )
+    def test_ut_reg_044_a_second_global_register_with_invalid_options_raises(
+        self, no_globals, options, error
+    ):
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+        first = _register_mod.register(exporter=InMemorySpanExporter(), auto_instrument=False)
+        with pytest.raises(ValueError, match=error):
+            _register_mod.register(auto_instrument=False, **options)
+        assert _register_mod.register(auto_instrument=False) is first
 
 
 class TestInstrumentationFirstWins:
@@ -1954,7 +1980,7 @@ class TestDisabledInstrumentations:
         instrument.assert_not_called()
 
 
-def test_ut_reg_044_headers_that_differ_only_in_case_merge_into_one_later_wins(monkeypatch):
+def test_headers_that_differ_only_in_case_merge_into_one_later_wins(monkeypatch):
     from opensearch_genai_observability_sdk_py._internal import merged_otlp_headers
 
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "x-tenant=general,x-env=1")

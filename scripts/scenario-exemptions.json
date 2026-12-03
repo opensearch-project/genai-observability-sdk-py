@@ -108,6 +108,10 @@
     "languages": ["ts"],
     "reason": "JavaScript async context only: Python context variables follow awaits natively."
   },
+  "UT-REG-045": {
+    "languages": ["ts"],
+    "reason": "OTel Python has no public way to replace the global provider: after shutdown(), a global register() returns the first provider and warns every time that it is shut down."
+  },
   "UT-RET-061": {
     "languages": ["ts"],
     "reason": "Python's AWS credential library (botocore) is a required dependency, so it cannot be missing."

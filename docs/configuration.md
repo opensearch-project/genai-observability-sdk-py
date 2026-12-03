@@ -204,7 +204,7 @@ An OpenSearch Serverless collection that is scaling up can take longer than 10 s
 
 ## Propagated attributes
 
-`propagate_attributes(session_id=, user_id=, version=, metadata=)` stamps `gen_ai.conversation.id`, `user.id`, `gen_ai.agent.version` and the metadata keys on every span started inside it (see the [API reference](api-reference.md#propagate_attributes)). They travel as OpenTelemetry baggage; `register()` adds the span processor that copies them onto spans. To copy more baggage keys (for example ones another library sets), pass `register(baggage_key_predicate=lambda key: key.startswith("app."))`. The global propagator is OpenTelemetry's default (`OTEL_PROPAGATORS`, `tracecontext,baggage`); removing `baggage` from it stops the attributes from reaching downstream services.
+`propagate_attributes(session_id=, user_id=, version=, metadata=)` stamps `gen_ai.conversation.id`, `user.id`, `gen_ai.agent.version` and the metadata keys on every span started inside it, in this process (see the [API reference](api-reference.md#propagate_attributes)); `register()` adds the span processor that copies them onto spans. With `as_baggage=True` they also travel as W3C baggage to the services the application calls. A service copies incoming baggage onto its spans only for the keys it accepts: `register(baggage_key_predicate=lambda key: key in ("gen_ai.conversation.id", "user.id"))`. By default it accepts none, because any caller can set baggage.
 
 ## Ingestion pipelines
 

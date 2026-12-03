@@ -10,7 +10,7 @@ listed here has no test, or a test names an id that is not listed.
 |---|---|
 | UT-RET-001 | SigV4 signs every request with the region, service and credentials given |
 | UT-RET-002 | SigV4 shorthand signs with the default credential chain, in AWS_DEFAULT_REGION, else AWS_REGION |
-| UT-RET-003 | the SigV4 service is aoss for a *.aoss.amazonaws.com host, else es |
+| UT-RET-003 | the SigV4 service is aoss for a *.aoss.amazonaws.com or *.aoss-fips.amazonaws.com host, else es |
 | UT-RET-004 | SigV4 without a region fails at construction with the shared message |
 | UT-RET-005 | SigV4 when the default chain finds no credentials fails with the shared message |
 | UT-RET-006 | requestTimeout, maxRetries and clientOptions reach the client |
@@ -498,8 +498,8 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | UT-PRP-002 | nested scopes: the inner call overrides the keys it sets; spans outside get nothing |
 | UT-PRP-003 | the scope follows across await, and the call returns what the function returns |
 | UT-PRP-004 | invalid values and SDK keys in metadata are dropped with a warning once per key and reason; the call never throws for them |
-| UT-PRP-005 | baggage set directly is stamped the same; other baggage keys only when the key predicate accepts them |
-| UT-PRP-006 | the attributes cross services in the W3C baggage header |
+| UT-PRP-005 | baggage set directly is stamped only for the keys the opted-in baggage key predicate accepts |
+| UT-PRP-006 | with as-baggage on, the attributes cross services in the W3C baggage header, to a service that accepts the keys |
 
 ## Added in round 8 (instrumentation logs, setup errors and repeated register, both SDKs)
 
@@ -523,3 +523,14 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | ID | Scenario |
 |---|---|
 | UT-AUTO-015 | the standard disabled/enabled instrumentation env vars are honored: names without the package prefix, comma-separated; disabled wins over enabled, the enabled list is an allowlist, an explicit option wins over both |
+
+## Added in round 11 (review fixes, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| UT-REG-044 | a second global register with invalid options throws, as a first one does |
+| UT-REG-045 | after the first setup is shut down, the next register is a first one: a new provider that becomes the global, without a warning |
+| UT-RET-092 | a credential chain failure other than finding no credentials (an expired SSO token, AccessDenied, an IMDS timeout) keeps its own message |
+| UT-RET-093 | a PPL filter honors escaped and doubled quotes, so a pipe after an escaped quote is still rejected; an unterminated quote is rejected |
+| UT-PRP-007 | by default propagated attributes stay in-process (no baggage header), and incoming baggage cannot set user, session or version attributes |
+| UT-PRP-008 | a key a span already has when it starts keeps its value, against propagated attributes and accepted baggage |

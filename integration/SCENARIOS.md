@@ -308,7 +308,7 @@ Against the security-enabled OpenSearch (`opensearch-secure`), over real TLS, in
 | ID | Scenario |
 |---|---|
 | IT-PRP-001 | after propagate attributes, every span of a session (agent, tool and LLM) carries the session, user, version and metadata in OpenSearch, and get session returns its traces |
-| IT-PRP-002 | a downstream service stamps its spans from the W3C baggage header, and list traces finds them by service and session |
+| IT-PRP-002 | with as-baggage on, a downstream service that opts in to the keys stamps its spans from the W3C baggage header, and list traces finds them by service and session |
 
 ## Added in round 8 (instrumentation logs, setup errors and repeated register, both SDKs)
 

@@ -1,14 +1,15 @@
 # Copyright OpenSearch Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Attributes carried to every span started in a scope, on OpenTelemetry baggage.
+"""Attributes carried to every span started in a scope: the shape of Langfuse's
+``propagate_attributes``.
 
-The shape of Langfuse's ``propagate_attributes``, the mechanism of Strands
-Agents: baggage entries copied onto spans by a ``BaggageSpanProcessor``, which
-``register()`` installs. Baggage crosses services in the W3C ``baggage``
-header when the application propagates context, so a downstream service's
-spans get the attributes too. The same keys, limits and messages as the
-TypeScript SDK's ``propagateAttributes()``.
+In-process the attributes ride on an OpenTelemetry context value that the span
+processor register() installs reads. With ``as_baggage=True`` they are also
+written to W3C baggage, so a downstream service that opts in
+(``register(baggage_key_predicate=...)``) stamps its spans too. Incoming baggage
+is not trusted by default: any caller can set it. The same keys, limits,
+options and messages as the TypeScript SDK's ``propagateAttributes()``.
 """
 
 from __future__ import annotations
@@ -16,11 +17,11 @@ from __future__ import annotations
 import functools
 import inspect
 import logging
-import threading
 from collections.abc import Callable
 from typing import Any, TypeVar
 
 from opentelemetry import baggage, context
+from opentelemetry.sdk.trace import SpanProcessor
 
 from opensearch_genai_observability_sdk_py._internal import AGENT_VERSION_KEY, first_warnings
 
@@ -36,17 +37,16 @@ PROPAGATED_KEYS: tuple[str, ...] = (SESSION_ID_KEY, USER_ID_KEY, AGENT_VERSION_K
 # The longest value propagated (Langfuse's limit); values and keys are US-ASCII.
 MAX_VALUE_LENGTH = 200
 
-# Metadata keys propagate_attributes() set in this process: copied onto spans too.
-_metadata_keys: set[str] = set()
-_metadata_lock = threading.Lock()
+# The context value propagate_attributes() sets: the attributes of the scope.
+_ATTRIBUTES_KEY = context.create_key("opensearch-genai-observability-sdk propagated attributes")
 
 F = TypeVar("F", bound=Callable[..., Any])
 
 
-def reset_propagation() -> None:
-    """For tests: forget the metadata keys set in this process."""
-    with _metadata_lock:
-        _metadata_keys.clear()
+def _scope_attributes(ctx: context.Context) -> dict[str, str]:
+    """The attributes of the propagate_attributes() scope of *ctx* (a copy)."""
+    value = ctx.get(_ATTRIBUTES_KEY)
+    return dict(value) if isinstance(value, dict) else {}
 
 
 def _drop(key: str, reason: str) -> None:
@@ -100,8 +100,6 @@ def _entries(session_id: Any, user_id: Any, version: Any, metadata: Any) -> list
         else:
             text = _value_of(key, value)
             if text is not None:
-                with _metadata_lock:
-                    _metadata_keys.add(key)
                 entries.append((key, text))
     return entries
 
@@ -130,13 +128,18 @@ class propagate_attributes:  # noqa: N801 - used like a function, as Langfuse's
     boolean) and metadata keys the SDK sets are dropped with a warning once
     per key and reason; the call never raises for them.
 
-    The attributes ride on OpenTelemetry baggage, so a service that receives
-    the W3C ``baggage`` header stamps its spans too: ``register()`` copies
-    ``gen_ai.conversation.id``, ``user.id`` and ``gen_ai.agent.version`` from
-    baggage, and the metadata keys set in its own process (see
-    ``register(baggage_key_predicate=...)`` for others). Baggage is sent to
-    every service the application calls with context propagation on: do not
-    put secrets in it.
+    A key a span already has when it starts (set by its own code or
+    instrumentation) keeps its value.
+
+    In-process the attributes ride on the OpenTelemetry context, never on the
+    wire. With ``as_baggage=True`` they are also written to W3C baggage,
+    which crosses to every service the application calls with context
+    propagation on (do not put secrets in it); a receiving service stamps
+    them only when it opts in with ``register(baggage_key_predicate=...)``.
+    Incoming baggage is not copied by default, because any caller can set it
+    (it would let a client forge ``user.id`` or ``gen_ai.conversation.id``),
+    as Langfuse (``as_baggage=False`` by default) and Strands Agents (an
+    explicit baggage processor) do.
     """
 
     def __init__(
@@ -146,14 +149,21 @@ class propagate_attributes:  # noqa: N801 - used like a function, as Langfuse's
         user_id: str | None = None,
         version: str | None = None,
         metadata: dict[str, str | int | float | bool] | None = None,
+        as_baggage: bool = False,
     ) -> None:
         self._options = (session_id, user_id, version, metadata)
+        self._as_baggage = as_baggage is True
         self._tokens: list[Any] = []
 
     def _context(self) -> context.Context:
-        ctx = context.get_current()
-        for key, value in _entries(*self._options):
-            ctx = baggage.set_baggage(key, value, context=ctx)
+        current = context.get_current()
+        entries = _entries(*self._options)
+        attributes = _scope_attributes(current)
+        attributes.update(entries)
+        ctx = context.set_value(_ATTRIBUTES_KEY, attributes, current)
+        if self._as_baggage:
+            for key, value in entries:
+                ctx = baggage.set_baggage(key, value, context=ctx)
         return ctx
 
     def __enter__(self) -> propagate_attributes:
@@ -261,31 +271,44 @@ class propagate_attributes:  # noqa: N801 - used like a function, as Langfuse's
         }
 
 
-def baggage_key_predicate(extra: Callable[[str], bool] | None = None) -> Callable[[str], bool]:
-    """The baggage keys copied onto spans: the SDK's keys, the metadata keys set with
-    propagate_attributes() in this process, and those *extra* accepts."""
+class _PropagatedAttributesProcessor(SpanProcessor):
+    """The span processor register() installs.
 
-    def accept(key: str) -> bool:
-        if key in PROPAGATED_KEYS:
-            return True
-        with _metadata_lock:
-            if key in _metadata_keys:
-                return True
-        return bool(extra(key)) if extra is not None else False
+    Copies the attributes of the propagate_attributes() scope onto every span
+    when it starts and, when *baggage_key_predicate* is given (opt-in), the
+    incoming baggage entries it accepts. A key the span already has, set when
+    it was started, is left as is; in-process attributes win over baggage.
+    """
 
-    return accept
+    def __init__(self, baggage_key_predicate: Callable[[str], bool] | None = None) -> None:
+        self._predicate = baggage_key_predicate
+
+    def on_start(self, span: Any, parent_context: context.Context | None = None) -> None:
+        own = set(span.attributes or {})
+        found: dict[str, Any] = {}
+        if self._predicate is not None:
+            for key, value in baggage.get_all(parent_context).items():
+                if self._predicate(key):
+                    found[key] = value
+        found.update(
+            _scope_attributes(
+                parent_context if parent_context is not None else context.get_current()
+            )
+        )
+        for key, value in found.items():
+            if key not in own:
+                span.set_attribute(key, value)
+
+    def on_end(self, span: Any) -> None:
+        return None
+
+    def shutdown(self) -> None:
+        return None
+
+    def force_flush(self, timeout_millis: int = 30000) -> bool:
+        return True
 
 
-def propagation_processor(extra: Callable[[str], bool] | None = None) -> Any:
-    """The span processor register() installs: copies the propagated baggage entries onto
-    every span when it starts."""
-    from opentelemetry.processor.baggage import BaggageSpanProcessor
-
-    class _BaggageProcessor(BaggageSpanProcessor):  # type: ignore[misc]
-        # It holds nothing to flush. Before opentelemetry-sdk 1.39 the base
-        # force_flush() returned None, so TracerProvider.force_flush() reported
-        # a failure for every provider register() built.
-        def force_flush(self, timeout_millis: int = 30000) -> bool:
-            return True
-
-    return _BaggageProcessor(baggage_key_predicate(extra))
+def propagation_processor(baggage_key_predicate: Callable[[str], bool] | None = None) -> Any:
+    """The span processor register() installs (see ``_PropagatedAttributesProcessor``)."""
+    return _PropagatedAttributesProcessor(baggage_key_predicate)
