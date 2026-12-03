@@ -685,6 +685,7 @@ class TestPackage:
                 "Op",
                 "enrich",
                 "mark_agent_root",
+                "propagate_attributes",
                 "score",
                 "Benchmark",
                 "BenchmarkCase",

@@ -123,6 +123,7 @@ from __future__ import annotations
 import logging
 import os
 import weakref
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from importlib.metadata import entry_points
 from typing import Any, Literal
@@ -141,6 +142,7 @@ from opentelemetry.sdk.trace.export import (
 )
 
 from opensearch_genai_observability_sdk_py._internal import first_warnings, set_agent_defaults
+from opensearch_genai_observability_sdk_py.propagate import propagation_processor
 
 logger = logging.getLogger(__name__)
 
@@ -220,6 +222,7 @@ def register(
     log_exporter: Any | None = None,
     agent_name: str | None = None,
     agent_version: str | None = None,
+    baggage_key_predicate: Callable[[str], bool] | None = None,
 ) -> TracerProvider:
     """Configure the OTel tracing and evaluation-logs pipeline for OpenSearch.
 
@@ -297,6 +300,14 @@ def register(
         timeout: Seconds per export for the exporters register() builds.
             When omitted, the exporters read ``OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT``,
             then ``OTEL_EXPORTER_OTLP_TIMEOUT``, else use 10 seconds.
+        baggage_key_predicate: More baggage keys to copy onto every span,
+            besides ``gen_ai.conversation.id``, ``user.id``,
+            ``gen_ai.agent.version`` and the metadata keys of
+            ``propagate_attributes()`` in this process (Strands Agents'
+            ``baggage_key_predicate``), for example
+            ``lambda key: key.startswith("app.")``. Every provider
+            register() builds copies those baggage entries onto spans when
+            they start.
         headers: Additional headers for the OTLP exporters register() builds
             (both signals). Over gRPC they are sent as metadata with the names
             lowercased. Merged per key over ``OTEL_EXPORTER_OTLP_HEADERS``,
@@ -416,6 +427,8 @@ def register(
     else:
         processor = SimpleSpanProcessor(exporter)
     provider.add_span_processor(processor)
+    # Copies propagate_attributes() / baggage entries (session, user, version) onto spans.
+    provider.add_span_processor(propagation_processor(baggage_key_predicate))
 
     # Step 5: Set as global provider
     if set_global:

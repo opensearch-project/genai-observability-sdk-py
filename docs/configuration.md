@@ -202,6 +202,10 @@ The option names map to the clients: `headers`, `ca_certs`, `client_cert`, `clie
 
 An OpenSearch Serverless collection that is scaling up can take longer than 10 seconds to answer its first read: `OpenSearchTraceRetriever(host=aoss_host, auth="aws_sigv4", timeout=60, max_retries=5)`. With `client=`, configure the three on the client. Details: [Timeouts and retries](api-reference.md#timeouts-and-retries) in the API reference.
 
+## Propagated attributes
+
+`propagate_attributes(session_id=, user_id=, version=, metadata=)` stamps `gen_ai.conversation.id`, `user.id`, `gen_ai.agent.version` and the metadata keys on every span started inside it (see the [API reference](api-reference.md#propagate_attributes)). They travel as OpenTelemetry baggage; `register()` adds the span processor that copies them onto spans. To copy more baggage keys (for example ones another library sets), pass `register(baggage_key_predicate=lambda key: key.startswith("app."))`. The global propagator is OpenTelemetry's default (`OTEL_PROPAGATORS`, `tracecontext,baggage`); removing `baggage` from it stops the attributes from reaching downstream services.
+
 ## Ingestion pipelines
 
 **Self-hosted Data Prepper.** For OTLP/HTTP from the SDK, set `unframed_requests: true` on the source and the paths the SDK sends to: `traces_path` / `logs_path` on an `otlp` source ([setup (b)](#three-setups)), or `path:` on `otel_trace_source` / `otel_logs_source` ([setup (c)](#three-setups)). Use `ssl: false` on the source for plain `http://`, or serve TLS with a certificate the client trusts; for a private CA, point the exporters at it with `OTEL_EXPORTER_OTLP_CERTIFICATE` (or the per-signal `OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE` / `OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE`).

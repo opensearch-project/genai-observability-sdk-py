@@ -29,6 +29,8 @@ dependencies = [
     "opentelemetry-sdk>=1.38.0,<2",
     "opentelemetry-exporter-otlp-proto-http>=1.38.0,<2",
     "opentelemetry-exporter-otlp-proto-grpc>=1.38.0,<2",
+    # BaggageSpanProcessor: propagate_attributes() and baggage onto spans
+    "opentelemetry-processor-baggage>=0.59b0",
     "botocore>=1.29.0",
     # Transitive pins to force resolvers off vulnerable versions (observability-stack#241):
     # urllib3 <2.7.0 → CVE-2026-44432 (8.6 high), CVE-2026-44431 (5.9 medium)

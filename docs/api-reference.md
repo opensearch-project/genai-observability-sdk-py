@@ -7,6 +7,7 @@ One section per public API of `opensearch-genai-observability-sdk-py`, in this o
 - [`Op`](#op)
 - [`enrich()`](#enrich)
 - [`mark_agent_root()`](#mark_agent_root)
+- [`propagate_attributes()`](#propagate_attributes)
 - [`score()`](#score)
 - [`evaluate()`](#evaluate)
 - [`Benchmark`](#benchmark)
@@ -66,6 +67,7 @@ All parameters are keyword-only. How the endpoint parameters resolve against eac
 | `enable_logs` | `True` | Set up the logs pipeline for evaluation events (only with `set_global=True` and no global `LoggerProvider` yet) |
 | `exporter` | `None` | Custom traces `SpanExporter`, used as-is |
 | `log_exporter` | `None` | Custom `LogRecordExporter`, used as-is |
+| `baggage_key_predicate` | `None` | More baggage keys to copy onto every span, besides `gen_ai.conversation.id`, `user.id`, `gen_ai.agent.version` and the `metadata` keys `propagate_attributes()` set in this process (see [`propagate_attributes()`](#propagate_attributes)). For example `lambda key: key.startswith("app.")` |
 
 Call `register()` once per process. A second global call (while the first one's provider is still the global one) builds nothing: no exporters, processors or instrumentation. It logs one warning per process, "register() was already called; the first setup stays active. Use set_global=False for a separate pipeline.", and returns the first `TracerProvider` unchanged. Pass `set_global=False` for a separate pipeline. Existing setups are left alone: if a global `LoggerProvider` is already configured, `register()` does not replace it and `score()` uses yours. With `set_global=False` no logs pipeline is created. The returned `TracerProvider`'s `force_flush()` and `shutdown()` also flush and shut down the logs pipeline, so `provider.force_flush()` before exit covers both signals.
 
@@ -189,6 +191,35 @@ def plan(query: str) -> str:
 ```
 
 Without the SDK, set the span attribute `derived.gen_ai.is_root` to `true` on the agent's span.
+
+## `propagate_attributes()`
+
+A context manager, and a decorator, with attributes that every span started inside it gets: the agent span, its tool and LLM spans, spans of third-party instrumentations, nested and across `await`. A decorated function returns what it returns.
+
+```python
+from opensearch_genai_observability_sdk_py import propagate_attributes
+
+with propagate_attributes(
+    session_id=conversation_id, user_id="u-42", version="v3", metadata={"app.channel": "web"}
+):
+    answer = agent(question)
+
+
+@propagate_attributes(user_id="u-42")
+async def handle(request): ...
+```
+
+| Option | Span attribute | Notes |
+|---|---|---|
+| `session_id` | `gen_ai.conversation.id` (`SESSION_ID_KEY`) | Groups the traces into a session: `retriever.get_session(session_id)` reads them |
+| `user_id` | `user.id` (`USER_ID_KEY`) | |
+| `version` | `gen_ai.agent.version` | The version of the independently versioned part of the application, such as an agent (Langfuse's `version`) |
+| `metadata` | the keys as given | Values are strings, numbers or booleans, stamped as strings (`True` as `"true"`). The three keys above cannot be set here: use the options |
+
+- **Validation.** A value must be 1 to 200 US-ASCII characters (a number or boolean is converted first), a metadata key a non-empty US-ASCII string. An invalid value or key is dropped with a warning once per key and reason, and the call goes on; only decorating something that is not a function raises `TypeError`.
+- **Scope.** An inner scope overrides the keys it sets and keeps the others. Spans started before the scope, or after it ends, do not get the attributes. The scope is a `contextvars` context, so it follows `await` and `asyncio` tasks, but not a plain `threading.Thread` or `ThreadPoolExecutor` worker.
+- **Mechanism.** The attributes ride on OpenTelemetry baggage, and `register()` adds a `BaggageSpanProcessor` (`opentelemetry-processor-baggage`) that copies them onto each span when it starts. Baggage set directly (`opentelemetry.baggage.set_baggage`, as Strands Agents' `baggage_attributes` does) is stamped the same way.
+- **Across services.** With context propagation (the W3C `traceparent` and `baggage` headers, which OTel's default propagator injects and extracts), a downstream service that also uses `register()` stamps its spans with the session, user and version. It copies the `metadata` keys only when they are set in its own process or accepted by its `register(baggage_key_predicate=...)`. Baggage goes to every service the application calls with propagation on: do not put secrets in it.
 
 ## `score()`
 
