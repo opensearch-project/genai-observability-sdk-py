@@ -462,9 +462,13 @@ def register(
         if first is not None:
             # A second call is checked like a first one: a configuration error raises.
             if exporter is None:
-                _resolve_signal("traces", traces_endpoint, endpoint, protocol, compression)
+                target = _resolve_signal("traces", traces_endpoint, endpoint, protocol, compression)
+                if sigv4_opts is not None:
+                    _require_http_for_sigv4(target, "traces")
             if enable_logs and log_exporter is None:
-                _resolve_signal("logs", logs_endpoint, endpoint, protocol, compression)
+                target = _resolve_signal("logs", logs_endpoint, endpoint, protocol, compression)
+                if sigv4_opts is not None:
+                    _require_http_for_sigv4(target, "logs")
             # The first setup stays: nothing new is built, exported or instrumented.
             if _first_global is not None and _first_global.shut_down:
                 # A shut-down provider exports nothing: say so every time.

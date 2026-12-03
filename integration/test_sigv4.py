@@ -225,3 +225,29 @@ def test_it_exp_001_signed_exporter_retries_a_503_then_a_429(sdk, service, uid, 
             assert span["traceId"] == trace_id
             assert [s for _, s in busy.seen][:3] == [503, 429, 200]
         assert signing.requests_seen and all(r.valid for r in signing.requests_seen)
+
+
+def test_it_sig_012_register_signs_in_the_region_of_the_selected_profile(
+    sdk, service, uid, collector_proxy, monkeypatch, tmp_path
+):
+    """sigv4=True with no region option or variable: the region of the profile that
+    AWS_DEFAULT_PROFILE selects in the AWS shared config file (the default profile's,
+    first in the file, does not count); a second register checks its sigv4 options."""
+    from opensearch_genai_observability_sdk_py import register
+
+    (tmp_path / "config").write_text(
+        f"[default]\nregion = eu-west-1\n[profile it]\nregion = {REGION} # the test region\n"
+    )
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "config"))  # test-only
+    monkeypatch.delenv("AWS_REGION")
+    monkeypatch.delenv("AWS_DEFAULT_REGION")
+    monkeypatch.setenv("AWS_PROFILE", "default")
+    # botocore takes AWS_DEFAULT_PROFILE first; the credentials still come from the env.
+    monkeypatch.setenv("AWS_DEFAULT_PROFILE", "it")
+    sdk(endpoint=collector_proxy.url, sigv4=True, batch=False)
+    trace_id = _send(uid)
+    (span,) = wait_for_spans(service, 1)
+    assert span["traceId"] == trace_id
+    _assert_signed(collector_proxy, "osis", {"/v1/traces", "/v1/logs"})
+    with pytest.raises(ValueError, match="sigv4= signs HTTP requests only"):
+        register(endpoint="grpc://127.0.0.1:4317", sigv4=True, auto_instrument=False)

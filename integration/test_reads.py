@@ -712,7 +712,7 @@ def test_it_ret_053_many_traces_in_one_millisecond(language):
 
 
 @LANGUAGES
-def test_it_ret_053_session_pages_within_a_span_budget(language):
+def test_it_ret_054_session_pages_within_a_span_budget(language):
     # Sessions newest first: c (one trace of 2 spans), b (two traces of 1), a (one of 3);
     # and a trace without a session, which no session holds.
     docs = [
@@ -724,6 +724,9 @@ def test_it_ret_053_session_pages_within_a_span_budget(language):
         _span("ta", "a2", "2.1Z", "2.1Z", parent="a1"),
         _span("ta", "a3", "2.2Z", "2.2Z", parent="a1"),
         _span("none", "n", "7Z", "7Z"),
+        # Two session values: x on its earliest span, b on a later one. It is x's.
+        _span("tx", "x1", "1Z", "1Z", gen_ai__conversation__id="x"),
+        _span("tx", "x2", "1.5Z", "1.5Z", parent="x1", gen_ai__conversation__id="b"),
     ]
     index = _own_index(docs)
     try:
@@ -738,8 +741,22 @@ def test_it_ret_053_session_pages_within_a_span_budget(language):
         # c and b fit, a is over the budget: the page ends before it.
         assert page(max_spans=4) == [("c", ["tc"], False), ("b", ["tb2", "tb1"], False)]
         # The budget spent exactly by the last session: no cursor.
-        exact = r.page_sessions(**ALL, page_size=10, max_spans=7)
-        assert len(exact.sessions) == 3 and exact.next_cursor is None
+        exact = r.page_sessions(**ALL, page_size=10, max_spans=9)
+        assert len(exact.sessions) == 4 and exact.next_cursor is None
+        assert [s.session_id for s in exact.sessions] == ["c", "b", "a", "x"]
+        # The budget across pages: every session once, in order.
+        assert _every_page(r.page_sessions, "sessions", **ALL, page_size=2, max_spans=3) == [
+            "c",
+            "b",
+            "a",
+            "x",
+        ]
+        # A session id filter (b's trace tx has x as its session: not b's).
+        only = r.page_sessions(**ALL, session_ids=["b", "x"], sort=("endTime", "asc"))
+        assert [(s.session_id, [t.trace_id for t in s.traces]) for s in only.sessions] == [
+            ("x", ["tx"]),
+            ("b", ["tb2", "tb1"]),
+        ]
         # b opens a page with 1 span: tb1 (its earliest key by the sort) fits, then tb2
         # does not: b is returned with tb1, truncated, and the page ends.
         oldest_first = r.page_sessions(
@@ -771,7 +788,7 @@ def test_it_ret_053_more_candidates_than_one_read_places(language, monkeypatch):
 
 
 @LANGUAGES
-def test_it_ret_053_traces_that_change_while_a_page_is_read(language, monkeypatch):
+def test_it_ret_055_traces_that_change_while_a_page_is_read(language, monkeypatch):
     """Spans deleted, or added, between the reads of a page on the real cluster."""
     docs = [
         _span("t1", "a", "1Z", "1Z"),
@@ -824,3 +841,48 @@ def test_it_ret_053_traces_that_change_while_a_page_is_read(language, monkeypatc
         assert [(t.trace_id, t.truncated) for t in grown.traces] == [("t3", True)]
     finally:
         requests.delete(f"{OPENSEARCH_URL}/{index}", timeout=30)
+
+
+@LANGUAGES
+def test_it_ret_055_trace_pages_offline_runs_and_filters_on_the_matching_spans(language):
+    docs = [
+        _span("big", "g1", "8Z", "9.9Z"),
+        *[_span("big", f"g{i}", f"8.{i}Z", "9.9Z", parent="g1") for i in range(2, 6)],
+        _span("a2", "a", "5Z", "6Z"),
+        _span("b1", "b", "3Z", "3.0004Z"),
+        # The newest traces are offline runs.
+        _span("run1", "r1", "9Z", "9Z", test__suite__run__id="run"),
+        _span("run2", "r2", "9.5Z", "9.5Z", test__suite__run__id="run"),
+    ]
+    index = _own_index(docs)
+    try:
+        r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, index=index, query_language=language)
+        # A first trace over the budget is returned truncated; the next page goes on.
+        page = r.page_traces(**ALL, max_spans=4)
+        assert [(t.trace_id, len(t.spans), t.truncated) for t in page.traces] == [("big", 4, True)]
+        nxt = r.page_traces(**ALL, max_spans=4, cursor=page.next_cursor)
+        assert [t.trace_id for t in nxt.traces] == ["a2", "b1"]
+        # Offline runs are left out, and the first page is still full.
+        assert [t.trace_id for t in r.page_traces(**ALL, page_size=2).traces] == ["big", "a2"]
+        with_runs = r.page_traces(**ALL, page_size=2, exclude_test_runs=False)
+        assert [t.trace_id for t in with_runs.traces] == ["run2", "run1"]
+        # Filters on the matching spans: a duration, and a PPL expression.
+        assert [t.trace_id for t in r.page_traces(**ALL, max_duration_ms=0.5).traces] == ["b1"]
+        if language == "ppl":
+            only = r.page_traces(**ALL, ppl_filter="`traceId` = 'a2'")
+            assert [t.trace_id for t in only.traces] == ["a2"]
+    finally:
+        requests.delete(f"{OPENSEARCH_URL}/{index}", timeout=30)
+
+
+@LANGUAGES
+def test_it_ret_056_empty_patterns_and_an_invalid_ppl_filter(language):
+    nothing = f"sdkpy-nothing-{uuid.uuid4().hex[:8]}-*"
+    r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, index=nothing, query_language=language)
+    assert r.page_traces(**ALL).traces == [] and r.page_traces(**ALL).next_cursor is None
+    assert r.page_sessions(**ALL).sessions == []
+    message = (
+        "unterminated ' quote" if language == "ppl" else 'ppl_filter needs query_language="ppl"'
+    )
+    with pytest.raises(ValueError, match=message):
+        r.page_traces(**ALL, ppl_filter="`name` = 'open")

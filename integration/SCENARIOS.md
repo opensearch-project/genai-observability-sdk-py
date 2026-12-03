@@ -257,6 +257,7 @@ TypeScript integration scenarios without an id until now. Same rules as above.
 |---|---|
 | IT-SIG-010 | the SigV4 span exporter signs gzipped bodies with headers from the environment and from code, and the span lands |
 | IT-SIG-011 | the SigV4 service is inferred from the host: aoss or es |
+| IT-SIG-012 | register with sigv4 true signs in the region of the selected profile in the AWS shared config file; a second register checks its sigv4 options |
 
 ### IT-TRC
 
@@ -356,6 +357,9 @@ Removed in round 14 (the span walk it tested is gone): IT-RET-051.
 |---|---|
 | IT-RET-052 | paging through more traces than the cluster size_limit returns each trace once, PPL as DSL, in all four sort orders |
 | IT-RET-053 | cursor pages of traces and sessions on the real cluster in both languages; a cursor of another query or a malformed one is a clear error |
+| IT-RET-054 | session pages on the real cluster: a session id filter, a trace with two session values, the span budget across pages, in both languages |
+| IT-RET-055 | trace pages on the real cluster: a first trace over the budget is returned truncated, offline runs are left out across pages, filters on the matching spans |
+| IT-RET-056 | an index pattern that matches nothing gives empty pages; an invalid PPL filter is a clear error |
 ## Python only (integrations with other Python libraries)
 
 | ID | Scenario |
