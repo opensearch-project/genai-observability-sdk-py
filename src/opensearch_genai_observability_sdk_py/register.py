@@ -1044,6 +1044,18 @@ def _instrument_one(instrumentor: Any, provider: TracerProvider) -> Any:
     return None
 
 
+def _disabled_instrumentations() -> list[str]:
+    """``OTEL_PYTHON_DISABLED_INSTRUMENTATIONS``, parsed as opentelemetry-instrumentation does.
+
+    Comma-separated entry-point names, each stripped of whitespace; ``*``
+    disables every instrumentor (``auto_instrumentation/_load.py:29, 71-85``,
+    variable defined in ``environment_variables.py:4``). OTel Python has no
+    enabled-list variable.
+    """
+    raw = os.environ.get("OTEL_PYTHON_DISABLED_INSTRUMENTATIONS", "")
+    return [name.strip() for name in raw.split(",")] if raw else []
+
+
 def _auto_instrument(provider: TracerProvider) -> None:
     """Discover and activate installed instrumentor packages.
 
@@ -1068,8 +1080,13 @@ def _auto_instrument(provider: TracerProvider) -> None:
     ``llama-index`` for one that patches ``llama-index-core``), which would
     skip it in normal LangGraph and LlamaIndex installs.
     """
+    disabled = _disabled_instrumentations()
+    if "*" in disabled:
+        logger.debug("OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=*: no library is instrumented")
+        return
     activated: list[str] = []
     skipped: list[str] = []
+    turned_off: list[str] = []  # by OTEL_PYTHON_DISABLED_INSTRUMENTATIONS
     seen_names = set()
 
     for group in _INSTRUMENTOR_GROUPS:
@@ -1080,6 +1097,10 @@ def _auto_instrument(provider: TracerProvider) -> None:
             if ep.name in seen_names:
                 continue
             seen_names.add(ep.name)
+            if ep.name in disabled:
+                turned_off.append(ep.name)
+                logger.debug("Instrumentation skipped for library %s", ep.name)
+                continue
 
             try:
                 instrumentor = ep.load()()
@@ -1139,7 +1160,7 @@ def _auto_instrument(provider: TracerProvider) -> None:
             len(skipped),
             ", ".join(skipped),
         )
-    else:
+    elif not turned_off:
         logger.warning(
             "No instrumentor packages found. Install instrumentors to auto-trace "
             "LLM calls, e.g.: pip install opentelemetry-instrumentation-openai"

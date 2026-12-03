@@ -1896,3 +1896,59 @@ def test_ut_auto_013_a_module_not_found_is_not_installed_other_load_errors_are_e
         "Importing of broken_import failed, skipping it",
         "Instrumenting of broken_load failed",
     ]
+
+
+class TestDisabledInstrumentations:
+    """OTEL_PYTHON_DISABLED_INSTRUMENTATIONS, as opentelemetry-instrumentation reads it."""
+
+    def _run(self, monkeypatch, caplog, value, names=("openai", "anthropic", "bedrock")):
+        calls: list[str] = []
+
+        def make(name):
+            class Plain:
+                def instrument(self, **kwargs):
+                    calls.append(name)
+
+            return Plain
+
+        if value is None:
+            monkeypatch.delenv("OTEL_PYTHON_DISABLED_INSTRUMENTATIONS", raising=False)
+        else:
+            monkeypatch.setenv("OTEL_PYTHON_DISABLED_INSTRUMENTATIONS", value)
+        eps = [_FakeEntryPoint(n, lambda n=n: make(n)) for n in names]
+        caplog.set_level("DEBUG")
+        with patch.object(_register_mod, "entry_points", return_value=eps):
+            _register_mod._auto_instrument(MagicMock())
+        return calls
+
+    def test_ut_auto_015_disabled_names_are_comma_separated_entry_point_names(
+        self, monkeypatch, caplog
+    ):
+        assert self._run(monkeypatch, caplog, None) == ["openai", "anthropic", "bedrock"]
+        # Whitespace around a name is ignored, as in OTel's loader.
+        assert self._run(monkeypatch, caplog, "anthropic , bedrock") == ["openai"]
+        assert "Instrumentation skipped for library anthropic" in caplog.text
+        # A name is the entry point's, not the package's.
+        caplog.clear()
+        calls = self._run(monkeypatch, caplog, "opentelemetry-instrumentation-openai")
+        assert calls == ["openai", "anthropic", "bedrock"]
+
+    def test_ut_auto_015_a_wildcard_disables_every_instrumentor_without_a_warning(
+        self, monkeypatch, caplog
+    ):
+        assert self._run(monkeypatch, caplog, "*") == []
+        assert "OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=*" in caplog.text
+        assert not [r for r in caplog.records if r.levelname == "WARNING"]
+        caplog.clear()
+        assert self._run(monkeypatch, caplog, "openai", names=("openai",)) == []
+        assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+    def test_ut_auto_015_the_explicit_option_wins(self, monkeypatch):
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+        monkeypatch.setenv("OTEL_PYTHON_DISABLED_INSTRUMENTATIONS", "")
+        with patch.object(_register_mod, "_auto_instrument") as instrument:
+            _register_mod.register(
+                exporter=InMemorySpanExporter(), set_global=False, auto_instrument=False
+            ).shutdown()
+        instrument.assert_not_called()

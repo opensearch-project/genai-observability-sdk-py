@@ -449,3 +449,25 @@ def test_it_auto_011_a_missing_dependency_is_skipped_with_a_debug_message(
         import sdkpy_it_instrumentors
 
         sdkpy_it_instrumentors.Working().uninstrument()
+
+
+def test_it_auto_012_the_disabled_instrumentations_env_var_is_honored(
+    sdk, service, fake_instrumentors, monkeypatch, caplog
+):
+    """OTEL_PYTHON_DISABLED_INSTRUMENTATIONS, as opentelemetry-instrumentation reads it."""
+    monkeypatch.setenv("OTEL_PYTHON_DISABLED_INSTRUMENTATIONS", " sdkpy_it_working ,sdkpy_it_plain")
+    caplog.set_level(logging.DEBUG, logger="opensearch_genai_observability_sdk_py.register")
+    sdk(endpoint=OTLP_HTTP_URL, auto_instrument=True, batch=False)
+    assert "Instrumentation skipped for library sdkpy_it_working" in caplog.text
+    assert "Instrumentation skipped for library sdkpy_it_plain" in caplog.text
+    import sdkpy_it_fake_llm
+
+    @observe(name="disabled_llm_agent", op=Op.INVOKE_AGENT)
+    def agent() -> str:
+        return sdkpy_it_fake_llm.complete("hi")
+
+    assert agent() == "fake answer to hi"
+    flush()
+    # The fake LLM call is not traced: only the agent span lands.
+    names = {d["name"] for d in wait_for_spans(service, 1)}
+    assert names == {"invoke_agent disabled_llm_agent"}

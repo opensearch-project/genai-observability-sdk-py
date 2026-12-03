@@ -517,3 +517,9 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | UT-REG-043 | a non-global pipeline next to another builds no logs pipeline of its own and warns once when given its own log destination; results stay on the main pipeline |
 | UT-EVL-044 | evaluate with invalid options throws at the call, before any task runs, for a sync and an async task alike |
 | UT-AUTO-014 | concurrent first register calls load one instrumentation instance: the first wins, with no warning |
+
+## Added in round 10 (standard instrumentation env vars, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| UT-AUTO-015 | the standard disabled/enabled instrumentation env vars are honored: names without the package prefix, comma-separated; disabled wins over enabled, the enabled list is an allowlist, an explicit option wins over both |

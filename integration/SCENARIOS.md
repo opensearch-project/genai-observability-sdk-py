@@ -325,6 +325,12 @@ Against the security-enabled OpenSearch (`opensearch-secure`), over real TLS, in
 | IT-TRC-007 | a function without a name is traced as "anonymous" in OpenSearch |
 | IT-EVL-025 | evaluate with invalid options throws at the call, before any task runs, also for an async task |
 
+## Added in round 10 (standard instrumentation env vars, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| IT-AUTO-012 | the standard disabled/enabled instrumentation env vars are honored, and an explicit option wins over them |
+
 ## Python only (integrations with other Python libraries)
 
 | ID | Scenario |
