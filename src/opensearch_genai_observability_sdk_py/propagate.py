@@ -17,6 +17,7 @@ from __future__ import annotations
 import functools
 import inspect
 import logging
+import threading
 from collections.abc import Callable
 from typing import Any, TypeVar
 
@@ -276,6 +277,34 @@ class propagate_attributes:  # noqa: N801 - used like a function, as Langfuse's
         }
 
 
+class _DetachFailures(logging.Filter):
+    """Counts, per thread, the context detaches OpenTelemetry reports as failed.
+
+    ``opentelemetry.context.detach`` logs "Failed to detach context" (and goes
+    on) when a token is reset in another ``contextvars.Context`` than the one
+    it was made in: a generator stepped in a fresh copy of the context each
+    time (a thread pool that copies the context per call, as Starlette's
+    ``iterate_in_threadpool`` does). The record is left as it is.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._local = threading.local()
+
+    @property
+    def count(self) -> int:
+        return getattr(self._local, "count", 0)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.getMessage() == "Failed to detach context":
+            self._local.count = self.count + 1
+        return True
+
+
+_DETACH_FAILURES = _DetachFailures()
+logging.getLogger("opentelemetry.context").addFilter(_DETACH_FAILURES)
+
+
 class _BodyContext:
     """The context each step of a scoped generator's body runs in.
 
@@ -291,16 +320,27 @@ class _BodyContext:
     def __init__(self, scope: propagate_attributes, entries: list[tuple[str, str]]) -> None:
         self._scope = scope
         self._entries = entries
+        self._first: context.Context | None = None
         self._body: context.Context | None = None
+        self._failures = 0
 
     def enter(self) -> object:
-        if self._body is None:
-            self._body = self._scope._layer(context.get_current(), self._entries)
-        return context.attach(self._body)
+        body = self._body
+        if body is None:
+            body = self._first = self._body = self._scope._layer(
+                context.get_current(), self._entries
+            )
+        self._failures = _DETACH_FAILURES.count
+        return context.attach(body)
 
     def leave(self, token: object) -> None:
         self._body = context.get_current()  # what the body left attached, if anything
         context.detach(token)  # type: ignore[arg-type]
+        if _DETACH_FAILURES.count != self._failures:
+            # A detach failed in this step (the step ran in another copy of the
+            # context than the one the body attached in): what the body left is
+            # stale, so the next steps go back to the first step's context.
+            self._body = self._first
 
 
 class _PropagatedAttributesProcessor(SpanProcessor):

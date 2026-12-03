@@ -421,3 +421,38 @@ def test_ut_prp_006_as_baggage_holds_for_decorated_functions(spans):
     asyncio.run(coro())
     in_process()
     assert seen == ["conv-d", "conv-a", None]
+
+
+def test_ut_prp_011_a_failed_detach_in_a_copied_context_goes_back_to_the_first_step(spans):
+    """Each next() in its own copy of the context (a thread pool that copies it per
+    call): the body's span exits in another copy, its detach fails, and the next
+    step's spans go back to the first step's parent instead of the ended span."""
+    import contextvars
+
+    provider, _, _ = spans
+    tracer = provider.get_tracer("t")
+
+    @propagate_attributes(session_id="copied")
+    def stream():
+        with tracer.start_as_current_span("outer"):
+            yield 0
+        yield 1
+        tracer.start_span("after").end()
+        yield 2
+
+    with tracer.start_as_current_span("consumer") as consumer:
+        gen = stream()
+        items = [contextvars.copy_context().run(next, gen) for _ in range(3)]
+    assert items == [0, 1, 2]
+    exporter = provider._active_span_processor._span_processors[0].span_exporter
+    finished = {s.name: s for s in exporter.get_finished_spans()}
+    assert finished["after"].parent.span_id == consumer.get_span_context().span_id
+    assert finished["after"].attributes["gen_ai.conversation.id"] == "copied"
+
+
+def test_other_opentelemetry_context_records_are_not_counted_as_failed_detaches():
+    from opensearch_genai_observability_sdk_py.propagate import _DETACH_FAILURES
+
+    before = _DETACH_FAILURES.count
+    logging.getLogger("opentelemetry.context").warning("something else")
+    assert _DETACH_FAILURES.count == before
