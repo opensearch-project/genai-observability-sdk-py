@@ -370,7 +370,8 @@ def test_ut_ret_111_a_page_over_the_budget_reads_counts_then_the_traces_that_fit
     # Newest first: t5 (2), t4 (2), t3 (1), t2 (1) fit; t1 does not and is left out.
     assert [t.trace_id for t in page.traces] == ["t5", "t4", "t3", "t2"]
     # One span count, then one read of the traces that fit; no read per trace.
-    assert reads == [(["t5", "t4", "t3", "t2"], 6)]
+    # (One span over the count, to see spans added since it.)
+    assert reads == [(["t5", "t4", "t3", "t2"], 7)]
 
 
 def test_ut_ret_115_ppl_pages_any_number_of_traces_with_capped_rows():
@@ -430,8 +431,8 @@ def test_ut_ret_117_page_sessions_past_the_candidate_limit_fails_clearly(make, m
     r = make()
     with pytest.raises(ValueError, match="holds more than 10000 matching traces") as info:
         r.page_sessions(**WINDOW)
-    # PPL pages traces any number: only DSL suggests reading with PPL.
-    assert ("query_language='ppl'" in str(info.value)) == (make is _dsl)
+    # The same message in both languages: PPL has the same cap here.
+    assert "query_language" not in str(info.value)
 
 
 def test_ut_ret_109_the_default_window_is_frozen_on_both_ends(monkeypatch):
@@ -470,7 +471,7 @@ def test_ut_ret_118_traces_without_a_sort_key_are_no_candidates(make):
     page = r.page_traces(sort=("endTime", "asc"), **WINDOW)
     assert [t.trace_id for t in page.traces] == ["t1"]
     if make is _ppl:
-        assert "| where isnotnull(sdk_key)" in fake.queries[0]
+        assert "| where isnotnull(sdk_raw)" in fake.queries[0]
 
 
 def test_ut_ret_109_dates_are_checked_before_the_cursor():
@@ -522,3 +523,137 @@ def test_ut_ret_113_a_session_over_the_budget_waits_for_the_next_page():
     assert [len(t.spans) for t in first.sessions[0].traces] == [1]
     after = r.page_sessions(page_size=1, max_spans=2, cursor=first.next_cursor, **WINDOW)
     assert [s.session_id for s in after.sessions] == ["b"]
+
+
+def test_ut_ret_113_session_traces_sort_on_their_time_not_its_text():
+    # "...01Z" sorts after "...01.500Z" as text, before it as a time.
+    docs = [
+        dsl_fake.span(
+            "tb", "b", f"{DAY}T10:00:01.500Z", f"{DAY}T10:00:02Z", gen_ai__conversation__id="s"
+        ),
+        dsl_fake.span(
+            "ta", "a", f"{DAY}T10:00:01Z", f"{DAY}T10:00:03Z", gen_ai__conversation__id="s"
+        ),
+    ]
+    r = OpenSearchTraceRetriever(client=dsl_fake.FakeDsl(docs), query_language="dsl")
+    (session,) = r.page_sessions(**WINDOW).sessions
+    assert [t.trace_id for t in session.traces] == ["ta", "tb"]
+
+
+def test_ut_ret_120_spans_added_since_the_count_are_not_lost(monkeypatch):
+    r = _dsl()
+    real = r._span_counts
+    calls = []
+
+    def span_counts(trace_ids):
+        calls.append(list(trace_ids))
+        counts = real(trace_ids)
+        if len(calls) == 1:
+            counts["t0"] = 1  # t0's second span is added after the first count
+        return counts
+
+    monkeypatch.setattr(r, "_span_counts", span_counts)
+    page = r.page_traces(page_size=2, max_spans=10, sort=("startTime", "asc"), **WINDOW)
+    # Counted again: t0 is returned whole.
+    assert [(t.trace_id, len(t.spans), t.truncated) for t in page.traces] == [
+        ("t0", 2, False),
+        ("t1", 1, False),
+    ]
+    assert len(calls) == 2
+
+
+def test_ut_ret_120_spans_that_keep_arriving_cut_by_the_budget_rule(monkeypatch):
+    r = _dsl()
+    real = r._span_counts
+    counted = []
+
+    def span_counts(trace_ids):
+        counted.append(list(trace_ids))
+        counts = real(trace_ids)
+        if "t1" in counts:
+            counts["t1"] = 0  # t1's span keeps arriving after every count
+        return counts
+
+    monkeypatch.setattr(r, "_span_counts", span_counts)
+    page = r.page_traces(page_size=3, max_spans=10, sort=("startTime", "asc"), **WINDOW)
+    # Counted three times; the read still hits its limit, so the page ends before t2,
+    # the trace of the latest span read: t0 and t1 are whole.
+    assert len(counted) == 3
+    assert [(t.trace_id, t.truncated) for t in page.traces] == [("t0", False), ("t1", False)]
+    nxt = r.page_traces(
+        page_size=1, max_spans=10, sort=("startTime", "asc"), cursor=page.next_cursor, **WINDOW
+    )
+    assert [t.trace_id for t in nxt.traces] == ["t2"]
+    # Opening its page, the trace of the latest span is returned truncated.
+    alone = r.page_traces(page_size=2, max_spans=10, sort=("startTime", "asc"), **WINDOW)
+    assert [(t.trace_id, t.truncated) for t in alone.traces] == [("t0", False)]
+
+
+def test_ut_ret_121_a_trace_deleted_after_its_count_is_dropped(monkeypatch):
+    r = _dsl()
+    monkeypatch.setattr(r, "_span_counts", lambda ids: {i: 99 for i in ids})
+    monkeypatch.setattr(r, "_span_docs", lambda *_args, **_kw: [])
+    # The first trace is over the budget and has no spans left: no empty trace.
+    assert r.page_traces(max_spans=5, **WINDOW).traces == []
+    assert r.page_sessions(max_spans=5, **WINDOW).sessions == []
+
+
+def test_ut_ret_109_the_first_page_reads_the_window_to_the_millisecond():
+    r = _dsl()
+    start = datetime(2026, 3, 1, 10, 0, 0, 999_600, tzinfo=timezone.utc)
+    end = datetime(2026, 3, 1, 11, 0, 0, 400, tzinfo=timezone.utc)
+    page = r.page_traces(page_size=1, from_time=start, to_time=end)
+    bounds = json.dumps(r._client.bodies[0]["query"])
+    assert "2026-03-01T10:00:00.999000Z" in bounds or "2026-03-01T10:00:00.999Z" in bounds
+    nxt = r.page_traces(page_size=1, from_time=start, to_time=end, cursor=page.next_cursor)
+    assert nxt.traces
+
+
+def test_ut_ret_113_no_cursor_after_a_last_session_that_spends_the_budget():
+    spans = [("t1", "a", "00:01.000", "00:02.000", "s")]
+    page = _dsl(spans).page_sessions(max_spans=1, **WINDOW)
+    assert [s.session_id for s in page.sessions] == ["s"]
+    assert page.next_cursor is None
+
+
+def test_ut_ret_108_ppl_keys_finer_than_a_millisecond_page_in_trace_id_order():
+    # Five traces in one millisecond whose finer fractions run against their ids.
+    spans = [(f"m{i}", "a", f"00:01.000{9 - i}00", f"00:02.000{9 - i}00", "") for i in range(5)]
+    r = _ppl(spans)
+    r._client.transport.perform_request.side_effect.sub_ms = True
+    pages = _all_pages(r, page_size=2, sort=("startTime", "asc"), **WINDOW)
+    assert pages == [["m0", "m1"], ["m2", "m3"], ["m4"]]
+
+
+def test_ut_ret_113_sessions_cut_by_the_budget_first_or_later():
+    r = _dsl()
+    # Newest first: d (t5, 2 spans), b (t4, 2): with 3 spans, b's only trace is over
+    # what is left, so b moves to the next page.
+    page = r.page_sessions(page_size=10, max_spans=3, **WINDOW)
+    assert [(s.session_id, s.truncated) for s in page.sessions] == [("d", False)]
+    assert page.next_cursor is not None
+    # a (t0: 2 spans, t1: 1) opens a page with 2 spans: t0 fits, t1 does not, so a is
+    # returned with t0, truncated, and the page ends.
+    oldest = r.page_sessions(page_size=10, max_spans=2, sort=("startTime", "asc"), **WINDOW)
+    assert [
+        (s.session_id, [t.trace_id for t in s.traces], s.truncated) for s in oldest.sessions
+    ] == [("a", ["t0"], True)]
+    assert oldest.next_cursor is not None
+
+
+def test_ut_ret_120_a_first_trace_still_growing_is_returned_truncated(monkeypatch):
+    r = _dsl()
+    real = r._span_counts
+
+    def span_counts(trace_ids):
+        counts = real(trace_ids)
+        counts["t5"] = 1  # t5's later span keeps arriving after every count
+        return counts
+
+    monkeypatch.setattr(r, "_span_counts", span_counts)
+    page = r.page_traces(page_size=2, max_spans=10, **WINDOW)
+    # Newest first, t5 opens the page and holds the latest span read: returned
+    # truncated, and the next page goes on after it.
+    assert [(t.trace_id, t.truncated) for t in page.traces] == [("t5", True)]
+    nxt = r.page_traces(page_size=1, max_spans=10, cursor=page.next_cursor, **WINDOW)
+    assert [t.trace_id for t in nxt.traces] == ["t4"]

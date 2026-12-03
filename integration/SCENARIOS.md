@@ -336,7 +336,7 @@ Against the security-enabled OpenSearch (`opensearch-secure`), over real TLS, in
 | ID | Scenario |
 |---|---|
 | IT-RET-047 | a window with more matching traces than DSL aggregates in one request: PPL pages it newest first, DSL throws a clear error |
-| IT-RET-048 | the span budget reads the page's traces in order; the trace whose own read reaches it is marked truncated |
+| IT-RET-048 | a trace over the remaining span budget moves to the next page; a first trace over the whole budget is returned truncated |
 | IT-RET-049 | list sessions finds the newest session when every span carries the session id |
 | IT-RET-050 | with a to time, roots are ordered by their newest span in the range, in both languages |
 

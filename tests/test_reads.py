@@ -380,16 +380,18 @@ class TestListTracesAndSessions:
         assert sum(len(t.spans) for t in cut[0].traces) == 1
         assert cut[0].truncated
 
-    def test_a_blank_session_id_and_a_session_gone_meanwhile_are_skipped(self, monkeypatch):
+    def test_ut_ret_121_a_blank_session_id_and_a_session_gone_meanwhile_are_skipped(
+        self, monkeypatch
+    ):
         docs = [
             span("t1", "a", f"{T}1.000Z", gen_ai__conversation__id=""),
             span("t2", "b", f"{T}2.000Z", gen_ai__conversation__id="s"),
         ]
         r = OpenSearchTraceRetriever(client=FakeDsl(docs), query_language="dsl")
         assert [s.session_id for s in r.list_sessions(**ALL_TIME)] == ["s"]
-        # The session's traces were deleted between the two reads: it has none left.
+        # The session's traces were deleted between the two reads: it is skipped.
         monkeypatch.setattr(r, "_span_docs", lambda *_: [])
-        assert [(s.session_id, s.traces) for s in r.list_sessions(**ALL_TIME)] == [("s", [])]
+        assert r.list_sessions(**ALL_TIME) == []
 
     def test_ut_ret_113_a_session_holds_its_candidate_traces(self, dsl):
         # t1 has a span at 2, in the range: it is a candidate, and its session holds it.
@@ -618,10 +620,10 @@ class TestPplReads:
         span_row = ["t1", "s1", "", "2026-03-01 10:00:01.5", None]
 
         def answer(query: str) -> dict[str, Any]:
-            if "stats min(`startTime`) as sdk_key by traceId" in query:
-                if "sdk_key < " in query:
+            if "stats min(`startTime`) as sdk_raw by traceId" in query:
+                if "sdk_key` < " in query:
                     return _rows(["sdk_key", "traceId"])
-                return _rows(["sdk_key", "traceId"], ["2026-03-01 10:00:01.5", "t1"])
+                return _rows(["sdk_key", "traceId"], ["2026-03-01 10:00:01.500", "t1"])
             if "stats count() as spans" in query:
                 if "test.suite.run.id" in query:
                     return _rows(["spans", "traceId"])  # no offline run
@@ -642,6 +644,7 @@ class TestPplReads:
         keys = _queries(client)[0]
         assert "`serviceName` in ('svc')" in keys
         assert "`startTime` >= '2026-03-01 10:00:01.000'" in keys
+        assert "| where isnotnull(sdk_raw) | eval sdk_key = substring(date_format(" in keys
         assert "sort - sdk_key, - traceId | head 2" in keys
         assert page.next_cursor is None
         # The next page starts after the cursor's key.
@@ -838,7 +841,7 @@ class TestLargeWindows:
         r = self._busy([span("newest", "n", f"{T}9.000Z", gen_ai__agent__name="needle")])
         with pytest.raises(ValueError, match="holds more than 10000 matching traces"):
             r.list_traces(**ALL_TIME, max_traces=1)
-        with pytest.raises(ValueError, match="query_language='ppl'"):
+        with pytest.raises(ValueError, match="holds more than 10000 matching traces"):
             r.list_sessions(**ALL_TIME)
         # A filter that narrows the candidates reads fine.
         assert [t.trace_id for t in r.list_traces(**ALL_TIME, agent_name="needle")] == ["newest"]

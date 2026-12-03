@@ -44,7 +44,7 @@ def _unquote(literal: str) -> str:
     return literal[1:-1].replace("''", "'").replace("\\\\", "\\")
 
 
-def _predicate(text: str, *, time_column: str | None) -> Any:
+def _predicate(text: str, *, time_column: str | None, literal: str = "_nanos") -> Any:
     """Compile a retriever keyset condition to a function of a row."""
     tokens = _TOKEN.findall(text)
     out = []
@@ -56,7 +56,7 @@ def _predicate(text: str, *, time_column: str | None) -> Any:
         if tok.startswith("'"):
             value = _unquote(tok)
             is_time = time_column and re.match(r"\d{4}-", value)
-            out.append(f"_nanos({value!r})" if is_time else repr(value))
+            out.append(f"{literal}({value!r})" if is_time else repr(value))
         elif tok == "=":
             out.append("==")
         elif tok in ("and", "or", "(", ")", "<", ">", "<=", ">="):
@@ -110,6 +110,9 @@ class FakePpl:
     ) -> None:
         # by_trace_ids: also apply a base ``traceId in (...)`` condition to span reads.
         self.by_trace_ids = by_trace_ids
+        # sub_ms: the engine aggregates times below the millisecond (the raw key keeps
+        # the finer fraction; the retriever's eval cuts it to the millisecond).
+        self.sub_ms = False
         self.errors = list(errors or [])
         self.spans = spans or []
         self.aggregates = aggregates or {}
@@ -189,16 +192,19 @@ class FakePpl:
             for tid, values in by_trace.items():
                 known = [v for v in values if v is not None]
                 if ids is None or tid in ids:
-                    key = _ms(pick(known, key=_nanos)) if known else None
-                    rows.append({column: key, "traceId": tid, "spans": len(values)})
-        after_stats = query.split(" by traceId", 1)[1]
-        if " | eval " in after_stats:
-            after_stats = after_stats.split(" | eval ", 1)[1].split(" ", 3)[-1]
-        if after_stats.startswith(" | where ") or after_stats.startswith("| where "):
-            extra = after_stats.split("| where ", 1)[1].split(" | sort ", 1)[0]
-            extra = extra.replace(" | where ", " and ")
-            keep = _predicate(extra, time_column=None)
-            rows = [r for r in rows if keep(r)]
+                    best = pick(known, key=_nanos) if known else None
+                    key = None if best is None else (_nanos(best) if self.sub_ms else _ms(best))
+                    row = {column: key, "traceId": tid, "spans": len(values)}
+                    if "| eval sdk_key = substring(date_format(" in query:
+                        # The key at the millisecond, as fixed-width text.
+                        row["sdk_key"] = None if best is None else _nanos(best)[:23]
+                    rows.append(row)
+        # Every where stage after the stats (an eval only names a column computed above).
+        after_stats = query.split(" by traceId", 1)[1].rsplit(" | sort ", 1)[0]
+        for stage in after_stats.split(" | ")[1:]:
+            if stage.startswith("where "):
+                keep = _predicate(stage[len("where ") :], time_column=None)
+                rows = [r for r in rows if keep(r)]
         sort = query.rsplit(" | sort ", 1)[1].split(" | head ", 1)[0]
         for part in reversed([p.strip() for p in sort.split(",")]):
             desc = part.startswith("- ")
