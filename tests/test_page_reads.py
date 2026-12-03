@@ -849,13 +849,12 @@ def test_ut_ret_123_get_session_fits_its_traces_by_start_by_count(monkeypatch):
     alone = r.get_session("s", max_spans=2)
     assert alone is not None
     assert [(t.trace_id, len(t.spans), t.truncated) for t in alone.traces] == [("o1", 2, True)]
-    # Every trace gone after it was found: no traces.
+    # No trace with spans: no session.
     monkeypatch.setattr(r, "_span_counts", lambda ids: {})
-    gone = r.get_session("s")
-    assert gone is not None and gone.traces == []
+    assert r.get_session("s") is None
 
 
-def test_ut_ret_122_list_root_spans_reads_its_trace_ids_in_chunks_under_one_cap(monkeypatch):
+def test_ut_ret_122_list_root_spans_reads_its_trace_ids_in_chunks(monkeypatch):
     monkeypatch.setattr(rt, "_ID_CHUNK", 1)
     columns = ["traceId", "spanId", "parentSpanId", "startTime", "attributes"]
     attrs = {"gen_ai": {"operation": {"name": "invoke_agent"}}}
@@ -891,10 +890,10 @@ def test_ut_ret_122_list_root_spans_reads_its_trace_ids_in_chunks_under_one_cap(
     assert any("traceId in ('B')" in q for q in queries) and any(
         "traceId in ('A')" in q for q in queries
     )
-    # The cap (2 rows) is reached by B's spans: A's chunk is not read.
+    # Each chunk reads up to its own cap: B's spans do not keep A's chunk from being read.
     monkeypatch.setattr(rt, "_MAX_ROWS", 2)
     capped = r.list_root_spans(**WINDOW, max_results=3)
-    assert [x.trace_id for x in capped] == ["B"]
+    assert [x.trace_id for x in capped] == ["B", "A"]
 
 
 def test_ut_ret_121_a_first_unread_trace_gone_by_its_own_read_is_skipped(monkeypatch):
@@ -919,3 +918,42 @@ def test_ut_ret_121_a_first_unread_trace_gone_by_its_own_read_is_skipped(monkeyp
         ("a", 3, False),
         ("m", 3, False),
     ]
+
+
+def test_ut_ret_123_an_overflow_in_the_fitted_read_reads_no_further(monkeypatch):
+    # By start: o1 (100), m2 (150), o2 (200); by id the read holds m2 then o1 and cuts.
+    docs = [
+        *_three("o1", 100, gen_ai__conversation__id="s"),
+        *_three("m2", 150, gen_ai__conversation__id="s"),
+        *_three("o2", 200, gen_ai__conversation__id="s"),
+    ]
+    r = OpenSearchTraceRetriever(client=dsl_fake.FakeDsl(docs), query_language="dsl")
+    _stale(r, monkeypatch, {"o1": 1, "m2": 1, "o2": 3})
+    # Counts 1 + 1 fit 4 (o2 does not); the read (limit 2, by id) holds m2's first two
+    # spans: m2 is cut, o1 is unread. By start, o1 comes first and is unread: nothing kept,
+    # and o2 is not read.
+    session = r.get_session("s", max_spans=4)
+    assert session is None
+    # With o1 read first by id (o1 < o2 stale order): kept up to the first unread by start.
+    docs2 = [
+        *_three("a1", 100, gen_ai__conversation__id="t"),
+        *_three("b1", 150, gen_ai__conversation__id="t"),
+    ]
+    r2 = OpenSearchTraceRetriever(client=dsl_fake.FakeDsl(docs2), query_language="dsl")
+    _stale(r2, monkeypatch, {"a1": 1, "b1": 1})
+    s2 = r2.get_session("t", max_spans=4)
+    assert s2 is not None
+    assert [(t.trace_id, len(t.spans), t.truncated) for t in s2.traces] == [("a1", 2, True)]
+    assert s2.truncated
+
+
+@pytest.mark.parametrize("make", [_dsl, _ppl], ids=["dsl", "ppl"])
+def test_ut_ret_123_start_keys_to_the_millisecond_ties_by_trace_id(make):
+    # tb starts 0.4 ms before ta, in the same millisecond: by trace id, ta comes first.
+    spans = [
+        ("tb", "b", "00:01.000100", "00:01.000100", "s"),
+        ("ta", "a", "00:01.000500", "00:01.000500", "s"),
+    ]
+    session = make(spans).get_session("s", max_spans=10)
+    assert session is not None
+    assert [t.trace_id for t in session.traces] == ["ta", "tb"]

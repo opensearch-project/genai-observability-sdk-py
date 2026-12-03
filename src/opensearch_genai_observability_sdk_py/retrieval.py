@@ -1570,7 +1570,7 @@ class OpenSearchTraceRetriever:
                 for b in resp.get("aggregations", {}).get("by_trace", {}).get("buckets", []):
                     value = (b.get("trace_start") or {}).get("value")
                     start = (
-                        _ppl.time_key(_sort_value_time(int(value)))
+                        _ppl.time_key(_sort_value_time(int(value)))[:23]
                         if isinstance(value, int | float)
                         else ""
                     )
@@ -1591,7 +1591,8 @@ class OpenSearchTraceRetriever:
             )
             for row in rows:
                 first = row.get("trace_start")
-                start = "" if first is None else _ppl.time_key(_ppl.iso_time(first))
+                # To the millisecond, as DSL aggregates it, so both order alike.
+                start = "" if first is None else _ppl.time_key(_ppl.iso_time(first))[:23]
                 counts[str(row.get(_TRACE_ID_FIELD))] = (int(row.get("spans") or 0), start)
         return counts
 
@@ -1600,8 +1601,9 @@ class OpenSearchTraceRetriever:
         id): their span counts, the traces that fit in that order, read in one read
         limited to the spans they count, then the first that does not fit with what is
         left of the budget, truncated. Spans arriving after the count can cut the trace
-        read last by id (truncated); the traces the overflow left unread are left out.
-        Second: whether the budget cut a trace or left one out. Gone traces are skipped."""
+        read last by id (truncated): then the traces are kept up to the first one, by
+        start, the overflow left unread, and no more is read. Second: whether the budget
+        cut a trace or left one out. Gone traces are skipped."""
         counts = self._span_counts(ids)
         live = sorted((t for t in ids if t in counts), key=lambda t: (counts[t][1], t))
         used = 0
@@ -1610,13 +1612,15 @@ class OpenSearchTraceRetriever:
             used += counts[live[k]][0]
             k += 1
         fit = live[:k]
-        by_trace, cut, _ = self._read_traces(fit, used)
+        by_trace, cut, unread = self._read_traces(fit, used)
+        # On an overflow, the traces up to the first one, by start, it left unread.
+        first_unread = next((i for i, t in enumerate(fit) if t in unread), len(fit))
         traces = [
             TraceRecord(trace_id=t, spans=by_trace[t], truncated=t == cut)
-            for t in fit
+            for t in fit[:first_unread]
             if t in by_trace
         ]
-        if k < len(live) and budget > used:
+        if cut is None and k < len(live) and budget > used:
             tail = self._span_docs(SpanQuery(trace_ids=[live[k]]), budget - used)
             if tail:
                 spans = [map_span_doc(d) for d in tail]
@@ -1911,6 +1915,8 @@ class OpenSearchTraceRetriever:
         # Its traces fit max_spans by start time; the first that does not fit gets what is
         # left of the budget, truncated, and the ones after it are left out.
         traces, short = self._traces_by_start(trace_ids, size)
+        if not traces:
+            return None
         return SessionRecord(session_id=session_id, traces=traces, truncated=more or short)
 
     def _traces_in_range(self, trace_ids: list[str], range_: Range) -> set[str]:
@@ -2209,18 +2215,12 @@ class OpenSearchTraceRetriever:
         by_trace: dict[str, dict] = {}
         newest: dict[str, str] = {}
         newest_any: dict[str, str] = {}
-        # (_ID_CHUNK trace ids per request.)
-        # Sequentially, one shared cap.
+        # (_ID_CHUNK trace ids per request, one chunk at a time, each up to _MAX_ROWS.)
         docs: list[dict] = []
         for chunk in _chunks(trace_ids):
-            if len(docs) >= _MAX_ROWS:
-                break
             docs.extend(
                 self._ppl_span_docs(
-                    functools.partial(roots_condition, chunk=chunk),
-                    _MAX_ROWS - len(docs),
-                    optional,
-                    learned,
+                    functools.partial(roots_condition, chunk=chunk), _MAX_ROWS, optional, learned
                 )
             )
         for doc in docs:
