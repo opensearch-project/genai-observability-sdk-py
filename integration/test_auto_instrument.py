@@ -387,3 +387,26 @@ def test_it_auto_010_a_failing_instrumentation_logs_once_per_process(fake_instru
         import sdkpy_it_instrumentors
 
         sdkpy_it_instrumentors.Working().uninstrument()
+
+
+def test_it_auto_008_a_non_global_pipeline_instruments_with_its_own_provider(
+    fake_instrumentors, service
+):
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from opensearch_genai_observability_sdk_py import register
+
+    own = InMemorySpanExporter()
+    provider = register(
+        exporter=own, set_global=False, auto_instrument=True, batch=False, service_name=service
+    )
+    import sdkpy_it_fake_llm
+    import sdkpy_it_instrumentors
+
+    try:
+        assert sdkpy_it_fake_llm.complete("hi") == "fake answer to hi"
+        provider.force_flush()
+        assert [s.name for s in own.get_finished_spans()] == ["chat fake-llm"]
+    finally:
+        sdkpy_it_instrumentors.Working().uninstrument()
+        provider.shutdown()

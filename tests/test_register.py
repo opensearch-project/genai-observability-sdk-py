@@ -1555,7 +1555,7 @@ class TestSecondRegister:
         monkeypatch.setattr(_register_mod, "_first_global", None)
         monkeypatch.setattr(_register_mod, "_setup_logs", MagicMock())
 
-    def test_a_second_global_register_returns_the_first_provider_unchanged(
+    def test_ut_reg_042_a_second_global_register_returns_the_first_provider_unchanged(
         self, no_globals, caplog
     ):
         from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -1602,3 +1602,39 @@ class TestSecondRegister:
         second = _register_mod.register(exporter=InMemorySpanExporter(), auto_instrument=False)
         assert second is not first
         assert _register_mod.trace.get_tracer_provider() is second
+
+    def test_ut_reg_042_a_register_that_did_not_become_the_global_is_not_a_first_setup(
+        self, no_globals
+    ):
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+        app = _register_mod.TracerProvider()
+        _register_mod.trace.set_tracer_provider(app)  # the application's own provider
+        first = _register_mod.register(exporter=InMemorySpanExporter(), auto_instrument=False)
+        second = _register_mod.register(exporter=InMemorySpanExporter(), auto_instrument=False)
+        assert first is not app and second is not first  # neither became the global
+
+    def test_ut_reg_041_a_second_global_register_keeps_the_logs_pipeline_of_the_first(
+        self, monkeypatch
+    ):
+        from opentelemetry._logs import _internal as logs_internal
+        from opentelemetry.sdk._logs.export import InMemoryLogExporter
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+        from opentelemetry.util._once import Once
+
+        def reset() -> None:
+            monkeypatch.setattr(_register_mod.trace, "_TRACER_PROVIDER", None)
+            monkeypatch.setattr(_register_mod.trace, "_TRACER_PROVIDER_SET_ONCE", Once())
+            monkeypatch.setattr(logs_internal, "_LOGGER_PROVIDER", None)
+            monkeypatch.setattr(logs_internal, "_LOGGER_PROVIDER_SET_ONCE", Once())
+
+        reset()
+        monkeypatch.setattr(_register_mod, "_first_global", None)
+        options = {"exporter": InMemorySpanExporter(), "auto_instrument": False}
+        _register_mod.register(log_exporter=InMemoryLogExporter(), **options)
+        first_logs = _register_mod._logs.get_logger_provider()
+        _register_mod.register(log_exporter=InMemoryLogExporter(), **options)
+        assert _register_mod._logs.get_logger_provider() is first_logs
+        reset()
+        _register_mod.register(log_exporter=InMemoryLogExporter(), **options)
+        assert _register_mod._logs.get_logger_provider() is not first_logs

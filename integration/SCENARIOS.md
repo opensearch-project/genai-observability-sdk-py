@@ -70,7 +70,7 @@ Integration scenarios the Python SDK tested without an id. Same rules as above.
 | ID | Scenario |
 |---|---|
 | IT-AUTO-002 | a second setup does not enable an instrumentation that is already active |
-| IT-AUTO-003 | auto-instrumentation skips a missing library, and warns for one that fails to load |
+| IT-AUTO-003 | auto-instrumentation skips a missing library with a debug message, and logs an error for one that fails to load |
 | IT-AUTO-004 | auto-instrumentation with nothing to instrument still traces |
 
 ### IT-CFG
@@ -178,11 +178,11 @@ TypeScript integration scenarios without an id until now. Same rules as above.
 |---|---|
 | IT-AUTO-005 | an instrumentation the application set up first keeps its patch: each LLM call is traced once, by the application's pipeline, and the SDK never unwraps it |
 | IT-AUTO-006 | an LLM client already patched by the application warns once, naming the option that turns the SDK's instrumentation off |
-| IT-AUTO-007 | a new global register() takes over the active instrumentations, and turning on the AWS SDK instrumentation traces Bedrock calls under the agent |
-| IT-AUTO-008 | a non-global pipeline does not take the instrumentations |
+| IT-AUTO-007 | a global register after the globals are reset takes over the active instrumentations, and turning on the AWS SDK instrumentation traces Bedrock calls under the agent |
+| IT-AUTO-008 | a non-global pipeline with auto-instrumentation instruments with its own provider |
 | IT-AUTO-009 | each auto-instrumentation setting turns on the documented instrumentations: OpenAI by default, the AWS SDK on request, none when off |
-| IT-AUTO-010 | an instrumentation that failed to load warns once per process, also when loaded again or by two setups at once |
-| IT-AUTO-011 | an installed instrumentation with a missing dependency is a broken install and warns, unlike one that is not installed |
+| IT-AUTO-010 | an instrumentation that failed to load logs one error per process, also when loaded again or by two setups at once |
+| IT-AUTO-011 | an installed instrumentation with a missing dependency is a broken install and logs an error, unlike one that is not installed |
 
 ### IT-CFG
 
@@ -302,3 +302,17 @@ Against the security-enabled OpenSearch (`opensearch-secure`), over real TLS, in
 | IT-RET-044 | error, duration, agent, version, model, environment, user and attribute filters on real span documents, in both languages |
 | IT-RET-045 | sort, and trace reads: a trace with one span matching every filter is returned whole |
 | IT-RET-046 | a PPL filter is ANDed with the other filters in PPL, and rejected in DSL |
+
+## Added in round 7 (propagated attributes, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| IT-PRP-001 | after propagate attributes, every span of a session (agent, tool and LLM) carries the session, user, version and metadata in OpenSearch, and get session returns its traces |
+| IT-PRP-002 | a downstream service stamps its spans from the W3C baggage header, and list traces finds them by service and session |
+
+## Added in round 8 (instrumentation logs, setup errors and repeated register, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| IT-EVL-024 | evaluate and Benchmark.case on a global tracer provider without a way to add span processors warn once per process, with the shared text |
+| IT-CFG-015 | a second global register keeps the first setup (no new exporters, instrumentations or defaults), warns once and returns the first provider; after the globals are reset, register starts over |

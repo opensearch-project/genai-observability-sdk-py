@@ -321,12 +321,13 @@ def _trace_buckets(*trace_ids, other=0):
 
 
 class TestRetrieverConstructor:
-    def test_missing_opensearchpy_raises(self):
+    def test_ut_ret_060_a_missing_opensearch_client_fails_at_construction(self):
         import unittest.mock
 
         with unittest.mock.patch.dict("sys.modules", {"opensearchpy": None}):
-            with pytest.raises(ImportError, match="opensearch-py"):
+            with pytest.raises(ImportError, match="opensearch-py") as info:
                 OpenSearchTraceRetriever(host="https://localhost:9200")
+        assert "pip install opensearch-genai-observability-sdk-py[opensearch]" in str(info.value)
 
     def test_default_params(self):
         with unittest.mock.patch("opensearchpy.OpenSearch"):

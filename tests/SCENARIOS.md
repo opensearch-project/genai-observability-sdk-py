@@ -74,11 +74,11 @@ Public-API unit behaviors the Python SDK tested without an id. Same rules as abo
 | ID | Scenario |
 |---|---|
 | UT-AUTO-001 | an instrumentor whose library is installed is activated |
-| UT-AUTO-002 | an instrumentor whose library is not installed is skipped quietly |
-| UT-AUTO-003 | an instrumentor that is installed but cannot be used warns, naming the library and the supported versions |
+| UT-AUTO-002 | an instrumentor whose library is not installed is skipped with a debug message only |
+| UT-AUTO-003 | an instrumentor that is installed but cannot be used logs an error with the error, naming the library and the supported versions |
 | UT-AUTO-004 | an instrumentation that is already active is not enabled again |
 | UT-AUTO-005 | with no instrumentor installed one warning is logged |
-| UT-AUTO-006 | an instrumentor that fails is skipped |
+| UT-AUTO-006 | an instrumentor that fails to load or to instrument is skipped with an error log, and register still completes |
 
 ### UT-BEN
 
@@ -231,7 +231,7 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | UT-RET-057 | the query language is dsl or ppl; any other is rejected |
 | UT-RET-058 | DSL responses with or without a body wrapper, hits without _source, and no aggregations are read |
 | UT-RET-059 | spans, lookup rows and root candidates without a trace id are skipped |
-| UT-RET-060 | a missing OpenSearch client library fails the first query with an install hint |
+| UT-RET-060 | a missing OpenSearch client library fails at retriever construction with an install hint, not at the first query |
 | UT-RET-061 | SigV4 without credentials and without the AWS credential provider library fails with an install hint |
 | UT-RET-062 | a PPL response without a schema or rows reads as no rows |
 | UT-RET-063 | PPL field checks are cached: a mapped field is not checked again, an unmapped one again after a minute |
@@ -286,8 +286,8 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | ID | Scenario |
 |---|---|
 | UT-AUTO-007 | the AWS SDK instrumentation is off by default |
-| UT-AUTO-008 | registering again does not instrument twice and follows the newest global provider; a non-global pipeline does not take the instrumentation |
-| UT-AUTO-009 | a failing instrumentor warns once per process, also across concurrent or repeated calls |
+| UT-AUTO-008 | registering again does not instrument twice and follows the newest provider that turned auto-instrumentation on, a non-global pipeline included |
+| UT-AUTO-009 | a failing instrumentor logs one error per process, with the error, also across concurrent or repeated calls |
 | UT-AUTO-010 | an instrumentation the application registered first keeps its patch, with one warning naming the option that turns the SDK's off |
 | UT-AUTO-011 | an instrumentation the application registers after register replaces the SDK's, so each call is traced once |
 | UT-AUTO-012 | the auto-instrument option: unset or true is the default set, other falsy values turn all off, an object picks per library |
@@ -489,3 +489,22 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | UT-RET-089 | a trace crossing a bound is returned whole when its start (or end) is in the range |
 | UT-RET-090 | list sessions returns the sessions of the listed traces, each with its whole traces, up to the limits |
 | UT-RET-091 | a PPL filter drops a leading where and rejects another command |
+
+## Added in round 7 (propagated attributes, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| UT-PRP-001 | every span started inside propagate attributes gets the session, user, version and metadata, also spans of other tracers |
+| UT-PRP-002 | nested scopes: the inner call overrides the keys it sets; spans outside get nothing |
+| UT-PRP-003 | the scope follows across await, and the call returns what the function returns |
+| UT-PRP-004 | invalid values and SDK keys in metadata are dropped with a warning once per key and reason; the call never throws for them |
+| UT-PRP-005 | baggage set directly is stamped the same; other baggage keys only when the key predicate accepts them |
+| UT-PRP-006 | the attributes cross services in the W3C baggage header |
+
+## Added in round 8 (instrumentation logs, setup errors and repeated register, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| UT-EVL-043 | evaluate on a tracer provider that cannot take span processors warns once per process, with the shared text, that agent spans are not stamped |
+| UT-REG-041 | a second global register keeps the logs pipeline of the first; a register after the globals are reset replaces it |
+| UT-REG-042 | a second global register replaces nothing, warns once with the shared text and returns the first provider; a non-global register still builds its own pipeline; a register that did not become the global is not a first setup |
