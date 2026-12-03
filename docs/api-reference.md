@@ -101,7 +101,7 @@ with observe("thinking", op=Op.CHAT) as span:
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `name` | `str` | Function `__qualname__` (decorator) or `"unnamed"` (context manager) | Span name |
+| `name` | `str` | Function `__qualname__` (decorator; a lambda or a callable without a name is `"anonymous"`, a `functools.partial` takes its function's) or `"anonymous"` (context manager, or an empty `name`) | Span name |
 | `op` | `str` | `None` | `gen_ai.operation.name` value. Use `Op` constants or any custom string |
 | `kind` | `SpanKind` | `INTERNAL` | OTel span kind. Use `SpanKind.CLIENT` for external service calls |
 | `name_from` | `str` | `None` | Decorator only: name of a function parameter whose value, at call time, replaces `name` (for example `@observe(op=Op.EXECUTE_TOOL, name_from="tool_name")`). Falls back to `name` when the argument is `None` or missing |

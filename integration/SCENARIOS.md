@@ -317,6 +317,14 @@ Against the security-enabled OpenSearch (`opensearch-secure`), over real TLS, in
 | IT-EVL-024 | evaluate and Benchmark.case on a global tracer provider without a way to add span processors warn once per process, with the shared text |
 | IT-CFG-015 | a second global register keeps the first setup (no new exporters, instrumentations or defaults), warns once and returns the first provider; after the globals are reset, register starts over |
 
+## Added in round 9 (fixes of earlier findings, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| IT-CFG-016 | a non-global pipeline next to the main one sends its evaluation results to the main logs pipeline and warns once that its own log destination is not used |
+| IT-TRC-007 | a function without a name is traced as "anonymous" in OpenSearch |
+| IT-EVL-025 | evaluate with invalid options throws at the call, before any task runs, also for an async task |
+
 ## Python only (integrations with other Python libraries)
 
 | ID | Scenario |

@@ -120,13 +120,15 @@ otherwise a warning is logged and evaluation events are not exported.
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
+import threading
 import weakref
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from importlib.metadata import entry_points
-from typing import Any, Literal
+from typing import Any, Literal, ParamSpec, TypeVar
 from urllib.parse import urlparse
 
 from opentelemetry import _logs, trace
@@ -141,7 +143,11 @@ from opentelemetry.sdk.trace.export import (
     SpanProcessor,
 )
 
-from opensearch_genai_observability_sdk_py._internal import first_warnings, set_agent_defaults
+from opensearch_genai_observability_sdk_py._internal import (
+    first_warnings,
+    merged_otlp_headers,
+    set_agent_defaults,
+)
 from opensearch_genai_observability_sdk_py.propagate import propagation_processor
 
 logger = logging.getLogger(__name__)
@@ -186,6 +192,18 @@ class _FirstSetup:
     def shut_down(self) -> bool:
         return self.pipeline.shut_down
 
+
+#: Logged once per process for a set_global=False register() given its own logs destination.
+SIDE_LOGS_UNUSED_MESSAGE = (
+    "register(set_global=False): log_exporter / logs_endpoint are not used while another "
+    "register() pipeline is set up: score() and evaluate() results go to that pipeline's logs."
+)
+#: The same, when there is no global LoggerProvider: the results are not exported.
+SIDE_LOGS_NOWHERE_MESSAGE = (
+    "register(set_global=False): log_exporter / logs_endpoint are not used: score() and "
+    "evaluate() results go to the global LoggerProvider, and none is set up. Call register() "
+    "with set_global=True (once) to export them."
+)
 
 # The pipeline that activated each instrumentor (by entry point name). The first
 # register() that turns auto-instrumentation on keeps it, until its provider is
@@ -271,6 +289,24 @@ class _SignalTarget:
         return {} if self.timeout is None else {"timeout": self.timeout}
 
 
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+# register() runs one call at a time: two threads setting up at once would both
+# pass the first-setup check, and both activate the same instrumentors.
+_register_lock = threading.RLock()
+
+
+def _serialized(fn: Callable[_P, _R]) -> Callable[_P, _R]:
+    @functools.wraps(fn)
+    def run(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with _register_lock:
+            return fn(*args, **kwargs)
+
+    return run
+
+
+@_serialized
 def register(
     *,
     endpoint: str | None = None,
@@ -511,6 +547,16 @@ def register(
             setup = _FirstSetup(provider=weakref.ref(provider), pipeline=pipeline)
             _first_global = setup
 
+    # A side pipeline builds no logs pipeline: score() and evaluate() emit through
+    # the global LoggerProvider, so a log destination given to it is not used.
+    if not set_global and (log_exporter is not None or logs_endpoint):
+        if first_warnings("register", ["side-logs-unused"]):
+            logger.warning(
+                SIDE_LOGS_UNUSED_MESSAGE
+                if _global_logger_provider_is_set()
+                else SIDE_LOGS_NOWHERE_MESSAGE
+            )
+
     # Step 6: Logs pipeline for evaluation events (score(), Benchmark, evaluate())
     if enable_logs and set_global:
         logger_provider = _setup_logs(
@@ -663,21 +709,8 @@ def _env_protocol(signal: Signal) -> str | None:
 
 
 def _signal_headers(signal: Signal, headers: dict | None) -> dict | None:
-    """Headers for one signal: the general env var, then the per-signal one, then code.
-
-    Merged per key (later wins); a blank key is skipped. ``None`` when there
-    are none.
-    """
-    from opentelemetry.util.re import parse_env_headers
-
-    merged: dict[str, str] = {}
-    for var in ("OTEL_EXPORTER_OTLP_HEADERS", f"OTEL_EXPORTER_OTLP_{signal.upper()}_HEADERS"):
-        raw = os.environ.get(var)
-        if raw:
-            merged.update(parse_env_headers(raw, liberal=True))
-    merged.update({str(k): v for k, v in (headers or {}).items()})
-    merged = {k: v for k, v in merged.items() if k.strip()}
-    return merged or None
+    """Headers for one signal (see ``merged_otlp_headers``)."""
+    return merged_otlp_headers(signal, headers)
 
 
 def _resolve_protocol(signal: Signal, url: str, protocol: str | None, from_code: bool) -> str:

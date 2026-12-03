@@ -1758,3 +1758,132 @@ class TestInstrumentationFirstWins:
         finally:
             Once().uninstrument()
             provider.shutdown()
+
+
+class TestSidePipelineLogs:
+    def test_ut_reg_043_a_side_pipeline_given_its_own_log_destination_warns_once(self, caplog):
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+        from opensearch_genai_observability_sdk_py import score
+
+        caplog.set_level("WARNING")
+        main_logs = _register_mod._logs.get_logger_provider()  # the suite's main pipeline
+        side_logs = _in_memory_log_exporter()
+        options = {"set_global": False, "auto_instrument": False}
+        for _ in range(2):
+            side = _register_mod.register(
+                exporter=InMemorySpanExporter(), log_exporter=side_logs, **options
+            )
+            side.shutdown()
+        _register_mod.register(
+            traces_endpoint="http://t:4318/v1/traces",
+            logs_endpoint="http://l:4318/v1/logs",
+            **options,
+        ).shutdown()
+        score("side-result", 1.0)
+        assert _register_mod._logs.get_logger_provider() is main_logs
+        assert side_logs.get_finished_logs() == ()  # results stay on the main pipeline
+        warned = [r for r in caplog.records if "log_exporter / logs_endpoint" in r.getMessage()]
+        assert [r.getMessage() for r in warned] == [_register_mod.SIDE_LOGS_UNUSED_MESSAGE]
+        assert _register_mod.SIDE_LOGS_UNUSED_MESSAGE == (
+            "register(set_global=False): log_exporter / logs_endpoint are not used while "
+            "another register() pipeline is set up: score() and evaluate() results go to that "
+            "pipeline's logs."
+        )
+
+    def test_ut_reg_043_without_any_logs_pipeline_the_warning_says_results_are_not_exported(
+        self, caplog
+    ):
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+        caplog.set_level("WARNING")
+        with patch.object(_register_mod, "_global_logger_provider_is_set", return_value=False):
+            _register_mod.register(
+                exporter=InMemorySpanExporter(),
+                log_exporter=_in_memory_log_exporter(),
+                set_global=False,
+                auto_instrument=False,
+            ).shutdown()
+        assert _register_mod.SIDE_LOGS_NOWHERE_MESSAGE in caplog.text
+
+    def test_ut_auto_014_concurrent_register_calls_share_one_instrumentation_load(
+        self, monkeypatch, caplog
+    ):
+        import threading
+        import time
+
+        from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+        calls: list = []
+
+        class Slow(BaseInstrumentor):
+            def instrumentation_dependencies(self):
+                return []
+
+            def _instrument(self, **kwargs):
+                time.sleep(0.05)  # wide window for a second thread
+                calls.append(kwargs.get("tracer_provider"))
+
+            def _uninstrument(self, **kwargs):
+                pass
+
+        monkeypatch.setattr(_register_mod, "_instrumented_by", {})
+        eps = [_FakeEntryPoint("slow", lambda: Slow)]
+        providers: list = []
+
+        def setup():
+            providers.append(
+                _register_mod.register(
+                    exporter=InMemorySpanExporter(), set_global=False, auto_instrument=True
+                )
+            )
+
+        with patch.object(_register_mod, "entry_points", return_value=eps):
+            threads = [threading.Thread(target=setup) for _ in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        try:
+            assert len(calls) == 1  # first wins
+            assert calls[0] in providers
+            # No spurious warning (OTel's "already instrumented" included).
+            assert not [r for r in caplog.records if r.levelname in ("WARNING", "ERROR")]
+        finally:
+            Slow().uninstrument()
+            for provider in providers:
+                provider.shutdown()
+
+    def test_ut_auto_014_when_concurrent_loads_both_fail_one_error_is_logged(
+        self, monkeypatch, caplog
+    ):
+        import threading
+
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+        class Broken:
+            def instrument(self, **kwargs):
+                raise RuntimeError("broken")
+
+        monkeypatch.setattr(_register_mod, "_instrumented_by", {})
+        eps = [_FakeEntryPoint("broken_twice", lambda: Broken)]
+        providers: list = []
+
+        def setup():
+            providers.append(
+                _register_mod.register(
+                    exporter=InMemorySpanExporter(), set_global=False, auto_instrument=True
+                )
+            )
+
+        with patch.object(_register_mod, "entry_points", return_value=eps):
+            threads = [threading.Thread(target=setup) for _ in range(2)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        for provider in providers:
+            provider.shutdown()
+        errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+        assert errors == ["Instrumenting of broken_twice failed"]

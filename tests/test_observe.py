@@ -691,3 +691,35 @@ class TestObserveEdges:
 
         _set_input(Broken(), None, inspect.signature(lambda a: a), (1,), {})
         _set_output(Broken(), None, {"x": 1})
+
+
+def test_ut_trc_036_a_function_without_a_name_or_an_empty_name_is_anonymous(exporter):
+    import functools
+
+    observe()(lambda: "inline")()
+    observe(name="")(lambda: "empty")()
+    observe(name="", op=Op.EXECUTE_TOOL)(lambda: "tool")()
+
+    def lookup() -> str:
+        return "named"
+
+    observe(name="")(lookup)()
+    observe()(functools.partial(lookup))()  # a partial takes its function's name
+
+    class Handler:
+        def __call__(self) -> str:
+            return "object"
+
+    observe()(Handler())()  # an instance has no name of its own
+    with observe():
+        pass
+    names = [s.name for s in exporter.get_finished_spans()]
+    assert names == [
+        "anonymous",
+        "anonymous",
+        "execute_tool anonymous",
+        "test_ut_trc_036_a_function_without_a_name_or_an_empty_name_is_anonymous.<locals>.lookup",
+        "test_ut_trc_036_a_function_without_a_name_or_an_empty_name_is_anonymous.<locals>.lookup",
+        "anonymous",
+        "anonymous",
+    ]

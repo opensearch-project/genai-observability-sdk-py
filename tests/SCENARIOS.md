@@ -373,7 +373,7 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | UT-REG-029 | SigV4 signs both signals, at their own URLs or at the base URL plus /v1/traces and /v1/logs |
 | UT-REG-030 | compression and timeout reach the HTTP, gRPC and SigV4 exporters |
 | UT-REG-031 | the logs pipeline is set up by default, over gRPC too, and with a custom span exporter when a logs destination is given |
-| UT-REG-032 | a pipeline that is not set globally keeps the main logs pipeline and agent defaults, and shuts down its own log exporter |
+| UT-REG-032 | a pipeline that is not set globally keeps the main logs pipeline and agent defaults |
 | UT-REG-033 | without an SDK logs pipeline, evaluation results go to the global LoggerProvider |
 | UT-REG-034 | evaluation results are exported through the log exporter with the service resource |
 | UT-REG-035 | shutting down the tracer provider also shuts down the logs pipeline |
@@ -508,3 +508,12 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | UT-EVL-043 | evaluate on a tracer provider that cannot take span processors warns once per process, with the shared text, that agent spans are not stamped |
 | UT-REG-041 | a second global register keeps the logs pipeline of the first; a register after the globals are reset replaces it |
 | UT-REG-042 | a second global register replaces nothing, warns once with the shared text and returns the first provider; a non-global register still builds its own pipeline; a register that did not become the global is not a first setup |
+
+## Added in round 9 (fixes of earlier findings, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| UT-TRC-036 | a function without a name, or an empty name option, gives the entity name "anonymous" |
+| UT-REG-043 | a non-global pipeline next to another builds no logs pipeline of its own and warns once when given its own log destination; results stay on the main pipeline |
+| UT-EVL-044 | evaluate with invalid options throws at the call, before any task runs, for a sync and an async task alike |
+| UT-AUTO-014 | concurrent first register calls load one instrumentation instance: the first wins, with no warning |

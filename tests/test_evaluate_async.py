@@ -413,3 +413,30 @@ class TestInternals:
 
         with pytest.raises(RuntimeError, match="suspended"):
             _run_without_loop(suspends())
+
+
+def test_ut_evl_044_invalid_options_raise_at_the_call_for_a_sync_and_an_async_task(caplog):
+    calls: list = []
+
+    def task(q):
+        calls.append(q)
+        return q
+
+    async def async_task(q):
+        calls.append(q)
+        return q
+
+    for t in (task, async_task):
+        base = {"task": t, "data": [{"input": "q"}], "scores": []}
+        for entry in (evaluate, aevaluate):
+            with pytest.raises(ValueError, match="run_name must be a string"):
+                entry("bad", **{**base, "run_name": 1})
+            with pytest.raises(ValueError, match="run_description must be a string"):
+                entry("bad", **{**base, "run_description": {}})
+            with pytest.raises(ValueError, match="run_id must be a non-empty string"):
+                entry("bad", **{**base, "run_id": "  "})
+            with pytest.raises(TypeError):
+                entry("bad", **{**base, "data": 5})
+            with pytest.raises(TypeError):
+                entry("bad", **{**base, "scores": 5})
+    assert calls == []

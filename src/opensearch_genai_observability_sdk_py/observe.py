@@ -93,6 +93,24 @@ _NAME_ATTR = {
 }
 
 
+#: The entity name of a function without one (a lambda) or of an empty ``name``.
+ANONYMOUS = "anonymous"
+
+
+def _function_name(fn: Any) -> str:
+    """The ``name`` default: the function's ``__qualname__``, else ``"anonymous"``.
+
+    A lambda, or a callable without a name, is ``"anonymous"``; a
+    ``functools.partial`` takes the name of the function it wraps.
+    """
+    target = fn.func if isinstance(fn, functools.partial) else fn
+    name = getattr(target, "__name__", None)
+    if not isinstance(name, str) or not name or name == "<lambda>":
+        return ANONYMOUS
+    qualname = getattr(target, "__qualname__", None)
+    return qualname if isinstance(qualname, str) and qualname else name
+
+
 def _make_span_name(name: str, op: str | None) -> str:
     """Build the span name from op and entity name."""
     if op and op in _PREFIXED_OPS:
@@ -133,7 +151,7 @@ class _Observe:
     # -- Context manager usage: with observe("chat", op=Op.CHAT) as span: --
 
     def __enter__(self) -> trace.Span:
-        entity_name = self._name or "unnamed"
+        entity_name = self._name or ANONYMOUS
         span_name = _make_span_name(entity_name, self._op)
         tracer = trace.get_tracer(_TRACER_NAME)
         self._span = tracer.start_span(span_name, kind=self._kind)
@@ -157,7 +175,7 @@ class _Observe:
     # -- Decorator usage: @observe(name="planner", op=Op.INVOKE_AGENT) --
 
     def __call__(self, fn: F) -> F:
-        entity_name = self._name or fn.__qualname__
+        entity_name = self._name or _function_name(fn)
         op = self._op
         kind = self._kind
         name_from = self._name_from
@@ -420,7 +438,8 @@ def observe(
 
     Args:
         name: Span name. For decorators, defaults to the function's
-            qualified name. For context managers, defaults to "unnamed".
+            qualified name; a lambda (or a callable without a name) is
+            "anonymous". For context managers, defaults to "anonymous".
         op: The ``gen_ai.operation.name`` value. Use ``Op`` constants
             for well-known values (``Op.INVOKE_AGENT``, ``Op.CHAT``,
             ``Op.EXECUTE_TOOL``, etc.) or any custom string.

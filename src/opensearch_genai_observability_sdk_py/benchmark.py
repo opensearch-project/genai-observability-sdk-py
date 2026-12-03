@@ -1641,16 +1641,19 @@ def _plan_run(
     run_description: str | None = None,
 ) -> _RunPlan:
     """Check the options (raising at the call, also for an async run) and set the run up."""
+    # Every option is checked before anything happens (no span processor, no warning).
     resolved_run_id = _resolve_run_id(run_id)
+    run_labels = run_label_attributes(run_name, run_description)
+    # Materialize iterable upfront so generators work
+    data_list = list(data)
+    score_list = list(scores)
     start_time = time.monotonic()
     safe_meta = _safe_metadata(metadata or {}, context=f"evaluate({name!r})")
-    _ensure_root_stamper()
-    return _RunPlan(
+    plan = _RunPlan(
         name=name,
         task=task,
-        # Materialize iterable upfront so generators work
-        data=list(data),
-        scores=list(scores),
+        data=data_list,
+        scores=score_list,
         metadata=safe_meta,
         run_id=resolved_run_id,
         agent_name=agent_name,
@@ -1659,9 +1662,11 @@ def _plan_run(
         # OTel cicd.pipeline.* of the CI run this runs in (empty outside CI).
         ci=ci_pipeline_attributes(ci_pipeline),
         record_expected=record_expected,
-        run_labels=run_label_attributes(run_name, run_description),
+        run_labels=run_labels,
         start_time=start_time,
     )
+    _ensure_root_stamper()
+    return plan
 
 
 def evaluate(

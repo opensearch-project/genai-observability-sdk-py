@@ -454,14 +454,18 @@ class TestRegisterShared:
         with pytest.raises(ValueError, match="timeout must be a number of seconds"):
             register(set_global=False, auto_instrument=False, timeout=0)
 
-    def test_ut_reg_032_a_side_pipeline_keeps_the_agent_defaults(self, clean_env):
+    def test_ut_reg_032_a_side_pipeline_keeps_the_main_logs_and_agent_defaults(self, clean_env):
         from opensearch_genai_observability_sdk_py import _internal
 
         previous = _internal.agent_defaults()
         try:
             _internal.set_agent_defaults("main_agent", "1")
+            from opentelemetry import _logs
+
+            main_logs = _logs.get_logger_provider()
             register(set_global=False, auto_instrument=False, agent_name="side_agent")
             assert _internal.agent_defaults() == ("main_agent", "1")
+            assert _logs.get_logger_provider() is main_logs  # the main logs pipeline stays
         finally:
             _internal.set_agent_defaults(*previous)
 
@@ -485,7 +489,9 @@ class TestRegisterShared:
         logger_provider.add_log_record_processor(SimpleLogRecordProcessor(exporter))
         logger_provider.get_logger("t").emit(event_name=EVALUATION, body=None)
         (record,) = exporter.get_finished_logs()
-        attrs = record.resource.attributes
+        # OTel 1.39+ exports the record with its resource; 1.38 keeps it on the log record.
+        resource = getattr(record, "resource", None) or record.log_record.resource
+        attrs = resource.attributes
         assert (attrs["service.name"], attrs["service.version"]) == ("svc-r", "9")
 
     def test_ut_reg_035_shutting_down_the_tracer_provider_shuts_down_the_logs(self, clean_env):
