@@ -1490,7 +1490,10 @@ class OpenSearchTraceRetriever:
                 for trace_id in fit:
                     record = by_trace.get(trace_id)
                     if record is None:
-                        continue  # deleted between the count and the read
+                        if not overflow:
+                            continue  # deleted between the count and the read
+                        # Every span of it was cut by the read: returned empty, marked.
+                        record = TraceRecord(trace_id=trace_id)
                     traces.append(record)
                     budget -= len(record.spans)
                     if overflow and len(record.spans) != counts[trace_id]:

@@ -1183,11 +1183,9 @@ def test_ut_ret_103_spans_added_since_the_count_cut_and_mark_that_trace(dsl, mon
     monkeypatch.setattr(dsl, "_span_counts", span_counts)
     traces = dsl.list_traces(**ALL_TIME)
     # The batch read takes one span over the count, earliest first: t1's two spans and
-    # t2's; t1 differs from its count, so it is marked and the read stops there.
-    assert [(t.trace_id, len(t.spans), t.truncated) for t in traces] == [
-        ("t2", 1, False),
-        ("t1", 2, True),
-    ]
+    # t2's. t3, first in the order, had all its spans cut: it is returned empty and
+    # marked, and the read stops there.
+    assert [(t.trace_id, len(t.spans), t.truncated) for t in traces] == [("t3", 0, True)]
     # Spans added to a trace whose read still matches its count: the last one is marked.
     monkeypatch.setattr(dsl, "_span_counts", real)
     real_docs = dsl._span_docs
