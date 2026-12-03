@@ -706,6 +706,8 @@ class TestPackage:
                 "TestCaseResult",
                 "OpenSearchTraceRetriever",
                 "AwsSigV4Auth",
+                "TracePage",
+                "SessionPage",
                 "AWSSigV4OTLPExporter",
                 "AWSSigV4OTLPLogExporter",
             ]

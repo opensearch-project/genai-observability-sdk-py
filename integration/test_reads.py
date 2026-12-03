@@ -581,39 +581,38 @@ def test_it_ret_050_roots_are_ordered_by_their_newest_span_in_the_range(language
 
 
 @LANGUAGES
-def test_it_ret_051_the_walk_takes_the_session_id_in_every_order_and_stops_at_its_cap(
-    language, monkeypatch
-):
-    from opensearch_genai_observability_sdk_py import retrieval
-
+def test_paging_through_more_traces_than_the_cluster_size_limit(language, small_cap):
+    """page_traces() past plugins.query.size_limit, each trace once, in every order,
+    the same in both languages; page_sessions() with a session id filter."""
     docs = []
-    for i in range(6):  # older traces of an old session, three spans each
-        docs += [
+    for i in range(3 * CAP + 2):
+        session = "s-new" if i == 0 else "s-old"
+        docs.append(
             _span(
-                f"o{i}", f"o{i}{j}", f"{i}.00{j}Z", f"{i}.00{j}Z", gen_ai__conversation__id="s-old"
+                f"t{i:02d}",
+                f"s{i}",
+                f"{i % 5}.00{i % 3}Z",
+                f"{i % 7}.5Z",
+                gen_ai__conversation__id=session,
             )
-            for j in range(3)
-        ]
-    docs.append(_span("new", "n0", "8Z", "8.5Z", gen_ai__conversation__id="s-new"))
+        )
     index = _own_index(docs)
     try:
         r = OpenSearchTraceRetriever(
             host=OPENSEARCH_URL, index=index, query_language=language, page_size=2
         )
-        sessions = r.list_sessions(**ALL, session_id="s-old", max_sessions=1)
-        assert [s.session_id for s in sessions] == ["s-old"]
         for sort in [None, ("startTime", "asc"), ("endTime", "asc"), ("endTime", "desc")]:
-            traces = r.list_traces(**ALL, session_id="s-new", sort=sort)
-            assert [t.trace_id for t in traces] == ["new"], sort
-        newest_end = r.list_traces(
-            **ALL, time_field="endTime", max_traces=1, sort=("endTime", "desc")
-        )
-        assert [t.trace_id for t in newest_end] == ["new"]
-        monkeypatch.setattr(retrieval, "_WALK_MAX_SPANS", 4)
-        # Oldest first reads every span: the cap is reached among the old traces.
-        capped = r.list_traces(**ALL, max_traces=50, sort=("startTime", "asc"))
-        assert capped and capped[-1].truncated
-        old_sessions = r.list_sessions(**ALL, max_sessions=5, sort=("startTime", "asc"))
-        assert old_sessions and old_sessions[-1].truncated
+            seen, cursor = [], None
+            while True:
+                page = r.page_traces(**ALL, sort=sort, page_size=CAP, cursor=cursor)
+                seen += [t.trace_id for t in page.traces]
+                cursor = page.next_cursor
+                if cursor is None:
+                    break
+            assert sorted(seen) == sorted(d["traceId"] for d in docs), sort
+            assert len(seen) == len(set(seen)), sort
+        sessions = r.page_sessions(**ALL, session_ids=["s-new"])
+        assert [s.session_id for s in sessions.sessions] == ["s-new"]
+        assert sessions.next_cursor is None
     finally:
         requests.delete(f"{OPENSEARCH_URL}/{index}", timeout=30)

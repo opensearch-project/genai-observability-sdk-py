@@ -34,7 +34,12 @@ from opensearch_genai_observability_sdk_py.exporters import (
 from opensearch_genai_observability_sdk_py.observe import Op, observe
 from opensearch_genai_observability_sdk_py.propagate import propagate_attributes
 from opensearch_genai_observability_sdk_py.register import register
-from opensearch_genai_observability_sdk_py.retrieval import AwsSigV4Auth, OpenSearchTraceRetriever
+from opensearch_genai_observability_sdk_py.retrieval import (
+    AwsSigV4Auth,
+    OpenSearchTraceRetriever,
+    SessionPage,
+    TracePage,
+)
 from opensearch_genai_observability_sdk_py.score import score
 
 __all__ = [
@@ -63,6 +68,8 @@ __all__ = [
     # Retrieval
     "OpenSearchTraceRetriever",
     "AwsSigV4Auth",
+    "TracePage",
+    "SessionPage",
     # Exporters
     "AWSSigV4OTLPExporter",
     "AWSSigV4OTLPLogExporter",

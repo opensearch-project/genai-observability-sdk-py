@@ -86,6 +86,8 @@ def _matches(query: dict[str, Any], doc: dict[str, Any]) -> bool:
             return False
         if "lt" in bounds and not key < conv(bounds["lt"]):
             return False
+        if "gt" in bounds and not key > conv(bounds["gt"]):
+            return False
         return not ("lte" in bounds and not key <= conv(bounds["lte"]))
     raise AssertionError(f"query not supported by the fake: {kind}")
 
@@ -170,9 +172,44 @@ class FakeDsl:
                 return value < last if desc else value > last
         return False
 
+    def _composite(self, spec: dict[str, Any], docs: list[dict[str, Any]]) -> dict[str, Any]:
+        """A composite aggregation on one terms source, paged on its key, with metrics."""
+        composite = spec["composite"]
+        ((source, source_spec),) = composite["sources"][0].items()
+        field = source_spec["terms"]["field"]
+        groups: dict[Any, list[dict]] = {}
+        for d in docs:
+            value = lookup(d, field)
+            if value not in (_MISSING, None):
+                groups.setdefault(value, []).append(d)
+        keys = sorted(groups)
+        if "after" in composite:
+            keys = [k for k in keys if k > composite["after"][source]]
+        keys = keys[: composite.get("size", 10)]
+        buckets = []
+        for key in keys:
+            bucket: dict[str, Any] = {"key": {source: key}, "doc_count": len(groups[key])}
+            for sub, sub_spec in spec.get("aggs", {}).items():
+                ((fn, args),) = sub_spec.items()
+                values = [
+                    lookup(m, args["field"])
+                    for m in groups[key]
+                    if lookup(m, args["field"]) not in (_MISSING, None)
+                ]
+                picked = (min if fn == "min" else max)(values, key=_time_key) if values else None
+                bucket[sub] = {"value": _epoch_ms(picked) if picked is not None else None}
+            buckets.append(bucket)
+        out: dict[str, Any] = {"buckets": buckets}
+        if buckets:
+            out["after_key"] = buckets[-1]["key"]
+        return out
+
     def _aggs(self, aggs: dict[str, Any], docs: list[dict[str, Any]]) -> dict[str, Any]:
         out: dict[str, Any] = {}
         for name, spec in aggs.items():
+            if "composite" in spec:
+                out[name] = self._composite(spec, docs)
+                continue
             terms = spec["terms"]
             groups: dict[Any, list[dict]] = {}
             for d in docs:

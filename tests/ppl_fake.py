@@ -75,6 +75,15 @@ def _predicate(text: str, *, time_column: str | None) -> Any:
     return keep
 
 
+def _trace_ids_of(where: str) -> set[str] | None:
+    """The trace ids of a ``traceId in (...)`` condition in the base filter, if any."""
+    match = re.search(r"traceId in \(([^)]*)\)", where)
+    if match:
+        return {_unquote(v.strip()) for v in match.group(1).split(",")}
+    one = re.search(r"traceId = ('(?:[^']|'')*')", where)
+    return {_unquote(one.group(1))} if one else None
+
+
 def _extra_after_base(where: str) -> str:
     """The conditions after the retriever's parenthesized base filter."""
     depth = 0
@@ -95,7 +104,10 @@ class FakePpl:
         aggregates: dict[str, list[dict[str, Any]]] | None = None,
         cap: int = 10000,
         errors: list[Exception | None] | None = None,
+        by_trace_ids: bool = False,
     ) -> None:
+        # by_trace_ids: also apply a base ``traceId in (...)`` condition to span reads.
+        self.by_trace_ids = by_trace_ids
         self.errors = list(errors or [])
         self.spans = spans or []
         self.aggregates = aggregates or {}
@@ -125,24 +137,59 @@ class FakePpl:
         where = query.split(" | where ", 1)[1].split(" | sort ", 1)[0]
         extra = _extra_after_base(where)
         keep = _predicate(extra, time_column="startTime") if extra else (lambda r: True)
-        rows = [r for r in self.spans if keep(r)]
+        ids = _trace_ids_of(where) if self.by_trace_ids else None
+        rows = [r for r in self.spans if keep(r) and (ids is None or r["traceId"] in ids)]
         return sorted(rows, key=lambda r: (_nanos(r["startTime"]), r["traceId"], r["spanId"]))
 
     def _aggregate(self, query: str) -> list[dict[str, Any]]:
         column = re.search(r" as (\w+) by traceId", query).group(1)  # type: ignore[union-attr]
         rows = list(self.aggregates.get(column, []))
+        metric = re.search(r"stats (min|max)\(`(\w+)`\) as (\w+) by traceId", query)
+        per_value = re.search(r"by traceId, `([^`]+)` \| eval (\w+) = ", query)
+        if self.by_trace_ids and column not in self.aggregates and metric and per_value:
+            # A (trace, value) read: each value of the field with its earliest start.
+            fn, field, _ = metric.groups()
+            path, alias = per_value.groups()
+            ids = _trace_ids_of(query.split(" | stats ", 1)[0])
+            firsts: dict[tuple[str, Any], list[str]] = {}
+            for r in self.spans:
+                value: Any = r
+                for part in path.split("."):
+                    value = value.get(part) if isinstance(value, dict) else None
+                if value in (None, "") or (ids is not None and r["traceId"] not in ids):
+                    continue
+                firsts.setdefault((r["traceId"], value), []).append(r[field])
+            rows = [
+                {column: _ms(min(v, key=_nanos)), "traceId": t, path: val, alias: val}
+                for (t, val), v in firsts.items()
+            ]
+        elif self.by_trace_ids and column not in self.aggregates and metric:
+            # Computed from the span rows (all of them match), to the millisecond.
+            fn, field, _ = metric.groups()
+            by_trace: dict[str, list[str]] = {}
+            for r in self.spans:
+                by_trace.setdefault(r["traceId"], []).append(r[field])
+            pick = min if fn == "min" else max
+            rows = [
+                {column: _ms(pick(values, key=_nanos)), "traceId": tid}
+                for tid, values in by_trace.items()
+            ]
         after_stats = query.split(" by traceId", 1)[1]
-        if after_stats.startswith(" | where "):
-            extra = after_stats[len(" | where ") :].split(" | sort ", 1)[0]
+        if " | eval " in after_stats:
+            after_stats = after_stats.split(" | eval ", 1)[1].split(" ", 3)[-1]
+        if after_stats.startswith(" | where ") or after_stats.startswith("| where "):
+            extra = after_stats.split("| where ", 1)[1].split(" | sort ", 1)[0]
             keep = _predicate(extra, time_column=None)
             rows = [r for r in rows if keep(r)]
         sort = query.rsplit(" | sort ", 1)[1].split(" | head ", 1)[0]
         for part in reversed([p.strip() for p in sort.split(",")]):
             desc = part.startswith("- ")
             name = part[2:] if desc else part
-            known = sorted((r for r in rows if r[name] is not None), key=lambda r, n=name: r[n])
+            known = sorted(
+                (r for r in rows if r[name] is not None), key=lambda r, n=name: r[n], reverse=desc
+            )
             # Nulls sort last either way.
-            rows = (known[::-1] if desc else known) + [r for r in rows if r[name] is None]
+            rows = known + [r for r in rows if r[name] is None]
         return rows
 
 
