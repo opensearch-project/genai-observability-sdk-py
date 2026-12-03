@@ -47,7 +47,7 @@ def main():
     # the trace root when it is a GenAI span, or the marked agent span below an
     # HTTP handler). Each carries agent_name and agent_version.
     since = datetime.now(timezone.utc) - timedelta(hours=1)
-    roots = retriever.list_root_spans(since=since, max_results=5)
+    roots = retriever.list_root_spans(from_time=since, max_results=5)
     print(f"Found {len(roots)} recent traces:\n")
     for r in roots:
         agent = f"{r.agent_name} {r.agent_version}".strip() or "no agent"
@@ -73,8 +73,7 @@ def main():
 
     # Retrieve full trace
     target = to_evaluate[0]
-    session = retriever.get_traces(target.trace_id)
-    trace = session.traces[0]
+    trace = retriever.get_trace(target.trace_id)
 
     print(f"\nTrace {target.trace_id[:12]}… — {len(trace.spans)} spans:")
     for span in trace.spans:

@@ -218,7 +218,7 @@ since = datetime.now(timezone.utc) - timedelta(minutes=60)  # time window
 roots = retriever.list_root_spans(
     services=["observability-assistant-py"],
     agent_name=AGENT_NAME,
-    since=since,
+    from_time=since,
     max_results=50,
 )
 done = retriever.find_evaluated_trace_ids(
@@ -379,7 +379,8 @@ def _fetch_spans(trace_id, timeout_s):
     trace.get_tracer_provider().force_flush()  # export the agent's spans now
     spans, seen, deadline = [], -1, time.monotonic() + timeout_s
     while time.monotonic() < deadline:
-        spans = [s for t in retriever.get_traces(trace_id).traces for s in t.spans]
+        found = retriever.get_trace(trace_id)
+        spans = found.spans if found else []
         if spans and len(spans) == seen:
             break
         seen = len(spans)

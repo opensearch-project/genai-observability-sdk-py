@@ -136,7 +136,8 @@ def spans_of(trace_id: str | None, timeout_s: float = SPAN_WAIT_SECONDS) -> list
     seen = -1
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
-        spans = [s for t in retriever.get_traces(trace_id).traces for s in t.spans]
+        found = retriever.get_trace(trace_id)
+        spans = found.spans if found else []
         if spans and len(spans) == seen and any(not s.parent_span_id for s in spans):
             _span_cache[trace_id] = spans
             return spans

@@ -182,6 +182,26 @@ The option names map to the clients: `headers`, `ca_certs`, `client_cert`, `clie
 - AWS SigV4 (OSIS): `register(sigv4=...)`, see [AWS SigV4](#aws-sigv4).
 - Certificates, over HTTP and gRPC: the OpenTelemetry Python exporters that `register()` builds read `OTEL_EXPORTER_OTLP_CERTIFICATE` (a CA file that verifies the endpoint), `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` and `OTEL_EXPORTER_OTLP_CLIENT_KEY` (mTLS), and the per-signal forms `OTEL_EXPORTER_OTLP_TRACES_*` / `OTEL_EXPORTER_OTLP_LOGS_*`, which win over the general ones. Over HTTP this applies to the SigV4 exporters too (they send through the same requests session). For other TLS settings, pass your own `exporter=` / `log_exporter=`.
 
+## Timeouts and retries
+
+**Export** (`register()` and the exporters):
+
+| Option | Unit | Default (source) | Notes |
+|---|---|---|---|
+| `register(timeout=)` | seconds | `OTEL_EXPORTER_OTLP_TRACES_TIMEOUT` / `OTEL_EXPORTER_OTLP_LOGS_TIMEOUT`, then `OTEL_EXPORTER_OTLP_TIMEOUT` (seconds, as the OTel Python exporters read them), else 10 (OTel) | A number greater than 0, else `ValueError`. Applies to both exporters |
+| Plain OTLP exporter retries | | OTel Python policy | 429, 502, 503, 504 and connection errors are retried with backoff, all within one timeout |
+| SigV4 exporter retries | | This SDK (the TypeScript SDK's policy) | 408, 429 and 5xx, network errors and timeouts: at most 3 attempts, 1 s then 2 s backoff (+/-20%), a valid `Retry-After` in seconds waited for (capped at 5 s); the timeout applies to each attempt. Other statuses fail at once; a 413 warns about the batch size |
+
+**Reads** (`OpenSearchTraceRetriever`): the SDK keeps opensearch-py's defaults and picks no timeout of its own; each option overrides one default.
+
+| Option | Unit | Default (source) | Validation |
+|---|---|---|---|
+| `timeout` | seconds per request | 10 (opensearch-py) | A number greater than 0 |
+| `max_retries` | retries per request | 3 (opensearch-py) | An integer, 0 or more |
+| `retry_on_timeout` | | `True` (this SDK; opensearch-py's is `False`) | A boolean. `False` fails a timed-out request at once; a dropped connection is still retried |
+
+An OpenSearch Serverless collection that is scaling up can take longer than 10 seconds to answer its first read: `OpenSearchTraceRetriever(host=aoss_host, auth="aws_sigv4", timeout=60, max_retries=5)`. With `client=`, configure the three on the client. Details: [Timeouts and retries](api-reference.md#timeouts-and-retries) in the API reference.
+
 ## Ingestion pipelines
 
 **Self-hosted Data Prepper.** For OTLP/HTTP from the SDK, set `unframed_requests: true` on the source and the paths the SDK sends to: `traces_path` / `logs_path` on an `otlp` source ([setup (b)](#three-setups)), or `path:` on `otel_trace_source` / `otel_logs_source` ([setup (c)](#three-setups)). Use `ssl: false` on the source for plain `http://`, or serve TLS with a certificate the client trusts; for a private CA, point the exporters at it with `OTEL_EXPORTER_OTLP_CERTIFICATE` (or the per-signal `OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE` / `OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE`).

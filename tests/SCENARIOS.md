@@ -465,3 +465,17 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | UT-RET-070 | an unreadable certificate file fails at construction, naming the option and path |
 | UT-RET-071 | TLS options are checked: paths, certificate and key together, no custom CA with certificate checks off |
 | UT-RET-072 | headers and certificate options cannot be combined with a given client |
+
+## Added in round 6 (explicit reads and time ranges, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| UT-RET-073 | get trace returns the spans of one trace, earliest first, or nothing for an unknown trace |
+| UT-RET-074 | get session returns the traces of a session, by the current and the older attribute, or nothing; no fallback to a trace id |
+| UT-RET-075 | get spans filters by trace, session, service, agent, operation and test run, earliest first, up to the limit; a filter on an unmapped field matches nothing |
+| UT-RET-076 | the start time is inclusive and the end time exclusive, at nanosecond edges, in every read |
+| UT-RET-077 | the start time must be before the end time, and both valid times |
+| UT-RET-078 | list root spans and get spans default to the last 15 minutes; reads by id have no default window |
+| UT-RET-079 | find evaluated trace ids counts only results in the time range |
+| UT-RET-080 | the deprecated get traces still returns what it did, with a warning once |
+| UT-RET-081 | since is a deprecated alias of the start time, warned once, and cannot be combined with it |

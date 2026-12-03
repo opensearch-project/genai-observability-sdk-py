@@ -548,7 +548,7 @@ class TestGetSession:
         assert by_trace["terms"]["field"] == "traceId"
         assert by_trace["terms"]["order"] == {"first_start": "asc"}
         assert by_trace["aggs"]["first_start"] == {"min": {"field": "startTime"}}
-        assert fetch["query"] == {"terms": {"traceId": ["t1", "t2"]}}
+        assert fetch["query"] == {"bool": {"filter": [{"terms": {"traceId": ["t1", "t2"]}}]}}
         assert fetch["sort"] == [
             {"startTime": {"order": "asc", "unmapped_type": "date"}},
             {"traceId": {"order": "asc", "unmapped_type": "keyword"}},
@@ -611,7 +611,9 @@ class TestGetSession:
         ]
         session = retriever.get_traces("t1")
         assert len(session.traces) == 1
-        assert self._bodies(retriever)[1]["query"] == {"term": {"traceId": "t1"}}
+        assert self._bodies(retriever)[1]["query"] == {
+            "bool": {"filter": [{"term": {"traceId": "t1"}}]}
+        }
 
     def test_opensearch_error_propagates(self, retriever):
         retriever._mock_client.search.side_effect = Exception("connection refused")
@@ -737,7 +739,7 @@ class TestListRootSpans:
         self._mock_search(retriever, ["t1"], [_span_doc(trace_id="t1")])
         retriever.list_root_spans(exclude_test_runs=False)
         for body in self._bodies(retriever):
-            assert body["query"]["bool"]["must_not"] == []
+            assert body["query"]["bool"].get("must_not", []) == []
 
     @pytest.mark.parametrize(
         ("agent_name", "expected"),

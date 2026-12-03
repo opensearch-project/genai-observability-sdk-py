@@ -145,6 +145,11 @@ def _timestamp(value: Any) -> Any:
     return value
 
 
+def iso_time(value: Any) -> str:
+    """A PPL time as the ISO 8601 text Data Prepper stores (``""`` for none)."""
+    return str(_timestamp(value)) if value is not None else ""
+
+
 def time_key(value: Any) -> str:
     """Sort key of an ISO 8601 UTC timestamp, with the fraction padded to nanoseconds."""
     text = str(value or "").rstrip("Z")

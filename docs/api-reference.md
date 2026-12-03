@@ -547,28 +547,28 @@ retriever = OpenSearchTraceRetriever(
     auth=AwsSigV4Auth(region="us-west-2", service="aoss", credentials=my_botocore_credentials),
 )
 
-# Retrieve all spans of a conversation's traces (or of one trace, by trace ID)
-session = retriever.get_traces("my-conversation-id")
-for trace in session.traces:
-    for span in trace.spans:
-        print(f"{span.operation_name}: {span.name} ({span.model})")
+# One session (conversation) or one trace, whole
+session = retriever.get_session("my-conversation-id")
+trace = retriever.get_trace("4bf92f3577b34da6a3ce929d0e0e4736")
+for span in trace.spans:
+    print(f"{span.operation_name}: {span.name} ({span.model})")
 
-# List the agent roots of recent traces (for discovering traces to evaluate)
-roots = retriever.list_root_spans(services=["my-agent"], max_results=10)
-for root in roots:
-    print(root.trace_id, root.agent_name, root.agent_version)
-
-# Filter by time
+# Recent spans, traces and sessions (the last 15 minutes by default)
 from datetime import datetime, timedelta, timezone
 
-roots = retriever.list_root_spans(services=["my-agent"], since=datetime(2026, 3, 16))
+spans = retriever.list_spans(services="my-agent", operation_name="chat", has_error=True)
+traces = retriever.list_traces(agent_name="travel_planner", user_id="u-42", max_traces=20)
+sessions = retriever.list_sessions(
+    from_time=datetime.now(timezone.utc) - timedelta(hours=1), environment="prod"
+)
 
+# List the agent roots of recent traces (for discovering traces to evaluate).
 # Only one agent's production traffic: evaluate() and Benchmark.case() runs are
 # left out by default (exclude_test_runs=True), and so is a traced judge's chat span
 roots = retriever.list_root_spans(
     services=["my-agent"],
     agent_name="travel_planner",
-    since=datetime.now(timezone.utc) - timedelta(hours=1),
+    from_time=datetime.now(timezone.utc) - timedelta(hours=1),
     max_results=50,
 )
 
@@ -581,10 +581,9 @@ mine = retriever.find_evaluated_trace_ids(["trace-id-1"], evaluator="answer_qual
 # _search API instead (same methods, same records)
 dsl_retriever = OpenSearchTraceRetriever(host="https://localhost:9200", query_language="dsl")
 
-# Slow backend: longer timeout and retries; or bring your own opensearch-py client
-patient = OpenSearchTraceRetriever(
-    host=host, auth=auth, timeout=60, max_retries=5, retry_on_timeout=True
-)
+# A cold-starting OpenSearch Serverless collection: a longer timeout and more
+# retries (see Timeouts and retries); or bring your own opensearch-py client
+patient = OpenSearchTraceRetriever(host=host, auth="aws_sigv4", timeout=60, max_retries=5)
 custom = OpenSearchTraceRetriever(client=my_opensearch_client)
 ```
 
@@ -612,9 +611,66 @@ custom = OpenSearchTraceRetriever(client=my_opensearch_client)
 
 | Method | Returns | Description |
 |---|---|---|
-| `get_traces(identifier, max_spans=10000, *, max_traces=1000)` | `SessionRecord` | By conversation ID: every span of each trace in the conversation (traces whose spans carry `gen_ai.conversation.id`, or the `conversation_id` / `gen_ai.conversation_id` attributes older SDK versions wrote; earliest first). Otherwise by trace ID: every span of that trace. `truncated` is `True` when a limit was reached. `max_spans` and `max_traces` are positive integers (else `ValueError`), cut to 10000 |
-| `list_root_spans(*, services=None, since=None, max_results=50, agent_name=None, exclude_test_runs=True)` | `list[SpanRecord]` | List the agent roots of up to `max_results` (cut to 10000; 0 or less returns `[]` without a query) recent traces, newest first (ties by trace id), one per trace. A root is a span without a parent whose `gen_ai.operation.name` is `invoke_agent`, `invoke_workflow` or `create_agent`, or a span marked `derived.gen_ai.is_root` (for example the agent span below an HTTP server span) whose operation is one of those or unset. A model or tool call is never a root, also when Data Prepper marks it: a traced LLM judge's own parentless `chat` span is not listed. A trace is listed by its parentless agent root when it has one, else by its earliest marked span. Filters, all applied on the server before `max_results`: `services` (service names), `since` (default 15 minutes ago; a naive datetime is UTC, an aware one is converted to UTC), `agent_name` (one name or a list, `gen_ai.agent.name` of the root) and `exclude_test_runs` (default `True`: roots that carry `test.suite.run.id`, the agent runs of `evaluate()` cases and `Benchmark.case()`, are left out; pass `False` to list them). When nothing matches, one INFO log line names this rule |
-| `find_evaluated_trace_ids(trace_ids, *, evaluator=None, evaluation_name=None)` | `set[str]` | Return subset of trace IDs that already have evaluation results (`gen_ai.evaluation.result` events in the evaluation index). Without a filter, a result from any evaluator counts; `evaluator=` / `evaluation_name=` count only that evaluator's (`opensearch.gen_ai.evaluation.evaluator.name`) or that evaluation's (`gen_ai.evaluation.name`) results. The ids are looked up `page_size` at a time. A missing index returns an empty set; other search errors raise |
+| `get_trace(trace_id, *, from_time=None, to_time=None, time_field="startTime", max_spans=10000)` | `TraceRecord \| None` | One whole trace, every span earliest first, or `None` when it has no span. With a time range the trace is returned only when its start (or end) is in it; its spans are never cut |
+| `get_session(session_id, *, from_time=None, to_time=None, time_field="startTime", max_spans=10000, max_traces=1000)` | `SessionRecord \| None` | The whole traces with a span carrying the session id (`gen_ai.conversation.id`, or the `conversation_id` / `gen_ai.conversation_id` attributes older SDK versions wrote), earliest first, or `None`. No fallback to a trace id. `truncated` is `True` when a limit was reached |
+| `list_spans(*, from_time=None, to_time=None, time_field="startTime", max_results=1000, sort=None, **filters)` | `list[SpanRecord]` | Spans matching every filter, each span's own time in the range (default: the last 15 minutes). Every [filter](#filters) but `session_id`. `exclude_test_runs` defaults to `False`. Default order `("startTime", "asc")` |
+| `list_traces(*, from_time=None, to_time=None, time_field="startTime", max_traces=50, max_spans=10000, sort=None, **filters)` | `list[TraceRecord]` | Whole traces with a span that matches every filter, whose start (or end) is in the range (default: the last 15 minutes). `exclude_test_runs` defaults to `True`. Default order `("startTime", "desc")`, newest first |
+| `list_sessions(*, from_time=None, to_time=None, time_field="startTime", max_sessions=50, max_traces=1000, max_spans=10000, sort=None, **filters)` | `list[SessionRecord]` | The sessions of the traces `list_traces()` selects (with `session_id`, only those), in the order of their first trace; each holds its whole traces in the range, as `get_session()` returns them. `max_spans` is shared by all sessions |
+| `list_root_spans(*, services=None, since=None, max_results=50, agent_name=None, exclude_test_runs=True, from_time=None, to_time=None, time_field="startTime", **filters)` | `list[SpanRecord]` | List the agent roots of up to `max_results` (cut to 10000; 0 or less returns `[]` without a query) recent traces, newest first (ties by trace id), one per trace. A root is a span without a parent whose `gen_ai.operation.name` is `invoke_agent`, `invoke_workflow` or `create_agent`, or a span marked `derived.gen_ai.is_root` (for example the agent span below an HTTP server span) whose operation is one of those or unset. A model or tool call is never a root, also when Data Prepper marks it: a traced LLM judge's own parentless `chat` span is not listed. A trace is listed by its parentless agent root when it has one, else by its earliest marked span. The filters apply to the roots, on the server, before `max_results`: `services`, `agent_name` (one name or a list, `gen_ai.agent.name` of the root), `exclude_test_runs` (default `True`: roots that carry `test.suite.run.id`, the agent runs of `evaluate()` cases and `Benchmark.case()`, are left out; pass `False` to list them) and every other [filter](#filters). The time range bounds the root's `time_field` (default: the last 15 minutes). `since` is the deprecated alias of `from_time`. When nothing matches, one INFO log line names this rule |
+| `find_evaluated_trace_ids(trace_ids, *, evaluator=None, evaluation_name=None, from_time=None, to_time=None)` | `set[str]` | Return subset of trace IDs that already have evaluation results (`gen_ai.evaluation.result` events in the evaluation index). Without a filter, a result from any evaluator counts; `evaluator=` / `evaluation_name=` count only that evaluator's (`opensearch.gen_ai.evaluation.evaluator.name`) or that evaluation's (`gen_ai.evaluation.name`) results. `from_time` / `to_time` count only results emitted in that range (the result's `@timestamp`; no default range). The ids are looked up `page_size` at a time. A missing index returns an empty set; other search errors raise |
+| `get_traces(identifier, max_spans=10000, *, max_traces=1000)` | `SessionRecord` | Deprecated (`DeprecationWarning`, once per process): use `get_session()` or `get_trace()`. Returns what it always did: by conversation ID every span of each trace in the conversation, otherwise every span of the trace with that ID; never `None` |
+
+Every limit is a positive integer (else `ValueError`), cut to 10000. Invalid options (limits, time ranges, sorts, filters) raise before any request is sent. A misspelled filter raises `TypeError` like any unexpected keyword argument.
+
+### Filters
+
+The list reads take the same keyword filters (`SpanFilters`). Each is a plain match on one span field, and they are combined with AND, so a span matches only when it matches every filter given. Span reads return the matching spans. Trace and session reads select a trace when one of its spans matches every filter, and return it whole. A string filter takes one value or a list (duplicates and blank values are dropped; an empty list is no filter). A filter on a field the index does not map matches nothing, in both query languages.
+
+| Filter | Span field |
+|---|---|
+| `trace_ids` | `traceId` |
+| `span_ids` | `spanId` |
+| `session_id` | `gen_ai.conversation.id`, or the attributes older SDK versions wrote. Not on `list_spans()` |
+| `parent_span_id` | `parentSpanId` |
+| `is_root` | `True`: no parent (`parentSpanId` is empty); `False`: a parent |
+| `name` | `name` |
+| `operation_name` | `gen_ai.operation.name` |
+| `has_error` | `True`: `status.code` is 2 (error); `False`: any other status |
+| `min_duration_ms` / `max_duration_ms` | `durationInNanos`, given in milliseconds (a number, 0 or more), both inclusive |
+| `services` | `serviceName` |
+| `agent_name` / `agent_version` | `gen_ai.agent.name` / `gen_ai.agent.version` |
+| `model` | `gen_ai.request.model` |
+| `environment` | `deployment.environment.name` (a resource attribute) |
+| `user_id` | `user.id` |
+| `attributes` | A dict of span attribute names (dotted keys) to values (string, number or boolean), each equal |
+| `exclude_test_runs` | Leave out offline runs (`test.suite.run.id`): for span reads the spans that carry it, for trace and session reads the traces with such a span |
+| `ppl_filter` | A PPL boolean expression, ANDed with the other filters, for example `` "`attributes.gen_ai.usage.input_tokens` > 1000" ``. A leading `where` or `\| where` is dropped; another `\|` outside quotes raises `ValueError`. PPL only: with `query_language="dsl"` it raises `ValueError` |
+
+### Time ranges
+
+`from_time` is inclusive and `to_time` exclusive, exact to the nanosecond in both query languages. A naive `datetime` is UTC; an aware one is converted to UTC. `from_time` must be before `to_time` (else `ValueError`). `time_field` is the span field the range applies to, `"startTime"` (default) or `"endTime"`, the span document's field names. Span reads (`list_spans()`, `list_root_spans()`) bound each span's own field. Trace and session reads bound the whole trace: its start (the earliest span `startTime`) or its end (the latest span `endTime`), and return the trace whole. The list reads default to the last 15 minutes when neither bound is given; `get_trace()`, `get_session()` and `find_evaluated_trace_ids()` have no default range. `since` (on `list_root_spans()`) is the deprecated alias of `from_time` (`DeprecationWarning`, once per process); passing both raises `ValueError`.
+
+### Order and limits
+
+`sort` is `(field, order)`: field `"startTime"` or `"endTime"`, order `"asc"` or `"desc"`, for example `sort=("endTime", "desc")`. Spans sort by their own field, ties by trace and span id; traces and sessions by their trace's start or end, ties by trace id. Defaults: spans earliest first, traces and sessions newest first. A trace's spans are always earliest first.
+
+### Timeouts and retries
+
+The read side uses opensearch-py's defaults; the SDK picks no timeout of its own. Each option overrides one default.
+
+| Option | Unit | Default (source) | Validation |
+|---|---|---|---|
+| `timeout` | seconds per request | 10 (opensearch-py) | A number greater than 0 |
+| `max_retries` | retries per request | 3 (opensearch-py) | An integer, 0 or more |
+| `retry_on_timeout` | | `True` (this SDK; opensearch-py's is `False`) | A boolean. `False` fails a timed-out request at once; a dropped connection is still retried |
+
+Retries cover connection errors, and timeouts while `retry_on_timeout` is `True`. With `client=`, none of the three can be set: configure them on the client. An OpenSearch Serverless collection that is scaling up can take longer than 10 seconds to answer its first read:
+
+```python
+retriever = OpenSearchTraceRetriever(host=aoss_host, auth="aws_sigv4", timeout=60, max_retries=5)
+```
+
+The export side is separate. `register(timeout=)` (seconds) sets the export timeout of the trace and log exporters; without it the exporters read `OTEL_EXPORTER_OTLP_TRACES_TIMEOUT` / `OTEL_EXPORTER_OTLP_LOGS_TIMEOUT`, then `OTEL_EXPORTER_OTLP_TIMEOUT` (seconds), else 10 seconds. The plain OTLP exporters retry with the OTel Python policy (429, 502, 503, 504 and connection errors, within the timeout). The SigV4 exporters retry 408, 429 and 5xx, network errors and timeouts, at most 3 attempts with the timeout applied to each; see [`AWSSigV4OTLPExporter` and `AWSSigV4OTLPLogExporter`](#awssigv4otlpexporter-and-awssigv4otlplogexporter).
 
 Each `SpanRecord` carries the span's `agent_name` and `agent_version` (`gen_ai.agent.name`, `gen_ai.agent.version`). Pass both to `score()` when you post a result for a retrieved trace, or the result is grouped under "(no version)" on the agent page.
 

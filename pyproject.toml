@@ -159,6 +159,11 @@ addopts = "-v --tb=short"
 markers = [
     "integration: needs the OpenSearch and Data Prepper stack of integration/docker-compose.yml",
 ]
+# Tests of the deprecated aliases call them on purpose (their warning is tested on its own).
+filterwarnings = [
+    "ignore:get_traces\\(\\) is deprecated:DeprecationWarning",
+    "ignore:list_root_spans\\(since=\\.\\.\\.\\) is deprecated:DeprecationWarning",
+]
 
 [tool.coverage.run]
 branch = true

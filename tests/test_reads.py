@@ -1,0 +1,725 @@
+# Copyright OpenSearch Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+"""The explicit reads: get_trace, get_session, list_spans, list_traces,
+list_sessions, the shared filters and time ranges (round 6).
+
+The read semantics run through the real DSL code against an in-memory
+``_search`` (dsl_fake.py); the PPL side is checked on the queries it sends,
+and both languages against OpenSearch in the integration tests.
+"""
+
+from __future__ import annotations
+
+import warnings
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+
+from opensearch_genai_observability_sdk_py import OpenSearchTraceRetriever
+from opensearch_genai_observability_sdk_py import _span_query as sq
+from opensearch_genai_observability_sdk_py._internal import reset_warnings
+
+from .dsl_fake import FakeDsl, span
+
+T = "2026-03-01T10:00:0"
+
+
+def _at(seconds: str) -> datetime:
+    """A datetime at 10:00:0<seconds> on the test day (UTC)."""
+    return datetime.fromisoformat(f"{T}{seconds}+00:00")
+
+
+# Three traces of one session, a trace of another session, an offline run.
+DOCS = [
+    span(
+        "t1",
+        "a1",
+        f"{T}1.000000001Z",
+        f"{T}5.000Z",
+        name="invoke_agent planner",
+        gen_ai__operation__name="invoke_agent",
+        gen_ai__conversation__id="s1",
+        gen_ai__agent__name="planner",
+        user__id="u1",
+        duration_ns=4_000_000_000,
+        resource={"deployment.environment.name": "prod"},
+    ),
+    span(
+        "t1",
+        "b1",
+        f"{T}2.000Z",
+        f"{T}3.000Z",
+        parent="a1",
+        name="chat gpt",
+        gen_ai__operation__name="chat",
+        gen_ai__request__model="gpt",
+        status=2,
+        duration_ns=1_000_000_000,
+    ),
+    span(
+        "t2",
+        "a2",
+        f"{T}3.000Z",
+        f"{T}4.000Z",
+        name="invoke_agent planner",
+        gen_ai__operation__name="invoke_agent",
+        gen_ai__conversation__id="s1",
+        gen_ai__agent__name="planner",
+        duration_ns=1_000_000_000,
+    ),
+    span(
+        "t3",
+        "a3",
+        f"{T}6.000Z",
+        f"{T}7.500Z",
+        service="other",
+        name="invoke_agent helper",
+        gen_ai__operation__name="invoke_agent",
+        conversation_id="s2",
+        gen_ai__agent__name="helper",
+        gen_ai__agent__version="2",
+        duration_ns=1_500_000_000,
+    ),
+    span(
+        "t4",
+        "a4",
+        f"{T}8.000Z",
+        f"{T}9.000Z",
+        name="invoke_agent planner",
+        gen_ai__operation__name="invoke_agent",
+        gen_ai__conversation__id="s1",
+        test__suite__run__id="run-1",
+        duration_ns=1_000_000_000,
+    ),
+]
+ALL_TIME = {"from_time": _at("0")}
+
+
+@pytest.fixture()
+def dsl() -> OpenSearchTraceRetriever:
+    return OpenSearchTraceRetriever(client=FakeDsl([dict(d) for d in DOCS]), query_language="dsl")
+
+
+def _ids(records: list[Any]) -> list[str]:
+    return [getattr(r, "trace_id", None) or r.session_id for r in records]
+
+
+# ---------------------------------------------------------------------------
+# get_trace / get_session
+# ---------------------------------------------------------------------------
+
+
+class TestGetTraceAndSession:
+    def test_ut_ret_073_get_trace_returns_the_whole_trace_or_none(self, dsl):
+        trace = dsl.get_trace("t1")
+        assert [s.span_id for s in trace.spans] == ["a1", "b1"]
+        assert dsl.get_trace("nope") is None
+
+    def test_ut_ret_074_get_session_by_the_current_and_the_older_attribute(self, dsl):
+        session = dsl.get_session("s1")
+        assert [t.trace_id for t in session.traces] == ["t1", "t2", "t4"]
+        assert all(len(t.spans) >= 1 for t in session.traces)
+        assert not session.truncated
+        assert [t.trace_id for t in dsl.get_session("s2").traces] == ["t3"]
+        # No fallback to a trace id.
+        assert dsl.get_session("t1") is None
+
+    def test_ut_ret_074_get_session_limits_and_truncation(self, dsl):
+        session = dsl.get_session("s1", max_traces=2)
+        assert [t.trace_id for t in session.traces] == ["t1", "t2"]
+        assert session.truncated
+        cut = dsl.get_session("s1", max_spans=2)
+        assert sum(len(t.spans) for t in cut.traces) == 2
+        assert cut.truncated
+
+    @pytest.mark.parametrize("method", ["get_trace", "get_session"])
+    def test_ut_ret_077_ids_must_be_non_empty_strings(self, dsl, method):
+        for bad in ("", None, 3):
+            with pytest.raises(ValueError, match="must be a non-empty string"):
+                getattr(dsl, method)(bad)
+
+    def test_ut_ret_076_trace_reads_bound_the_whole_trace_by_its_start_or_end(self, dsl):
+        # t1 starts at 1.000000001 and ends at 5.000: the bounds are exact.
+        assert dsl.get_trace("t1", from_time=_at("1")) is not None
+        assert dsl.get_trace("t1", from_time=_at("1.000001")) is None
+        assert dsl.get_trace("t1", to_time=_at("1.000001")) is not None
+        assert dsl.get_trace("t1", to_time=_at("1")) is None
+        assert dsl.get_trace("t1", from_time=_at("4"), time_field="endTime") is not None
+        assert dsl.get_trace("t1", from_time=_at("5.001"), time_field="endTime") is None
+        assert dsl.get_trace("t1", to_time=_at("5"), time_field="endTime") is None
+        assert dsl.get_trace("t1", to_time=_at("5.001"), time_field="endTime") is not None
+        # The spans are never cut by the range.
+        whole = dsl.get_trace("t1", from_time=_at("1"), to_time=_at("1.5"))
+        assert [s.span_id for s in whole.spans] == ["a1", "b1"]
+
+    def test_ut_ret_076_get_session_keeps_the_traces_in_the_range(self, dsl):
+        session = dsl.get_session("s1", from_time=_at("2.5"), to_time=_at("8.5"))
+        assert [t.trace_id for t in session.traces] == ["t2", "t4"]
+        assert dsl.get_session("s1", from_time=_at("9.5")) is None
+
+    def test_ut_ret_078_reads_by_id_have_no_default_window(self):
+        old = [span("old", "x", "2020-01-01T00:00:00Z", gen_ai__conversation__id="sx")]
+        r = OpenSearchTraceRetriever(client=FakeDsl(old), query_language="dsl")
+        assert r.get_trace("old") is not None
+        assert r.get_session("sx") is not None
+
+
+# ---------------------------------------------------------------------------
+# list_spans
+# ---------------------------------------------------------------------------
+
+
+class TestListSpans:
+    def test_ut_ret_075_filters_by_trace_service_agent_operation_and_test_run(self, dsl):
+        def ids(**kw):
+            return [s.span_id for s in dsl.list_spans(**ALL_TIME, **kw)]
+
+        assert ids() == ["a1", "b1", "a2", "a3", "a4"]
+        assert ids(trace_ids="t1") == ["a1", "b1"]
+        assert ids(trace_ids=["t2", "t3", "t2"]) == ["a2", "a3"]
+        assert ids(services="other") == ["a3"]
+        assert ids(agent_name=["helper"]) == ["a3"]
+        assert ids(operation_name="chat") == ["b1"]
+        assert ids(exclude_test_runs=True) == ["a1", "b1", "a2", "a3"]
+        assert ids(max_results=2) == ["a1", "b1"]
+        # A filter on a field no span has matches nothing.
+        assert ids(attributes={"not.mapped": "x"}) == []
+
+    def test_every_shared_filter_is_a_plain_per_span_match(self, dsl):
+        def ids(**kw):
+            return [s.span_id for s in dsl.list_spans(**ALL_TIME, **kw)]
+
+        assert ids(span_ids=["b1", "a3"]) == ["b1", "a3"]
+        assert ids(parent_span_id="a1") == ["b1"]
+        assert ids(is_root=True) == ["a1", "a2", "a3", "a4"]
+        assert ids(is_root=False) == ["b1"]
+        assert ids(name="chat gpt") == ["b1"]
+        assert ids(has_error=True) == ["b1"]
+        assert ids(has_error=False) == ["a1", "a2", "a3", "a4"]
+        assert ids(min_duration_ms=1500) == ["a1", "a3"]
+        assert ids(max_duration_ms=1000) == ["b1", "a2", "a4"]
+        assert ids(min_duration_ms=1000, max_duration_ms=1000) == ["b1", "a2", "a4"]
+        assert ids(agent_version="2") == ["a3"]
+        assert ids(model="gpt") == ["b1"]
+        assert ids(environment="prod") == ["a1"]
+        assert ids(user_id="u1") == ["a1"]
+        assert ids(attributes={"gen_ai.agent.name": "planner", "user.id": "u1"}) == ["a1"]
+        # Filters are combined with AND, on one span.
+        assert ids(user_id="u1", operation_name="chat") == []
+        # An empty list or blank values are no filter.
+        assert ids(services=[], agent_name=["", " "]) == ids()
+
+    def test_ut_ret_076_each_spans_own_time_is_bounded_and_sorted(self, dsl):
+        def ids(**kw):
+            return [s.span_id for s in dsl.list_spans(**kw)]
+
+        assert ids(from_time=_at("1.000000"), to_time=_at("3")) == ["a1", "b1"]
+        assert ids(from_time=_at("1.000001"), to_time=_at("3")) == ["b1"]
+        assert ids(from_time=_at("3"), to_time=_at("6")) == ["a2"]
+        # Ends in [4, 7.5): a2 (4.0) and a1 (5.0); a3 ends at 7.5, out. Listed by start.
+        assert ids(from_time=_at("4"), to_time=_at("7.5"), time_field="endTime") == ["a1", "a2"]
+        assert ids(**ALL_TIME, sort=("endTime", "desc")) == ["a4", "a3", "a1", "a2", "b1"]
+        assert ids(**ALL_TIME, sort=("startTime", "desc"))[:2] == ["a4", "a3"]
+
+    def test_list_spans_has_no_session_filter(self, dsl):
+        with pytest.raises(TypeError, match="unexpected keyword argument 'session_id'"):
+            dsl.list_spans(session_id="s1")  # type: ignore[call-arg]
+        with pytest.raises(TypeError, match="unexpected keyword argument 'nope'"):
+            dsl.list_spans(nope=1)  # type: ignore[call-arg]
+
+    def test_ut_ret_078_list_reads_default_to_the_last_15_minutes(self):
+        now = datetime.now(timezone.utc)
+        recent = (now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        old = (now - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        fake = FakeDsl(
+            [
+                span(
+                    "new",
+                    "n",
+                    recent,
+                    gen_ai__operation__name="invoke_agent",
+                    gen_ai__conversation__id="s",
+                ),
+                span(
+                    "old",
+                    "o",
+                    old,
+                    gen_ai__operation__name="invoke_agent",
+                    gen_ai__conversation__id="s",
+                ),
+            ]
+        )
+        r = OpenSearchTraceRetriever(client=fake, query_language="dsl")
+        assert [s.trace_id for s in r.list_spans()] == ["new"]
+        assert [t.trace_id for t in r.list_traces()] == ["new"]
+        assert [s.trace_id for s in r.list_root_spans()] == ["new"]
+        assert [[t.trace_id for t in s.traces] for s in r.list_sessions()] == [["new"]]
+        # Any bound replaces the default window.
+        assert [s.trace_id for s in r.list_spans(to_time=now)] == ["old", "new"]
+
+
+# ---------------------------------------------------------------------------
+# list_traces / list_sessions
+# ---------------------------------------------------------------------------
+
+
+class TestListTracesAndSessions:
+    def test_a_trace_matches_when_one_span_matches_every_filter_and_is_returned_whole(self, dsl):
+        traces = dsl.list_traces(**ALL_TIME, model="gpt")
+        assert _ids(traces) == ["t1"]
+        assert [s.span_id for s in traces[0].spans] == ["a1", "b1"]
+        # user.id is on a1, the model on b1: no single span has both.
+        assert dsl.list_traces(**ALL_TIME, model="gpt", user_id="u1") == []
+
+    def test_traces_newest_first_by_start_or_end_without_offline_runs(self, dsl):
+        assert _ids(dsl.list_traces(**ALL_TIME)) == ["t3", "t2", "t1"]
+        assert _ids(dsl.list_traces(**ALL_TIME, exclude_test_runs=False)) == [
+            "t4",
+            "t3",
+            "t2",
+            "t1",
+        ]
+        assert _ids(dsl.list_traces(**ALL_TIME, sort=("startTime", "asc"))) == ["t1", "t2", "t3"]
+        assert _ids(dsl.list_traces(**ALL_TIME, sort=("endTime", "asc"))) == ["t2", "t1", "t3"]
+        assert _ids(dsl.list_traces(**ALL_TIME, max_traces=1)) == ["t3"]
+        cut = dsl.list_traces(**ALL_TIME, max_spans=2)
+        assert sum(len(t.spans) for t in cut) == 2
+        assert _ids(dsl.list_traces(**ALL_TIME, session_id="s2")) == ["t3"]
+
+    def test_ut_ret_076_traces_are_selected_by_their_start_or_end(self, dsl):
+        # t1 starts before 2 but has a span in [2, 6): it is not selected by start.
+        assert _ids(dsl.list_traces(from_time=_at("2"), to_time=_at("6"))) == ["t2"]
+        # By end: t1 ends at 5, t2 at 4, t3 at 7.5.
+        by_end = dsl.list_traces(from_time=_at("4"), to_time=_at("7.5"), time_field="endTime")
+        assert _ids(by_end) == ["t2", "t1"]
+        assert dsl.list_traces(from_time=_at("9.5")) == []
+
+    def test_sessions_of_the_selected_traces(self, dsl):
+        sessions = dsl.list_sessions(**ALL_TIME)
+        assert [s.session_id for s in sessions] == ["s2", "s1"]
+        s1 = sessions[1]
+        # The offline run's trace is left out of the session too.
+        assert [t.trace_id for t in s1.traces] == ["t1", "t2"]
+        with_runs = {
+            s.session_id: s for s in dsl.list_sessions(**ALL_TIME, exclude_test_runs=False)
+        }
+        assert [t.trace_id for t in with_runs["s1"].traces] == ["t1", "t2", "t4"]
+        assert [s.session_id for s in dsl.list_sessions(**ALL_TIME, session_id="s1")] == ["s1"]
+        assert [s.session_id for s in dsl.list_sessions(**ALL_TIME, max_sessions=1)] == ["s2"]
+        assert dsl.list_sessions(**ALL_TIME, model="nope") == []
+
+    def test_session_limits(self, dsl):
+        capped = dsl.list_sessions(**ALL_TIME, session_id="s1", max_traces=1)
+        assert [t.trace_id for t in capped[0].traces] == ["t1"]
+        assert capped[0].truncated
+        # The span budget is shared: s2 (one span) uses it up, so s1 is not read.
+        assert [s.session_id for s in dsl.list_sessions(**ALL_TIME, max_spans=1)] == ["s2"]
+        cut = dsl.list_sessions(**ALL_TIME, session_id="s1", max_spans=1)
+        assert sum(len(t.spans) for t in cut[0].traces) == 1
+        assert cut[0].truncated
+
+    def test_a_blank_session_id_and_a_session_gone_meanwhile_are_skipped(self, monkeypatch):
+        docs = [
+            span("t1", "a", f"{T}1.000Z", gen_ai__conversation__id=""),
+            span("t2", "b", f"{T}2.000Z", gen_ai__conversation__id="s"),
+        ]
+        r = OpenSearchTraceRetriever(client=FakeDsl(docs), query_language="dsl")
+        assert [s.session_id for s in r.list_sessions(**ALL_TIME)] == ["s"]
+        # The session's traces were deleted between the two reads.
+        monkeypatch.setattr(r, "_conversation_trace_ids", lambda *_: ([], False))
+        assert r.list_sessions(**ALL_TIME) == []
+
+    def test_a_session_whose_traces_all_leave_the_range_is_skipped(self, dsl):
+        # t1 has a span at 2, in the range, but starts before it: its session has no trace.
+        assert dsl.list_sessions(from_time=_at("2"), to_time=_at("2.5")) == []
+
+    def test_list_root_spans_takes_the_shared_filters(self, dsl):
+        roots = dsl.list_root_spans(**ALL_TIME, user_id="u1")
+        assert [r.span_id for r in roots] == ["a1"]
+        assert dsl.list_root_spans(**ALL_TIME, session_id="s2")[0].span_id == "a3"
+        assert [r.span_id for r in dsl.list_root_spans(**ALL_TIME, time_field="endTime")] == [
+            "a3",
+            "a2",
+            "a1",
+        ]
+
+
+# ---------------------------------------------------------------------------
+# Checks and deprecations
+# ---------------------------------------------------------------------------
+
+
+class TestChecks:
+    @pytest.mark.parametrize(
+        ("kwargs", "message"),
+        [
+            ({"from_time": "2026-01-01"}, "from_time must be a datetime"),
+            ({"to_time": 3}, "to_time must be a datetime"),
+            ({"from_time": _at("2"), "to_time": _at("2")}, "from_time must be before to_time"),
+            ({"time_field": "@timestamp"}, 'time_field must be "startTime" or "endTime"'),
+            ({"sort": ("startTime",)}, "sort must be"),
+            ({"sort": ("name", "asc")}, "sort must be"),
+            ({"sort": ("endTime", "up")}, "sort must be"),
+            ({"max_results": 0}, "max_results must be a positive integer"),
+            ({"services": 3}, "services must be a string or a list of strings"),
+            ({"span_ids": ["a", 1]}, "span_ids must be a string or a list of strings"),
+            ({"is_root": "yes"}, "is_root must be a boolean"),
+            ({"exclude_test_runs": 1}, "exclude_test_runs must be a boolean"),
+            ({"min_duration_ms": -1}, "min_duration_ms must be a number of milliseconds"),
+            ({"max_duration_ms": True}, "max_duration_ms must be a number of milliseconds"),
+            ({"max_duration_ms": float("nan")}, "max_duration_ms must be a number"),
+            (
+                {"min_duration_ms": 5, "max_duration_ms": 1},
+                "min_duration_ms must not be greater than max_duration_ms",
+            ),
+            ({"attributes": ["x"]}, "attributes must be a dict"),
+            ({"attributes": {"": 1}}, "is not an attribute name"),
+            ({"attributes": {"x": None}}, 'the value of "x" must be a string, number or boolean'),
+            ({"ppl_filter": "a = 1"}, 'ppl_filter needs query_language="ppl"'),
+        ],
+    )
+    def test_ut_ret_077_options_are_checked_before_any_request(self, kwargs, message):
+        client = MagicMock()
+        r = OpenSearchTraceRetriever(client=client, query_language="dsl")
+        with pytest.raises(ValueError, match=message):
+            r.list_spans(**kwargs)
+        client.search.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("method", "kwargs"),
+        [
+            ("list_traces", {"max_traces": 0}),
+            ("list_traces", {"max_spans": -1}),
+            ("list_sessions", {"max_sessions": 0}),
+            ("list_sessions", {"max_traces": 1.5}),
+            ("get_trace", {"max_spans": 0}),
+            ("get_session", {"max_traces": 0}),
+        ],
+    )
+    def test_ut_ret_077_limits_are_positive_integers(self, method, kwargs):
+        r = OpenSearchTraceRetriever(client=MagicMock(), query_language="dsl")
+        args = ("x",) if method.startswith("get_") else ()
+        with pytest.raises(ValueError, match="must be a positive integer"):
+            getattr(r, method)(*args, **kwargs)
+
+    def test_ut_ret_080_get_traces_still_returns_what_it_did_and_warns_once(self, dsl):
+        reset_warnings()
+        with pytest.warns(DeprecationWarning, match=r"get_traces\(\) is deprecated"):
+            session = dsl.get_traces("s1")
+        assert [t.trace_id for t in session.traces] == ["t1", "t2", "t4"]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert [t.trace_id for t in dsl.get_traces("t3").traces] == ["t3"]
+        assert dsl.get_traces("nope").traces == []
+
+    def test_ut_ret_081_since_is_a_deprecated_alias_of_from_time(self, dsl):
+        reset_warnings()
+        with pytest.warns(DeprecationWarning, match=r"since=.*deprecated: pass from_time"):
+            roots = dsl.list_root_spans(since=_at("5"))
+        assert [r.span_id for r in roots] == ["a3"]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert dsl.list_root_spans(since=_at("5")) == roots
+        with pytest.raises(ValueError, match="pass from_time or since"):
+            dsl.list_root_spans(since=_at("1"), from_time=_at("1"))
+        with pytest.raises(ValueError, match="since must be a datetime"):
+            dsl.list_root_spans(since="yesterday")  # type: ignore[arg-type]
+
+    def test_list_root_spans_checks_before_returning_nothing(self, dsl):
+        assert dsl.list_root_spans(max_results=0) == []
+        with pytest.raises(ValueError, match="from_time must be a datetime"):
+            dsl.list_root_spans(max_results=0, from_time="x")  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# find_evaluated_trace_ids in a time range
+# ---------------------------------------------------------------------------
+
+
+class TestEvaluatedInRange:
+    RESULTS = [
+        {"eventName": "gen_ai.evaluation.result", "traceId": "t1", "@timestamp": f"{T}1.000Z"},
+        {"eventName": "gen_ai.evaluation.result", "traceId": "t2", "@timestamp": f"{T}5.000Z"},
+    ]
+
+    def test_ut_ret_079_only_results_in_the_range_count(self):
+        r = OpenSearchTraceRetriever(client=FakeDsl(self.RESULTS), query_language="dsl")
+        assert r.find_evaluated_trace_ids(["t1", "t2"]) == {"t1", "t2"}
+        assert r.find_evaluated_trace_ids(["t1", "t2"], from_time=_at("2")) == {"t2"}
+        assert r.find_evaluated_trace_ids(["t1", "t2"], to_time=_at("5")) == {"t1"}
+        with pytest.raises(ValueError, match="from_time must be before to_time"):
+            r.find_evaluated_trace_ids(["t1"], from_time=_at("5"), to_time=_at("1"))
+
+    def test_ut_ret_079_ppl_bounds_the_result_timestamp(self):
+        client = MagicMock()
+        client.transport.perform_request.return_value = {
+            "schema": [{"name": "results"}, {"name": "traceId"}],
+            "datarows": [[1, "t2"]],
+        }
+        r = OpenSearchTraceRetriever(client=client, query_language="ppl")
+        assert r.find_evaluated_trace_ids(["t1", "t2"], from_time=_at("2")) == {"t2"}
+        query = client.transport.perform_request.call_args_list[0].kwargs["body"]["query"]
+        assert "`@timestamp` >= '2026-03-01 10:00:02.000'" in query
+
+
+# ---------------------------------------------------------------------------
+# The PPL side of the reads
+# ---------------------------------------------------------------------------
+
+
+def _ppl_client(responses: list[Any]) -> MagicMock:
+    """A client whose PPL answers are *responses* in order (a dict, or an error to raise)."""
+    client = MagicMock()
+    pending = list(responses)
+
+    def perform(method, path, body=None, **_):
+        answer = pending.pop(0) if pending else {"schema": [], "datarows": []}
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    client.transport.perform_request.side_effect = perform
+    return client
+
+
+def _queries(client: MagicMock) -> list[str]:
+    return [c.kwargs["body"]["query"] for c in client.transport.perform_request.call_args_list]
+
+
+def _rows(columns: list[str], *rows: list[Any]) -> dict[str, Any]:
+    return {"schema": [{"name": c} for c in columns], "datarows": [list(r) for r in rows]}
+
+
+SPAN_COLUMNS = ["traceId", "spanId", "parentSpanId", "startTime", "endTime"]
+
+
+class TestPplReads:
+    def test_list_spans_sends_the_filters_and_the_sort(self):
+        client = _ppl_client(
+            [_rows(SPAN_COLUMNS, ["t1", "s1", "", "2026-03-01 10:00:01", "2026-03-01 10:00:02"])]
+        )
+        r = OpenSearchTraceRetriever(client=client, query_language="ppl")
+        spans = r.list_spans(
+            **ALL_TIME,
+            services="svc",
+            attributes={"flag": True, "n": 2},
+            is_root=True,
+            ppl_filter="| where name = 'x|y'",
+            sort=("endTime", "desc"),
+        )
+        assert [s.span_id for s in spans] == ["s1"]
+        query = _queries(client)[0]
+        assert "`serviceName` in ('svc')" in query
+        assert "`attributes.flag` in (true)" in query and "`attributes.n` in (2)" in query
+        assert "`parentSpanId` = ''" in query
+        assert "(name = 'x|y')" in query
+        assert "sort - `endTime`, - traceId, - `spanId`" in query
+
+    def test_the_next_page_follows_the_sort_order(self):
+        page = _rows(SPAN_COLUMNS, ["t1", "s1", "", "2026-03-01 10:00:01", "2026-03-01 10:00:09"])
+        client = _ppl_client([page, _rows(SPAN_COLUMNS)])
+        r = OpenSearchTraceRetriever(client=client, query_language="ppl", page_size=1)
+        r.list_spans(**ALL_TIME, sort=("endTime", "desc"), max_results=5)
+        second = _queries(client)[1]
+        assert "cast(`endTime` as string) < '2026-03-01 10:00:09'" in second
+
+    def test_an_unmapped_filter_field_matches_nothing(self):
+        from opensearchpy.exceptions import TransportError
+
+        missing = TransportError(
+            400, "error", {"error": {"reason": "Field [attributes.user.id] not found"}}
+        )
+        client = _ppl_client([missing])
+        r = OpenSearchTraceRetriever(client=client, query_language="ppl")
+        assert r.list_spans(**ALL_TIME, user_id="u1") == []
+        assert r.list_traces(**ALL_TIME, user_id="u1") == []
+
+    def test_traces_and_their_bounds_are_read_with_stats(self):
+        empty = _rows(["spans", "traceId"])
+        client = _ppl_client(
+            [
+                _rows(["spans", "traceId"], [2, "t1"], [1, "t2"]),  # spans in the range
+                empty,  # (the next page)
+                _rows(["spans", "traceId"], [1, "t1"], [1, "t2"]),  # matching the filters
+                _rows(["spans", "traceId"], [1, "t2"]),  # started before from_time
+                empty,
+                empty,  # no offline run
+                _rows(["bound", "traceId"], ["2026-03-01 10:00:01.5", "t1"]),
+                _rows(SPAN_COLUMNS, ["t1", "s1", "", "2026-03-01 10:00:01.5", None]),
+            ]
+        )
+        r = OpenSearchTraceRetriever(client=client, query_language="ppl")
+        traces = r.list_traces(from_time=_at("1"), services="svc")
+        assert [t.trace_id for t in traces] == ["t1"]
+        queries = _queries(client)
+        assert "stats count() as spans by traceId" in queries[0]
+        assert "`serviceName` in ('svc')" in queries[2]
+        assert "`startTime` < '2026-03-01 10:00:01.000'" in queries[3]
+        assert "isnotnull(`attributes.test.suite.run.id`)" in queries[5]
+        assert "stats min(`startTime`) as bound by traceId" in queries[6]
+
+    def test_a_trace_read_on_an_unmapped_field_finds_nothing(self):
+        from opensearchpy.exceptions import TransportError
+
+        def missing(name: str) -> TransportError:
+            return TransportError(400, "error", {"error": {"reason": f"Field [{name}] not found"}})
+
+        client = _ppl_client([missing("endTime"), missing("attributes.x"), missing("@timestamp")])
+        r = OpenSearchTraceRetriever(client=client, query_language="ppl")
+        assert r._trace_bounds(["t1"], "endTime") == {}
+        assert r._trace_ids_where(None, sq.SpanQuery(terms=[("attributes.x", ["1"])])) == set()
+        assert r.find_evaluated_trace_ids(["t1"], from_time=_at("1")) == set()
+
+
+class TestDslPrimitives:
+    def test_bounds_of_traces_without_a_value_sort_first(self):
+        fake = FakeDsl([{"traceId": "t1", "spanId": "s"}])
+        r = OpenSearchTraceRetriever(client=fake, query_language="dsl")
+        assert r._trace_bounds(["t1"], "startTime") == {"t1": ".000000000"}
+
+    def test_trace_ids_are_looked_up_page_size_at_a_time(self):
+        fake = FakeDsl([dict(d) for d in DOCS])
+        r = OpenSearchTraceRetriever(client=fake, query_language="dsl", page_size=2)
+        found = r._trace_ids_where(["t1", "t2", "t3"], sq.SpanQuery())
+        assert found == {"t1", "t2", "t3"}
+        sizes = [b["aggs"]["by_trace"]["terms"]["size"] for b in fake.bodies]
+        assert sizes == [2, 1]
+
+
+# ---------------------------------------------------------------------------
+# The compiled filters
+# ---------------------------------------------------------------------------
+
+
+class TestCompiledFilters:
+    def test_ppl_filter_is_one_boolean_expression(self):
+        assert sq.ppl_filter_of("  | where a = 1 ") == "a = 1"
+        assert sq.ppl_filter_of("WHERE a = 1") == "a = 1"
+        assert sq.ppl_filter_of("whereabouts = 1") == "whereabouts = 1"
+        assert sq.ppl_filter_of("a = 'x | y' and `b|c` = \"d|e\"") == (
+            "a = 'x | y' and `b|c` = \"d|e\""
+        )
+        for bad in ("", "| where ", "where"):
+            with pytest.raises(ValueError, match="must be a boolean expression"):
+                sq.ppl_filter_of(bad)
+        with pytest.raises(ValueError, match="a \\| outside quotes"):
+            sq.ppl_filter_of("a = 1 | head 5")
+        with pytest.raises(ValueError, match="ppl_filter must be a string"):
+            sq.ppl_filter_of(5)
+
+    def test_ut_ret_076_ppl_ranges_are_exact_below_the_millisecond(self):
+        whole = sq.Range(from_time=_at("1.5"), to_time=_at("2"))
+        assert sq.ppl_range(whole) == [
+            "`startTime` >= '2026-03-01 10:00:01.500'",
+            "`startTime` < '2026-03-01 10:00:02.000'",
+        ]
+        fine = sq.Range(field="endTime", from_time=_at("1.5004"), to_time=_at("2.000001"))
+        start, end = sq.ppl_range(fine)
+        assert start == (
+            "`endTime` >= '2026-03-01 10:00:01.500' and (`endTime` >= '2026-03-01 10:00:01.501'"
+            " or cast(`endTime` as string) >= '2026-03-01 10:00:01.5004')"
+        )
+        assert end == (
+            "`endTime` < '2026-03-01 10:00:02.001' and (`endTime` < '2026-03-01 10:00:02.000'"
+            " or cast(`endTime` as string) < '2026-03-01 10:00:02.000001')"
+        )
+
+    def test_dsl_ranges_keep_microseconds(self):
+        (clause,) = sq.dsl_range(sq.Range(from_time=_at("1.5004"), to_time=_at("2")))
+        assert clause == {
+            "range": {
+                "startTime": {
+                    "gte": "2026-03-01T10:00:01.500400Z",
+                    "lt": "2026-03-01T10:00:02.000Z",
+                }
+            }
+        }
+
+    def test_ppl_conditions_name_only_mapped_fields(self):
+        q = sq.SpanQuery(
+            session_ids=["s"],
+            with_session=False,
+            test_runs_only=True,
+            has_error=False,
+            exclude_test_runs=True,
+            min_duration_ns=5,
+            max_duration_ns=9,
+            is_root=False,
+            range=sq.Range(from_time=_at("1")),
+        )
+        conditions = sq.ppl_conditions(q, frozenset({"attributes.conversation_id"}))
+        assert conditions is not None
+        text = " and ".join(conditions)
+        assert "`attributes.conversation_id`" not in text
+        assert "`attributes.gen_ai.conversation.id` in ('s')" in text
+        assert "isnotnull(`attributes.test.suite.run.id`)" in text
+        assert "(isnull(`status.code`) or `status.code` != 2)" in text
+        assert "durationInNanos >= 5" in text and "durationInNanos <= 9" in text
+        assert "`parentSpanId` != ''" in text
+        # A filter that cannot hold: None; an exclusion that cannot apply: left out.
+        for field, query in [
+            ("attributes.test.suite.run.id", q),
+            ("durationInNanos", q),
+            ("parentSpanId", q),
+            ("startTime", q),
+            ("status.code", sq.SpanQuery(has_error=True)),
+        ]:
+            assert sq.ppl_conditions(query, frozenset({field})) is None, field
+        assert sq.ppl_conditions(sq.SpanQuery(has_error=True), frozenset()) == ["`status.code` = 2"]
+        assert sq.ppl_conditions(sq.SpanQuery(min_duration_ns=3), frozenset()) == [
+            "durationInNanos >= 3"
+        ]
+        assert sq.ppl_conditions(sq.SpanQuery(max_duration_ns=4), frozenset()) == [
+            "durationInNanos <= 4"
+        ]
+        every_session_field = frozenset(sq.CONVERSATION_FIELDS)
+        assert sq.ppl_conditions(sq.SpanQuery(with_session=True), every_session_field) is None
+        assert (
+            sq.ppl_conditions(
+                sq.SpanQuery(has_error=False, exclude_test_runs=True),
+                frozenset({"status.code", "attributes.test.suite.run.id"}),
+            )
+            == []
+        )
+        sessions = sq.ppl_conditions(sq.SpanQuery(with_session=True), frozenset())
+        assert sessions == [
+            "(isnotnull(`attributes.gen_ai.conversation.id`) or "
+            "isnotnull(`attributes.conversation_id`) or "
+            "isnotnull(`attributes.gen_ai.conversation_id`))"
+        ]
+        assert sq.ppl_conditions(sq.SpanQuery(trace_ids=["a", "b"]), frozenset()) == [
+            "traceId in ('a', 'b')"
+        ]
+
+    def test_dsl_filters_of_every_clause(self):
+        q = sq.SpanQuery(
+            trace_ids=["a", "b"],
+            session_ids=["s"],
+            with_session=True,
+            test_runs_only=True,
+            is_root=True,
+            has_error=False,
+            min_duration_ns=1,
+            exclude_test_runs=True,
+        )
+        flt, must_not = sq.dsl_filters(q)
+        assert {"terms": {"traceId": ["a", "b"]}} in flt
+        assert {"exists": {"field": "attributes.test.suite.run.id"}} in flt
+        assert {"term": {"parentSpanId": ""}} in flt
+        assert {"range": {"durationInNanos": {"gte": 1}}} in flt
+        assert {"term": {"status.code": 2}} in must_not
+        assert {"exists": {"field": "attributes.test.suite.run.id"}} in must_not
+
+    def test_the_default_window_is_whole_milliseconds_and_naive_times_are_utc(self):
+        window = sq.range_of(default_window=True)
+        assert window.from_time is not None and window.from_time.microsecond % 1000 == 0
+        assert datetime.now(timezone.utc) - window.from_time >= timedelta(minutes=15)
+        naive = sq.range_of(datetime(2026, 1, 1, 12))
+        assert naive.from_time == datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
+        other = sq.range_of(datetime(2026, 1, 1, 12, tzinfo=timezone(timedelta(hours=2))))
+        assert other.from_time == datetime(2026, 1, 1, 10, tzinfo=timezone.utc)
+        assert sq.range_of(default_window=False).bounded is False
+        assert sq.values_of("x", ("a", "a", "b")) == ["a", "b"]

@@ -169,8 +169,7 @@ class TestRetrieverShared:
         ]
         retriever = OpenSearchTraceRetriever(client=client, query_language=language)
         assert [t.trace_id for t in retriever.get_traces("t1").traces] == ["t1"]
-        session = OpenSearchTraceRetriever._build_session("s", [{"spanId": "x"}])
-        assert session.traces == []
+        assert OpenSearchTraceRetriever._group([{"spanId": "x"}]) == []
 
 
 # ---------------------------------------------------------------------------

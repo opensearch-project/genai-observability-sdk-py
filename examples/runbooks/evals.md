@@ -89,7 +89,7 @@ retriever = OpenSearchTraceRetriever(
     host="https://localhost:9200", auth=("admin", password), verify_certs=False
 )
 roots = retriever.list_root_spans(
-    services=["travel-assistant-evals-native-py"], since=since, max_results=500
+    services=["travel-assistant-evals-native-py"], from_time=since, max_results=500
 )
 # This agent's online runs only: not the judge's own chat traces, not the offline cases
 roots = [
