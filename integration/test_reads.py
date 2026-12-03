@@ -1,0 +1,423 @@
+# Copyright OpenSearch Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+"""The explicit reads (get_trace, get_session, list_spans, list_traces,
+list_sessions), their filters and time ranges, in both query languages.
+
+Spans with exact nanosecond times go into an index of their own, so every
+bound and order can be checked to the nanosecond; one flow sends real agent
+runs through register() and Data Prepper.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from collections.abc import Iterator
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import pytest
+import requests
+from it_helpers import OPENSEARCH_URL, flush, wait_for_spans
+from opentelemetry import trace
+from test_paging import CAP, _set_size_limit
+
+from opensearch_genai_observability_sdk_py import Op, OpenSearchTraceRetriever, observe
+
+DAY = "2026-03-01T10:00:0"
+KEYWORD = {"type": "keyword"}
+
+
+def _at(seconds: str) -> datetime:
+    return datetime.fromisoformat(f"{DAY}{seconds}+00:00")
+
+
+def _span(
+    trace_id: str,
+    span_id: str,
+    start: str,
+    end: str,
+    *,
+    parent: str = "",
+    service: str = "reads-svc",
+    name: str = "invoke_agent planner",
+    status: int = 0,
+    resource: dict[str, Any] | None = None,
+    **attributes: Any,
+) -> dict[str, Any]:
+    def nanos(text: str) -> int:
+        clock, _, fraction = text.rstrip("Z").partition(".")
+        whole = datetime.fromisoformat(clock + "+00:00").timestamp()
+        return int(whole) * 10**9 + int(fraction.ljust(9, "0"))
+
+    return {
+        "traceId": trace_id,
+        "spanId": span_id,
+        "parentSpanId": parent,
+        "serviceName": service,
+        "name": name,
+        "startTime": f"{DAY}{start}",
+        "endTime": f"{DAY}{end}",
+        "durationInNanos": nanos(f"{DAY}{end}") - nanos(f"{DAY}{start}"),
+        "status": {"code": status},
+        "resource": {"attributes": resource or {}},
+        "attributes": {k.replace("__", "."): v for k, v in attributes.items()},
+    }
+
+
+DOCS = [
+    _span(
+        "t1",
+        "a1",
+        "1.000000001Z",
+        "5Z",
+        gen_ai__operation__name="invoke_agent",
+        gen_ai__conversation__id="s1",
+        gen_ai__agent__name="planner",
+        user__id="u1",
+        resource={"deployment.environment.name": "prod"},
+    ),
+    _span(
+        "t1",
+        "b1",
+        "2Z",
+        "3Z",
+        parent="a1",
+        name="chat gpt",
+        status=2,
+        gen_ai__operation__name="chat",
+        gen_ai__request__model="gpt",
+    ),
+    _span(
+        "t2",
+        "a2",
+        "3Z",
+        "4Z",
+        gen_ai__operation__name="invoke_agent",
+        gen_ai__conversation__id="s1",
+        gen_ai__agent__name="planner",
+    ),
+    _span(
+        "t3",
+        "a3",
+        "6Z",
+        "7.500Z",
+        service="reads-other",
+        name="invoke_agent helper",
+        gen_ai__operation__name="invoke_agent",
+        conversation_id="s2",
+        gen_ai__agent__name="helper",
+        gen_ai__agent__version="2",
+    ),
+    _span(
+        "t4",
+        "a4",
+        "8Z",
+        "9Z",
+        gen_ai__operation__name="invoke_agent",
+        gen_ai__conversation__id="s1",
+        test__suite__run__id="run-1",
+    ),
+]
+ALL = {"from_time": _at("0"), "to_time": _at("9.999")}
+
+
+def _bulk(index: str, docs: list[dict[str, Any]]) -> None:
+    lines = []
+    for doc in docs:
+        lines += [json.dumps({"index": {"_index": index}}), json.dumps(doc)]
+    response = requests.post(
+        f"{OPENSEARCH_URL}/_bulk",
+        params={"refresh": "true"},
+        data="\n".join(lines) + "\n",
+        headers={"Content-Type": "application/x-ndjson"},
+        timeout=60,
+    )
+    response.raise_for_status()
+    assert not response.json()["errors"]
+
+
+def _index(name: str, properties: dict[str, Any]) -> None:
+    requests.put(
+        f"{OPENSEARCH_URL}/{name}",
+        json={
+            "mappings": {
+                "dynamic_templates": [
+                    {"strings": {"match_mapping_type": "string", "mapping": KEYWORD}}
+                ],
+                "properties": properties,
+            }
+        },
+        timeout=30,
+    ).raise_for_status()
+
+
+SPAN_MAPPING = {
+    "traceId": KEYWORD,
+    "spanId": KEYWORD,
+    "parentSpanId": KEYWORD,
+    "serviceName": KEYWORD,
+    "name": KEYWORD,
+    "startTime": {"type": "date_nanos"},
+    "endTime": {"type": "date_nanos"},
+    "durationInNanos": {"type": "long"},
+    "status": {"properties": {"code": {"type": "integer"}}},
+}
+
+
+@pytest.fixture()
+def small_cap() -> Iterator[int]:
+    """``plugins.query.size_limit`` lowered for the test, then reset."""
+    _set_size_limit(CAP)
+    try:
+        yield CAP
+    finally:
+        _set_size_limit(None)
+
+
+@pytest.fixture(scope="module")
+def spans_index() -> Iterator[str]:
+    index = f"sdkpy-reads-{uuid.uuid4().hex[:10]}"
+    _index(index, SPAN_MAPPING)
+    _bulk(index, DOCS)
+    yield index
+    requests.delete(f"{OPENSEARCH_URL}/{index}", timeout=30)
+
+
+def _both(index: str, **kwargs: Any) -> list[OpenSearchTraceRetriever]:
+    return [
+        OpenSearchTraceRetriever(host=OPENSEARCH_URL, index=index, query_language=lang, **kwargs)
+        for lang in ("dsl", "ppl")
+    ]
+
+
+def _shape(value: Any) -> Any:
+    """Records as comparable data (raw documents left out: PPL and DSL key order differ)."""
+    if value is None:
+        return None
+    if isinstance(value, list):
+        return [_shape(v) for v in value]
+    if hasattr(value, "spans"):
+        return (value.trace_id, [s.span_id for s in value.spans])
+    if hasattr(value, "traces"):
+        return (value.session_id, _shape(value.traces), value.truncated)
+    return (value.trace_id, value.span_id, value.start_time)
+
+
+LANGUAGES = pytest.mark.parametrize("language", ["dsl", "ppl"])
+
+
+@LANGUAGES
+def test_it_ret_038_get_session_get_trace_and_list_spans_read_the_agent_runs(spans_index, language):
+    r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, index=spans_index, query_language=language)
+    session = r.get_session("s1")
+    assert [(t.trace_id, [s.span_id for s in t.spans]) for t in session.traces] == [
+        ("t1", ["a1", "b1"]),
+        ("t2", ["a2"]),
+        ("t4", ["a4"]),
+    ]
+    assert [t.trace_id for t in r.get_session("s2").traces] == ["t3"]  # the older attribute
+    assert [s.span_id for s in r.get_trace("t1").spans] == ["a1", "b1"]
+    assert [s.span_id for s in r.list_spans(**ALL, trace_ids=["t2", "t3"])] == ["a2", "a3"]
+    assert r.get_trace("nope") is None
+    assert r.get_session("nope") is None
+    assert r.get_session("t1") is None  # no fallback to a trace id
+    assert r.list_spans(**ALL, trace_ids="nope") == []
+
+
+@LANGUAGES
+def test_it_ret_039_time_bounds_cut_exactly_in_every_read(spans_index, language, small_cap):
+    r = OpenSearchTraceRetriever(
+        host=OPENSEARCH_URL, index=spans_index, query_language=language, page_size=2
+    )
+
+    def spans(**kw: Any) -> list[str]:
+        return [s.span_id for s in r.list_spans(**kw)]
+
+    # a1 starts at 1.000000001: after 1.000, before 1.000001 (microseconds).
+    assert spans(from_time=_at("1"), to_time=_at("2")) == ["a1"]
+    assert spans(from_time=_at("1.000001"), to_time=_at("2.001")) == ["b1"]
+    assert spans(from_time=_at("0"), to_time=_at("1.000000")) == []
+    assert spans(from_time=_at("2"), to_time=_at("3")) == ["b1"]  # to_time exclusive
+    assert spans(from_time=_at("3"), to_time=_at("4"), time_field="endTime") == ["b1"]
+    assert spans(**ALL, sort=("endTime", "desc")) == ["a4", "a3", "a1", "a2", "b1"]
+    # Whole traces, bounded by their start or end; their spans never cut.
+    assert r.get_trace("t1", from_time=_at("1")) is not None
+    assert r.get_trace("t1", from_time=_at("1.000001")) is None
+    assert r.get_trace("t1", to_time=_at("5"), time_field="endTime") is None
+    assert [s.span_id for s in r.get_trace("t1", to_time=_at("1.5")).spans] == ["a1", "b1"]
+    assert [t.trace_id for t in r.list_traces(from_time=_at("2"), to_time=_at("6"))] == ["t2"]
+    by_end = r.list_traces(from_time=_at("4"), to_time=_at("7.5"), time_field="endTime")
+    assert [t.trace_id for t in by_end] == ["t2", "t1"]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"exclude_test_runs": False},
+        {"services": "reads-other"},
+        {"agent_name": ["planner", "helper"]},
+        {"agent_version": "2"},
+        {"operation_name": "chat"},
+        {"model": "gpt"},
+        {"environment": "prod"},
+        {"user_id": "u1"},
+        {"is_root": False},
+        {"has_error": True},
+        {"has_error": False},
+        {"min_duration_ms": 1500},
+        {"max_duration_ms": 1000},
+        {"parent_span_id": "a1"},
+        {"span_ids": ["a2", "b1"]},
+        {"name": "invoke_agent helper"},
+        {"attributes": {"gen_ai.agent.name": "planner", "user.id": "u1"}},
+        {"attributes": {"not.mapped": "x"}},
+        {"sort": ("endTime", "asc")},
+    ],
+    ids=lambda o: ",".join(o) or "none",
+)
+def test_it_ret_040_dsl_and_ppl_agree_on_every_read_and_filter(spans_index, options):
+    dsl, ppl = _both(spans_index)
+    span_options = {k: v for k, v in options.items()}
+    for read in ("list_spans", "list_traces", "list_sessions"):
+        got = [_shape(getattr(r, read)(**ALL, **span_options)) for r in (dsl, ppl)]
+        assert got[0] == got[1], (read, options)
+    roots = {k: v for k, v in options.items() if k != "sort"}
+    assert _shape(dsl.list_root_spans(**ALL, **roots)) == _shape(
+        ppl.list_root_spans(**ALL, **roots)
+    )
+    for session in ("s1", "s2"):
+        assert _shape(dsl.get_session(session)) == _shape(ppl.get_session(session))
+
+
+@LANGUAGES
+def test_it_ret_040_traces_and_sessions_by_one_matching_span(spans_index, language):
+    r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, index=spans_index, query_language=language)
+    (trace_record,) = r.list_traces(**ALL, model="gpt")
+    assert [s.span_id for s in trace_record.spans] == ["a1", "b1"]  # returned whole
+    assert r.list_traces(**ALL, model="gpt", user_id="u1") == []  # no one span has both
+    assert [t.trace_id for t in r.list_traces(**ALL)] == ["t3", "t2", "t1"]
+    sessions = r.list_sessions(**ALL)
+    assert [(s.session_id, [t.trace_id for t in s.traces]) for s in sessions] == [
+        ("s2", ["t3"]),
+        ("s1", ["t1", "t2"]),
+    ]
+    assert [s.session_id for s in r.list_sessions(**ALL, session_id="s1")] == ["s1"]
+    if language == "ppl":
+        chats = r.list_spans(
+            **ALL, ppl_filter="| where `attributes.gen_ai.operation.name` = 'chat'"
+        )
+        assert [s.span_id for s in chats] == ["b1"]
+        helpers = r.list_traces(**ALL, ppl_filter="name = 'invoke_agent helper'")
+        assert [t.trace_id for t in helpers] == ["t3"]
+
+
+@pytest.fixture(scope="module")
+def results_index() -> Iterator[str]:
+    index = f"sdkpy-reads-results-{uuid.uuid4().hex[:10]}"
+    _index(index, {"traceId": KEYWORD, "eventName": KEYWORD, "@timestamp": {"type": "date"}})
+    _bulk(
+        index,
+        [
+            {
+                "eventName": "gen_ai.evaluation.result",
+                "traceId": "t1",
+                "@timestamp": f"{DAY}1.000Z",
+            },
+            {
+                "eventName": "gen_ai.evaluation.result",
+                "traceId": "t2",
+                "@timestamp": f"{DAY}5.000Z",
+            },
+        ],
+    )
+    yield index
+    requests.delete(f"{OPENSEARCH_URL}/{index}", timeout=30)
+
+
+@LANGUAGES
+def test_it_ret_041_find_evaluated_trace_ids_counts_only_results_in_the_range(
+    results_index, language
+):
+    r = OpenSearchTraceRetriever(
+        host=OPENSEARCH_URL, evaluation_index=results_index, query_language=language
+    )
+    ids = ["t1", "t2", "t3"]
+    assert r.find_evaluated_trace_ids(ids) == {"t1", "t2"}
+    assert r.find_evaluated_trace_ids(ids, from_time=_at("1.001")) == {"t2"}
+    assert r.find_evaluated_trace_ids(ids, from_time=_at("1")) == {"t1", "t2"}
+    assert r.find_evaluated_trace_ids(ids, to_time=_at("5")) == {"t1"}
+
+
+@LANGUAGES
+def test_it_ret_042_options_are_checked_before_any_request(language):
+    # Nothing listens on this port: any request would fail with a connection error.
+    with __import__("socket").socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        closed = f"http://127.0.0.1:{probe.getsockname()[1]}"
+    r = OpenSearchTraceRetriever(host=closed, query_language=language, max_retries=0)
+    for call, message in (
+        (lambda: r.list_spans(from_time=_at("2"), to_time=_at("1")), "from_time must be before"),
+        (lambda: r.list_traces(max_traces=0), "max_traces must be a positive integer"),
+        (lambda: r.get_trace(""), "trace_id must be a non-empty string"),
+        (lambda: r.list_sessions(sort=("name", "asc")), "sort must be"),
+        (lambda: r.list_root_spans(since=_at("1"), from_time=_at("1")), "since"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            call()
+    bad_filter = "outside quotes" if language == "ppl" else 'needs query_language="ppl"'
+    with pytest.raises(ValueError, match=bad_filter):
+        r.list_spans(ppl_filter="a = 1 | head 1")
+
+
+@LANGUAGES
+def test_it_ret_042_the_deprecated_since_and_get_traces_still_work(spans_index, language):
+    from opensearch_genai_observability_sdk_py._internal import reset_warnings
+
+    reset_warnings()  # each is warned once per process
+    r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, index=spans_index, query_language=language)
+    with pytest.warns(DeprecationWarning):
+        old = r.list_root_spans(since=_at("5"))
+    assert _shape(old) == _shape(r.list_root_spans(from_time=_at("5")))
+    with pytest.warns(DeprecationWarning):
+        session = r.get_traces("s1")
+    assert [t.trace_id for t in session.traces] == ["t1", "t2", "t4"]
+
+
+def test_it_ret_040_real_agent_runs_through_data_prepper(sdk, service, monkeypatch):
+    """Spans as Data Prepper stores them: resource attributes, status, durations."""
+    monkeypatch.setenv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment.name=it-reads")
+    sdk(batch=False)
+    session = f"session-{uuid.uuid4().hex[:8]}"
+
+    @observe(name="reads_agent", op=Op.INVOKE_AGENT)
+    def agent(question: str) -> str:
+        trace.get_current_span().set_attribute("gen_ai.conversation.id", session)
+        trace.get_current_span().set_attribute("user.id", "reader-1")
+        return tool(question)
+
+    @observe(name="lookup", op=Op.EXECUTE_TOOL)
+    def tool(question: str) -> str:
+        time.sleep(0.02)
+        if question == "boom":
+            raise ValueError("tool failed")
+        return question
+
+    started = datetime.now(timezone.utc) - timedelta(seconds=5)
+    agent("ok")
+    with pytest.raises(ValueError):
+        agent("boom")
+    flush()
+    wait_for_spans(service, 4)
+    for r in _both("otel-v1-apm-span-*"):
+        recent = {"from_time": started, "services": service}
+        assert len(r.list_spans(**recent, environment="it-reads")) == 4
+        (failed,) = r.list_traces(**recent, has_error=True, operation_name="execute_tool")
+        assert len(failed.spans) == 2
+        assert len(r.list_spans(**recent, min_duration_ms=15, operation_name="execute_tool")) == 2
+        (one,) = r.list_sessions(**recent, user_id="reader-1")
+        assert (one.session_id, len(one.traces)) == (session, 2)
+        assert r.get_session(session, from_time=started) is not None

@@ -288,3 +288,13 @@ Against the security-enabled OpenSearch (`opensearch-secure`), over real TLS, in
 | IT-AUTH-004 | a client certificate (mTLS) reads with no other credentials |
 | IT-AUTH-005 | a missing or expired JWT is rejected with 401 |
 | IT-AUTH-006 | a server certificate from another CA fails TLS verification |
+
+## Added in round 6 (explicit reads and time ranges, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| IT-RET-038 | get session, get trace and get spans read the agent runs, in both languages; unknown ids return nothing |
+| IT-RET-039 | with plugins.query.size_limit lowered, get trace and get spans read the same in both languages, and time bounds cut at the millisecond exactly |
+| IT-RET-040 | DSL and PPL agree on get session and get spans |
+| IT-RET-041 | find evaluated trace ids counts only results in the time range, in both languages |
+| IT-RET-042 | time ranges, ids and limits of the explicit reads are checked before any request; the deprecated since still works |
