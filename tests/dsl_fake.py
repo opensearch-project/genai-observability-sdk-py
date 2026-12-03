@@ -200,7 +200,15 @@ class FakeDsl:
             order = terms.get("order")
             if order:
                 ((sub, direction),) = order.items()
-                buckets.sort(key=lambda b: (b[sub]["value"], b["key"]), reverse=direction == "desc")
+                # A bucket without a value sorts as infinity, as OpenSearch's min does.
+                buckets.sort(
+                    key=lambda b: (
+                        b[sub]["value"] is None,
+                        b[sub]["value"] or 0,
+                        b["key"],
+                    ),
+                    reverse=direction == "desc",
+                )
             else:
                 buckets.sort(key=lambda b: (-b["doc_count"], b["key"]))
             size = terms.get("size", 10)

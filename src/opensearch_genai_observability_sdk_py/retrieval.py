@@ -958,6 +958,7 @@ class OpenSearchTraceRetriever:
             q,
             _sq.sort_of(sort, "desc"),
             lambda settled: len(sessions_in(settled)) >= max_sessions,
+            "list_sessions",
         )
         session_ids = sessions_in(trace_ids)
         sessions: list[SessionRecord] = []
@@ -1285,6 +1286,7 @@ class OpenSearchTraceRetriever:
         q: SpanQuery,
         sort: tuple[str, bool],
         enough: Callable[[list[str]], bool],
+        method: str = "list_traces",
     ) -> tuple[list[str], bool]:
         """The traces a list read selects, in *sort* order, walking until ``enough(settled)``.
 
@@ -1315,7 +1317,15 @@ class OpenSearchTraceRetriever:
         # the other two orders a trace's bound can lie before its first matching span,
         # so the walk reads every span in the range (the bounding span is in it when
         # the range is on the walk's own field) and the filters are checked per trace.
-        if (field_name == _START_FIELD) == descending:
+        # With the range on the walk's own field and both of its ends set (a past
+        # window), the side every span keeps leaves the walk open past the window
+        # (later starts, or earlier ends): the walk then reads the spans of the whole
+        # range, which hold each trace's bounding span, and checks the filters per
+        # trace, so a busy index outside the window costs nothing.
+        both_ends = range_.from_time is not None and range_.to_time is not None
+        if (field_name == _START_FIELD) == descending and not (
+            both_ends and range_.field == field_name
+        ):
             walk_query = filters.but(range=every_span)
         else:
             walk_range = range_ if not range_.bounded or range_.field == field_name else every_span
@@ -1329,7 +1339,8 @@ class OpenSearchTraceRetriever:
 
         walked = 0
         capped = False
-        for docs, cursor in self._walk_spans(walk_query, sort):
+        pages = self._walk_spans(walk_query, sort)
+        for docs, cursor in pages:
             walked += len(docs)
             fresh = []
             for doc in docs:
@@ -1358,7 +1369,16 @@ class OpenSearchTraceRetriever:
             if enough(settled):
                 break
             if walked >= _WALK_MAX_SPANS or len(seen) >= _MAX_ROWS:
-                capped = True
+                # Capped only when the walk had more to read.
+                capped = next(pages, None) is not None
+                if capped:
+                    logger.warning(
+                        "%s() stopped after %d spans/%d traces without finishing;"
+                        " narrow the time range or add filters",
+                        method,
+                        walked,
+                        len(seen),
+                    )
                 break
         return picked, capped
 
@@ -1447,12 +1467,20 @@ class OpenSearchTraceRetriever:
                 fit.append(trace_id)
                 used += counts[trace_id]
             if fit:
-                docs = self._span_docs(SpanQuery(trace_ids=fit), used)
+                docs = self._span_docs(SpanQuery(trace_ids=fit), used + 1)
+                # More spans than counted: some were added since. The first trace whose
+                # read differs from its count is cut to the budget, marked, and last.
+                grown = len(docs) > used
                 by_trace = {t.trace_id: t for t in self._group(docs)}
                 for trace_id in fit:
                     record = by_trace.get(trace_id)
                     if record is None:
                         continue  # deleted between the count and the read
+                    if grown and len(record.spans) != counts[trace_id]:
+                        record.spans = record.spans[:budget]
+                        record.truncated = True
+                        traces.append(record)
+                        return traces
                     traces.append(record)
                     budget -= len(record.spans)
             if cut is not None:
@@ -1525,9 +1553,12 @@ class OpenSearchTraceRetriever:
                                 "terms": {"field": _TRACE_ID_FIELD, "size": len(todo)},
                                 "aggs": {
                                     "session": {
+                                        # The earliest values first, so the
+                                        # earliest is among those read.
                                         "terms": {
                                             "field": field_name,
                                             "size": _MAX_SESSIONS_PER_TRACE,
+                                            "order": {"first": "asc"},
                                         },
                                         "aggs": {"first": {"min": {"field": _START_FIELD}}},
                                     }
@@ -1543,7 +1574,7 @@ class OpenSearchTraceRetriever:
                                 (
                                     str(b["key"]),
                                     str(v.get("key", "")),
-                                    _ppl.time_key(_sort_value_time(first)),
+                                    "" if first is None else _ppl.time_key(_sort_value_time(first)),
                                 )
                             )
                 else:
@@ -1569,12 +1600,15 @@ class OpenSearchTraceRetriever:
                             f" | eval {_PPL_SESSION} = {column}"
                         )
 
+                    # Each trace's earliest value first, at most as many rows per
+                    # trace as DSL reads values.
                     rows = self._ppl_paged_aggregates(
                         base,
-                        [(_TRACE_ID_FIELD, False), (_PPL_SESSION, False)],
-                        _MAX_ROWS,
+                        [(_TRACE_ID_FIELD, False), ("first", False), (_PPL_SESSION, False)],
+                        len(todo) * _MAX_SESSIONS_PER_TRACE,
                         (field_name,),
                         set(),
+                        unique=(_TRACE_ID_FIELD, _PPL_SESSION),
                     )
                     for row in rows:
                         value = row.get(_PPL_SESSION)
@@ -1582,14 +1616,17 @@ class OpenSearchTraceRetriever:
                             (
                                 str(row.get(_TRACE_ID_FIELD) or ""),
                                 "" if value is None else str(value),
-                                _ppl.time_key(_ppl.iso_time(row.get("first"))),
+                                ""
+                                if row.get("first") is None
+                                else _ppl.time_key(_ppl.iso_time(row.get("first"))),
                             )
                         )
                 best: dict[str, tuple[str, str]] = {}
                 for tid, session, first in firsts:
                     if not tid or session == "":
                         continue  # an empty value is no session
-                    key = (first[:23], session)
+                    # A value without a start sorts after every start.
+                    key = (first[:23] or "~", session)
                     if tid not in best or key < best[tid]:
                         best[tid] = key
                 for tid, (_, session) in best.items():
@@ -2079,14 +2116,15 @@ class OpenSearchTraceRetriever:
         *,
         having: str | None = None,
         missing_index_ok: bool = False,
+        unique: tuple[str, ...] = (_TRACE_ID_FIELD,),
     ) -> list[dict[str, Any]]:
         """Up to *limit* rows of a ``stats ... by`` query, keyset paged on *keys*.
 
-        *keys* are ``(column, descending)`` pairs, unique together per row
-        (the last is ``traceId``, or a value per trace). The aggregated values
-        are what the keyset compares, at the precision PPL computes them, so
-        no row is skipped or read twice; rows are also deduplicated on the
-        keys. Pages are read
+        *keys* are ``(column, descending)`` pairs, unique together per row.
+        The aggregated values are what the keyset compares, at the precision
+        PPL computes them, so no row is skipped or read twice; rows are also
+        deduplicated on *unique* (``traceId``, or a trace and a value of it),
+        so a row whose aggregate changed between pages is not read twice. Pages are read
         until one is empty or *limit* is reached (a short page may be the
         cluster's ``plugins.query.size_limit``).
         """
@@ -2117,11 +2155,11 @@ class OpenSearchTraceRetriever:
                 learned=learned,
                 missing_index_ok=missing_index_ok,
             )
-            fresh = [r for r in page if tuple(r.get(name) for name, _ in keys) not in seen]
+            fresh = [r for r in page if tuple(r.get(name) for name in unique) not in seen]
             if not fresh:
                 break
             for row in fresh[: limit - len(rows)]:
-                seen.add(tuple(row.get(name) for name, _ in keys))
+                seen.add(tuple(row.get(name) for name in unique))
                 rows.append(row)
             last = page[-1]
         return rows
