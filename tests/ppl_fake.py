@@ -129,6 +129,8 @@ class FakePpl:
         head = int(re.search(r"\| head (\d+)$", query).group(1))  # type: ignore[union-attr]
         if " | stats " in query:
             rows = self._aggregate(query)
+        elif "| eval sdk_page_key = cast(" in query:
+            rows = self._by_trace(query)
         else:
             rows = self._spans(query)
         rows = rows[: min(head, self.cap)]
@@ -137,6 +139,22 @@ class FakePpl:
             "schema": [{"name": c} for c in columns],
             "datarows": [[r.get(c) for c in columns] for r in rows],
         }
+
+    def _by_trace(self, query: str) -> list[dict[str, Any]]:
+        """A whole-trace read: the spans of some traces sorted by trace id, start time
+        (as text) and span id, with the keyset condition after the eval."""
+        base, _, rest = query.partition(" | eval ")
+        ids = _trace_ids_of(base)
+        rows = [
+            {**r, "sdk_page_key": _nanos(r["startTime"])}
+            for r in self.spans
+            if ids is None or r["traceId"] in ids
+        ]
+        for stage in rest.rsplit(" | sort ", 1)[0].split(" | ")[1:]:
+            if stage.startswith("where "):
+                keep = _predicate(stage[len("where ") :], time_column=None)
+                rows = [r for r in rows if keep(r)]
+        return sorted(rows, key=lambda r: (r["traceId"], r["sdk_page_key"], r["spanId"]))
 
     def _spans(self, query: str) -> list[dict[str, Any]]:
         where = query.split(" | where ", 1)[1].split(" | sort ", 1)[0]

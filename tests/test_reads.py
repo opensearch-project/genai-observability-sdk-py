@@ -343,8 +343,9 @@ class TestListTracesAndSessions:
         assert _ids(dsl.list_traces(**ALL_TIME, sort=("startTime", "asc"))) == ["t1", "t2", "t3"]
         assert _ids(dsl.list_traces(**ALL_TIME, sort=("endTime", "asc"))) == ["t2", "t1", "t3"]
         assert _ids(dsl.list_traces(**ALL_TIME, max_traces=1)) == ["t3"]
+        # The read (by trace id) cuts t2: t3, first and after it by id, is read alone.
         cut = dsl.list_traces(**ALL_TIME, max_spans=2)
-        assert sum(len(t.spans) for t in cut) == 2
+        assert [(t.trace_id, len(t.spans)) for t in cut] == [("t3", 1)]
         assert _ids(dsl.list_traces(**ALL_TIME, session_id="s2")) == ["t3"]
 
     def test_ut_ret_089_traces_are_selected_by_their_start_or_end(self, dsl):
@@ -390,7 +391,7 @@ class TestListTracesAndSessions:
         r = OpenSearchTraceRetriever(client=FakeDsl(docs), query_language="dsl")
         assert [s.session_id for s in r.list_sessions(**ALL_TIME)] == ["s"]
         # The session's traces were deleted between the two reads: it is skipped.
-        monkeypatch.setattr(r, "_span_docs", lambda *_: [])
+        monkeypatch.setattr(r, "_read_traces", lambda *_: ({}, None))
         assert r.list_sessions(**ALL_TIME) == []
 
     def test_ut_ret_113_a_session_holds_its_candidate_traces(self, dsl):
@@ -848,12 +849,9 @@ class TestLargeWindows:
 
     def test_ut_ret_111_max_spans_cuts_the_last_trace_and_marks_it(self, dsl):
         traces = dsl.list_traces(**ALL_TIME, max_spans=2)
-        # Newest first: t3 and t2 (one span each) whole; t1 does not fit and is left to
-        # the next page.
-        assert [(t.trace_id, len(t.spans), t.truncated) for t in traces] == [
-            ("t3", 1, False),
-            ("t2", 1, False),
-        ]
+        # Newest first t3, t2, t1; the read by trace id holds t1 (2 spans) and cuts t2, so
+        # t3 (after it by id) was not read: first in the page, it is read alone, whole.
+        assert [(t.trace_id, len(t.spans), t.truncated) for t in traces] == [("t3", 1, False)]
         cut = dsl.list_traces(**ALL_TIME, max_spans=1, sort=("startTime", "asc"))
         # t1 (two spans) is first and larger than the budget: returned cut, and marked.
         assert [(t.trace_id, len(t.spans), t.truncated) for t in cut] == [("t1", 1, True)]
