@@ -713,20 +713,21 @@ def test_it_ret_053_many_traces_in_one_millisecond(language):
 
 @LANGUAGES
 def test_it_ret_054_session_pages_within_a_span_budget(language):
-    # Sessions newest first: c (one trace of 2 spans), b (two traces of 1), a (one of 3);
-    # and a trace without a session, which no session holds.
+    # Sessions newest first: c (one trace of 2 spans), b (two traces of 1), a (one of 3),
+    # x; their trace ids sort in that order too (the page's read is by trace id). And a
+    # trace without a session, which no session holds.
     docs = [
-        _span("tc", "c1", "8Z", "8Z", gen_ai__conversation__id="c"),
-        _span("tc", "c2", "8.5Z", "8.5Z", parent="c1"),
-        _span("tb1", "b1", "6Z", "6Z", gen_ai__conversation__id="b"),
-        _span("tb2", "b2", "5Z", "5Z", gen_ai__conversation__id="b"),
-        _span("ta", "a1", "2Z", "2Z", gen_ai__conversation__id="a"),
-        _span("ta", "a2", "2.1Z", "2.1Z", parent="a1"),
-        _span("ta", "a3", "2.2Z", "2.2Z", parent="a1"),
-        _span("none", "n", "7Z", "7Z"),
+        _span("t1c", "c1", "8Z", "8Z", gen_ai__conversation__id="c"),
+        _span("t1c", "c2", "8.5Z", "8.5Z", parent="c1"),
+        _span("t2b1", "b1", "6Z", "6Z", gen_ai__conversation__id="b"),
+        _span("t2b2", "b2", "5Z", "5Z", gen_ai__conversation__id="b"),
+        _span("t3a", "a1", "2Z", "2Z", gen_ai__conversation__id="a"),
+        _span("t3a", "a2", "2.1Z", "2.1Z", parent="a1"),
+        _span("t3a", "a3", "2.2Z", "2.2Z", parent="a1"),
+        _span("t9n", "n", "7Z", "7Z"),
         # Two session values: x on its earliest span, b on a later one. It is x's.
-        _span("tx", "x1", "1Z", "1Z", gen_ai__conversation__id="x"),
-        _span("tx", "x2", "1.5Z", "1.5Z", parent="x1", gen_ai__conversation__id="b"),
+        _span("t4x", "x1", "1Z", "1Z", gen_ai__conversation__id="x"),
+        _span("t4x", "x2", "1.5Z", "1.5Z", parent="x1", gen_ai__conversation__id="b"),
     ]
     index = _own_index(docs)
     try:
@@ -737,9 +738,9 @@ def test_it_ret_054_session_pages_within_a_span_budget(language):
             return [(s.session_id, [t.trace_id for t in s.traces], s.truncated) for s in sessions]
 
         # c fits; b's first trace is over what is left: b moves to the next page.
-        assert page(max_spans=2) == [("c", ["tc"], False)]
+        assert page(max_spans=2) == [("c", ["t1c"], False)]
         # c and b fit, a is over the budget: the page ends before it.
-        assert page(max_spans=4) == [("c", ["tc"], False), ("b", ["tb2", "tb1"], False)]
+        assert page(max_spans=4) == [("c", ["t1c"], False), ("b", ["t2b2", "t2b1"], False)]
         # The budget spent exactly by the last session: no cursor.
         exact = r.page_sessions(**ALL, page_size=10, max_spans=9)
         assert len(exact.sessions) == 4 and exact.next_cursor is None
@@ -754,11 +755,11 @@ def test_it_ret_054_session_pages_within_a_span_budget(language):
         # A session id filter (b's trace tx has x as its session: not b's).
         only = r.page_sessions(**ALL, session_ids=["b", "x"], sort=("endTime", "asc"))
         assert [(s.session_id, [t.trace_id for t in s.traces]) for s in only.sessions] == [
-            ("x", ["tx"]),
-            ("b", ["tb2", "tb1"]),
+            ("x", ["t4x"]),
+            ("b", ["t2b2", "t2b1"]),
         ]
-        # b opens a page with 1 span: tb1 (its earliest key by the sort) fits, then tb2
-        # does not: b is returned with tb1, truncated, and the page ends.
+        # b alone with 1 span: read alone, it is cut, and returned truncated with its
+        # earliest trace by start (t2b2), cut to the span left.
         oldest_first = r.page_sessions(
             **ALL, page_size=10, max_spans=1, session_ids=["b"], sort=("startTime", "asc")
         )
@@ -801,7 +802,6 @@ def test_it_ret_055_traces_that_change_while_a_page_is_read(language, monkeypatc
     try:
         r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, index=index, query_language=language)
         asc = {"sort": ("startTime", "asc")}
-        real_counts = r._span_counts
 
         # t2 is deleted after the candidates were read: passed over.
         real_candidates = r._candidates
@@ -815,30 +815,21 @@ def test_it_ret_055_traces_that_change_while_a_page_is_read(language, monkeypatc
         assert [t.trace_id for t in r.page_traces(**ALL, **asc).traces] == ["t1", "t3"]
         monkeypatch.setattr(r, "_candidates", real_candidates)
 
-        # t1 opens the page over the budget, and is deleted after its count: the page is
-        # planned again without it.
-        def counts_then_delete(trace_ids: list[str]) -> dict[str, int]:
-            counts = real_counts(trace_ids)
-            if "t1" in counts:
-                _delete_trace(index, "t1")
-            return counts
+        # t1 opens the page over the budget, so it is read alone, and is deleted before
+        # that read: passed over; t3, then read alone too, is returned cut.
+        real_read = r._read_traces
+        reads: list[list[str]] = []
 
-        monkeypatch.setattr(r, "_span_counts", counts_then_delete)
+        def read_then_delete(trace_ids: list[str], max_spans: int) -> Any:
+            reads.append(list(trace_ids))
+            if len(reads) == 2:
+                _delete_trace(index, "t1")
+            return real_read(trace_ids, max_spans)
+
+        monkeypatch.setattr(r, "_read_traces", read_then_delete)
         page = r.page_traces(**ALL, **asc, max_spans=1)
         assert [(t.trace_id, len(t.spans), t.truncated) for t in page.traces] == [("t3", 1, True)]
-
-        # t3 keeps growing after every count (its count stays low): the read still holds
-        # more spans than counted, so t3, the trace of the latest span, is returned
-        # truncated as the page's first trace.
-        def low_counts(trace_ids: list[str]) -> dict[str, int]:
-            counts = real_counts(trace_ids)
-            if "t3" in counts:
-                counts["t3"] = 1
-            return counts
-
-        monkeypatch.setattr(r, "_span_counts", low_counts)
-        grown = r.page_traces(**ALL, **asc)
-        assert [(t.trace_id, t.truncated) for t in grown.traces] == [("t3", True)]
+        assert reads == [["t1", "t3"], ["t1"], ["t3"]]
     finally:
         requests.delete(f"{OPENSEARCH_URL}/{index}", timeout=30)
 
