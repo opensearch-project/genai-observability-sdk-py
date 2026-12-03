@@ -875,3 +875,50 @@ def test_it_ret_056_empty_patterns_and_an_invalid_ppl_filter(language):
     )
     with pytest.raises(ValueError, match=message):
         r.page_traces(**ALL, ppl_filter="`name` = 'open")
+
+
+@LANGUAGES
+def test_it_ret_057_the_span_budget_fits_traces_by_start(language):
+    """get_session, a first session over the budget, get_trace, a full trace page."""
+    docs = [
+        _span("a1", "a1x", "1Z", "1Z", gen_ai__conversation__id="s-a"),
+        _span("a1", "a1y", "1.1Z", "1.1Z", parent="a1x"),
+        _span("b1", "b1x", "2Z", "2Z", gen_ai__conversation__id="s-b"),
+        _span("a2", "a2x", "3Z", "3Z", gen_ai__conversation__id="s-a"),
+        _span("a2", "a2y", "3.1Z", "3.1Z", parent="a2x"),
+        *[
+            _span("big", f"g{i}", f"5.{i}Z", f"5.{i}Z", parent="" if i == 0 else "g0")
+            for i in range(6)
+        ],
+    ]
+    index = _own_index(docs)
+    try:
+        r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, index=index, query_language=language)
+
+        def shape(traces: list[Any]) -> list[tuple[str, int, bool]]:
+            return [(t.trace_id, len(t.spans), t.truncated) for t in traces]
+
+        # s-a holds a1 (2 spans, first) and a2 (2): a budget of 3 keeps a1 whole and a2's
+        # first span.
+        cut = [("a1", 2, False), ("a2", 1, True)]
+        session = r.get_session("s-a", max_spans=3)
+        assert session is not None and (shape(session.traces), session.truncated) == (cut, True)
+        bounded = r.get_session("s-a", **ALL, max_spans=3)
+        assert bounded is not None and shape(bounded.traces) == cut
+        page = r.page_sessions(**ALL, session_ids=["s-a"], max_spans=3)
+        assert [(x.session_id, x.truncated, shape(x.traces)) for x in page.sessions] == [
+            ("s-a", True, cut)
+        ]
+        assert page.next_cursor is None
+        big = r.get_trace("big", max_spans=2)
+        assert big is not None and big.truncated
+        whole = r.get_trace("big", max_spans=6)
+        assert whole is not None and not whole.truncated
+        # big (6) fits 7; a2 (2) does not: the page ends before it, and the next page
+        # starts with it.
+        traces = r.page_traces(**ALL, max_spans=7)
+        assert shape(traces.traces) == [("big", 6, False)]
+        nxt = r.page_traces(**ALL, max_spans=7, cursor=traces.next_cursor)
+        assert [t.trace_id for t in nxt.traces] == ["a2", "b1", "a1"]
+    finally:
+        requests.delete(f"{OPENSEARCH_URL}/{index}", timeout=30)

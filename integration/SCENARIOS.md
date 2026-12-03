@@ -360,6 +360,7 @@ Removed in round 14 (the span walk it tested is gone): IT-RET-051.
 | IT-RET-054 | session pages on the real cluster: a session id filter, a trace with two session values, the span budget across pages, in both languages |
 | IT-RET-055 | trace pages on the real cluster: a first trace over the budget is returned truncated, offline runs are left out across pages, filters on the matching spans |
 | IT-RET-056 | an index pattern that matches nothing gives empty pages; an invalid PPL filter is a clear error |
+| IT-RET-057 | the span budget on the real cluster, in both languages: get session (also bounded) and a first session over the budget fit traces by start (the cut one truncated); get trace is truncated only over its budget; a trace page ends before the trace that does not fit |
 ## Python only (integrations with other Python libraries)
 
 | ID | Scenario |
