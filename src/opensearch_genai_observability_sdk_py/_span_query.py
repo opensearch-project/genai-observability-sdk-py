@@ -231,10 +231,18 @@ def ppl_filter_of(expression: Any) -> str:
         body = body[5:].strip()
     if not body:
         raise ValueError("ppl_filter must be a boolean expression")
+    # Quotes as PPL reads them: a backslash escapes the next character in a '...' or
+    # "..." string (so \' does not end it), and a doubled quote is one quote
+    # character (the string closes and opens again).
     quote: str | None = None
+    escaped = False
     for ch in body:
         if quote:
-            if ch == quote:
+            if escaped:
+                escaped = False
+            elif ch == "\\" and quote != "`":
+                escaped = True
+            elif ch == quote:
                 quote = None
         elif ch in "'\"`":
             quote = ch
@@ -243,6 +251,8 @@ def ppl_filter_of(expression: Any) -> str:
                 "ppl_filter must be one boolean expression: "
                 "a | outside quotes would start another command"
             )
+    if quote:
+        raise ValueError(f"ppl_filter has an unterminated {quote} quote")
     return body
 
 
@@ -276,8 +286,9 @@ def range_of(
             raise ValueError("pass from_time or since (deprecated), not both")
         start = _time_of("since", since)
     if start is not None and end is not None and start >= end:
+        name = "since" if since is not None else "from_time"
         raise ValueError(
-            f"from_time must be before to_time; got {start.isoformat()} and {end.isoformat()}"
+            f"{name} must be before to_time; got {start.isoformat()} and {end.isoformat()}"
         )
     if default_window and start is None and end is None:
         now = datetime.now(timezone.utc) - DEFAULT_TIME_WINDOW

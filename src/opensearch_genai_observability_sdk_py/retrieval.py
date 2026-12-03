@@ -387,11 +387,13 @@ class AwsSigV4Auth:
 
 
 def sigv4_service_for_host(host: str) -> str:
-    """The SigV4 service of a host: ``"aoss"`` for OpenSearch Serverless, else ``"es"``."""
+    """The SigV4 service of a host: ``"aoss"`` for OpenSearch Serverless (its FIPS
+    endpoints included), else ``"es"``."""
     from urllib.parse import urlparse
 
-    hostname = (urlparse(host if "://" in host else f"//{host}").hostname or "").rstrip(".")
-    return "aoss" if hostname.lower().endswith(".aoss.amazonaws.com") else "es"
+    hostname = (urlparse(host if "://" in host else f"//{host}").hostname or "").rstrip(".").lower()
+    serverless = (".aoss.amazonaws.com", ".aoss-fips.amazonaws.com")
+    return "aoss" if hostname.endswith(serverless) else "es"
 
 
 def _sigv4_signer(auth: AwsSigV4Auth, host: str) -> Any:
@@ -400,14 +402,24 @@ def _sigv4_signer(auth: AwsSigV4Auth, host: str) -> Any:
 
     if auth.service is not None and auth.service not in _SIGV4_SERVICES:
         raise ValueError(f'auth.service must be "es" or "aoss"; got {auth.service!r}')
-    region = auth.region or os.environ.get("AWS_DEFAULT_REGION") or os.environ.get("AWS_REGION")
+    import botocore.session
+
+    session = botocore.session.get_session()
+    # The option, else AWS_DEFAULT_REGION, else AWS_REGION, else the botocore
+    # config (~/.aws/config), as the SigV4 exporters resolve it.
+    region = (
+        auth.region
+        or os.environ.get("AWS_DEFAULT_REGION")
+        or os.environ.get("AWS_REGION")
+        or session.get_config_variable("region")
+    )
     if not region:
         raise RuntimeError(NO_REGION_MESSAGE)
     credentials = auth.credentials
     if credentials is None:
-        import botocore.session
-
-        credentials = botocore.session.get_session().get_credentials()
+        # None only when no provider found credentials; a provider's own error
+        # (an unknown profile, a failed refresh) is raised as it is.
+        credentials = session.get_credentials()
         if credentials is None:
             raise RuntimeError(NO_CREDENTIALS_MESSAGE)
     from opensearchpy import RequestsAWSV4SignerAuth

@@ -478,6 +478,8 @@ class TestChecks:
             assert dsl.list_root_spans(since=_at("5")) == roots
         with pytest.raises(ValueError, match="pass from_time or since"):
             dsl.list_root_spans(since=_at("1"), from_time=_at("1"))
+        with pytest.raises(ValueError, match="since must be before to_time"):
+            dsl.list_root_spans(since=_at("5"), to_time=_at("5"))
         with pytest.raises(ValueError, match="since must be a datetime"):
             dsl.list_root_spans(since="yesterday")  # type: ignore[arg-type]
 
@@ -776,3 +778,20 @@ class TestCompiledFilters:
         assert other.from_time == datetime(2026, 1, 1, 10, tzinfo=timezone.utc)
         assert sq.range_of(default_window=False).bounded is False
         assert sq.values_of("x", ("a", "a", "b")) == ["a", "b"]
+
+
+def test_ut_ret_093_a_ppl_filter_honors_escaped_and_doubled_quotes():
+    # A pipe after an escaped quote is outside the string: rejected.
+    with pytest.raises(ValueError, match="outside quotes"):
+        sq.ppl_filter_of(r"`name` = 'a\'' | fields traceId")
+    with pytest.raises(ValueError, match="outside quotes"):
+        sq.ppl_filter_of(r'`name` = "a\"" | head 1')
+    # Inside the string, an escaped quote and a doubled one keep it open.
+    assert sq.ppl_filter_of(r"`name` = 'it\'s | ok'") == r"`name` = 'it\'s | ok'"
+    assert sq.ppl_filter_of("`name` = 'it''s | ok'") == "`name` = 'it''s | ok'"
+    # An escaped backslash ends with the string's quote.
+    assert sq.ppl_filter_of(r"`name` = 'a\\'") == r"`name` = 'a\\'"
+    # A backslash in a backquoted name is not an escape.
+    assert sq.ppl_filter_of(r"`a\` = 'x'") == r"`a\` = 'x'"
+    with pytest.raises(ValueError, match="unterminated ' quote"):
+        sq.ppl_filter_of("`name` = 'open")

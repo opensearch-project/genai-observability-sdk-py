@@ -2717,9 +2717,7 @@ class TestScoredStatus:
 class TestBenchmarkLogIdLength:
     """Trace ids are 1 to 32 hex digits, span ids 1 to 16; a real 0x prefix is allowed."""
 
-    def test_ut_ben_057_ids_longer_than_otel_ids_give_no_trace_context_and_warn_once(
-        self, events, caplog
-    ):
+    def test_ids_longer_than_otel_ids_give_no_trace_context_and_warn_once(self, events, caplog):
         from opensearch_genai_observability_sdk_py._internal import parse_hex
 
         caplog.set_level("WARNING")

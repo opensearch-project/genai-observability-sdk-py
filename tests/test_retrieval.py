@@ -1032,7 +1032,10 @@ def test_first_event_with_messages_wins():
 
 class TestSigV4Auth:
     @pytest.fixture
-    def aws_env(self, monkeypatch):
+    def aws_env(self, monkeypatch, tmp_path):
+        # Test-only: botocore reads an empty config, not this machine's ~/.aws/config.
+        monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "no-config"))
+        monkeypatch.delenv("AWS_PROFILE", raising=False)
         monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIDUNITTEST")
         monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "unit-test-secret")
         monkeypatch.delenv("AWS_SESSION_TOKEN", raising=False)
@@ -1074,6 +1077,7 @@ class TestSigV4Auth:
             ("abc.us-east-1.aoss.amazonaws.com:443", "aoss"),
             ("https://search-x.us-east-1.es.amazonaws.com", "es"),
             ("https://aoss.amazonaws.com.example.org", "es"),
+            ("https://abc.us-east-1.aoss-fips.amazonaws.com", "aoss"),  # FIPS endpoint
         ],
     )
     def test_ut_ret_003_service_is_inferred_from_the_host(self, host, service):
@@ -1093,6 +1097,22 @@ class TestSigV4Auth:
         )
         assert (signer.signer.region, signer.service) == ("ap-south-1", "aoss")
         assert signer.signer.credentials is creds
+
+    def test_ut_ret_002_the_region_falls_back_to_the_botocore_config(self, aws_env, tmp_path):
+        config = tmp_path / "config"
+        config.write_text("[default]\nregion = eu-north-1\n")
+        aws_env.setenv("AWS_CONFIG_FILE", str(config))
+        signer = self._signer(host="https://search-x.es.amazonaws.com", auth="aws_sigv4")
+        assert signer.signer.region == "eu-north-1"
+
+    def test_ut_ret_092_a_credential_provider_error_keeps_its_own_message(self, aws_env):
+        from botocore.exceptions import ProfileNotFound
+
+        aws_env.setenv("AWS_REGION", "us-east-1")
+        error = ProfileNotFound(profile="missing")
+        with unittest.mock.patch("botocore.session.Session.get_credentials", side_effect=error):
+            with pytest.raises(ProfileNotFound):
+                OpenSearchTraceRetriever(host="https://search-x.es.amazonaws.com", auth="aws_sigv4")
 
     def test_ut_ret_004_missing_region(self, aws_env):
         with pytest.raises(RuntimeError) as info:
