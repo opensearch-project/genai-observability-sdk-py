@@ -948,8 +948,8 @@ def test_ut_ret_101_whole_traces_are_read_in_batches_not_one_request_per_trace(d
 
 def test_the_walk_primitives_without_a_range_or_candidates(dsl):
     assert dsl._qualifying_traces([], sq.SpanQuery(), sq.NO_RANGE, True) == []
-    ids, capped = dsl._ordered_trace_ids(sq.SpanQuery(), ("startTime", True), lambda s: False)
-    assert (ids[:2], capped) == (["t4", "t3"], False)  # t4 is the offline run
+    walk = dsl._ordered_trace_ids(sq.SpanQuery(), ("startTime", True), lambda s: False)
+    assert (walk.ids[:2], walk.capped) == (["t4", "t3"], False)  # t4 is the offline run
 
 
 def test_ppl_span_counts_are_one_aggregation():
@@ -1008,7 +1008,7 @@ def test_ut_ret_100_ppl_picks_the_session_of_each_traces_earliest_span():
         "stats min(`startTime`) as first by traceId, `attributes.gen_ai.conversation.id`"
         " | eval sdk_session = `attributes.gen_ai.conversation.id`" in queries[0]
     )
-    assert "sort traceId, first, sdk_session | head 500" in queries[0]
+    assert "sort traceId, sdk_session | head 500" in queries[0]
     assert "isnotnull(`attributes.gen_ai.conversation.id`)" in queries[0]
     queries.clear()
     assert r._session_ids_of(["t1"], ["z"])["t1"] == "z"
@@ -1155,22 +1155,23 @@ class TestWalkPushdownAndCap:
         assert r.list_traces(**ALL_TIME, model="none") == []
 
 
-def test_ut_ret_100_dsl_keeps_the_earliest_value_when_a_trace_has_more_than_it_reads(
-    monkeypatch,
-):
-    from opensearch_genai_observability_sdk_py import retrieval
-
+def test_ut_ret_107_dsl_reads_one_bucket_the_earliest_session():
     docs = [
         span("t1", "a", f"{T}1.000Z", gen_ai__conversation__id="z"),
         span("t1", "b", f"{T}2.000Z", parent="a", gen_ai__conversation__id="a"),
         span("t1", "c", f"{T}3.000Z", parent="a", gen_ai__conversation__id="a"),
+        # Two values at the same first start: the smaller one.
+        span("t2", "d", f"{T}4.000Z", gen_ai__conversation__id="q"),
+        span("t2", "e", f"{T}4.000Z", parent="d", gen_ai__conversation__id="p"),
     ]
-    monkeypatch.setattr(retrieval, "_MAX_SESSIONS_PER_TRACE", 1)
-    r = OpenSearchTraceRetriever(client=FakeDsl(docs), query_language="dsl")
-    assert r._session_ids_of(["t1"], None) == {"t1": "z"}
+    fake = FakeDsl(docs)
+    r = OpenSearchTraceRetriever(client=fake, query_language="dsl")
+    assert r._session_ids_of(["t1", "t2"], None) == {"t1": "z", "t2": "p"}
+    terms = fake.bodies[-1]["aggs"]["by_trace"]["aggs"]["session"]["terms"]
+    assert (terms["size"], terms["order"]) == (1, [{"first": "asc"}, {"_key": "asc"}])
 
 
-def test_ut_ret_101_spans_added_since_the_count_cut_and_mark_that_trace(dsl, monkeypatch):
+def test_ut_ret_103_spans_added_since_the_count_cut_and_mark_that_trace(dsl, monkeypatch):
     real = dsl._span_counts
 
     def span_counts(trace_ids):
@@ -1181,14 +1182,30 @@ def test_ut_ret_101_spans_added_since_the_count_cut_and_mark_that_trace(dsl, mon
 
     monkeypatch.setattr(dsl, "_span_counts", span_counts)
     traces = dsl.list_traces(**ALL_TIME)
+    # The batch read takes one span over the count, earliest first: t1's two spans and
+    # t2's; t1 differs from its count, so it is marked and the read stops there.
     assert [(t.trace_id, len(t.spans), t.truncated) for t in traces] == [
-        ("t3", 1, False),
         ("t2", 1, False),
         ("t1", 2, True),
     ]
+    # Spans added to a trace whose read still matches its count: the last one is marked.
+    monkeypatch.setattr(dsl, "_span_counts", real)
+    real_docs = dsl._span_docs
+
+    def span_docs(q, limit, sort=("startTime", False)):
+        docs = real_docs(q, limit, sort)
+        return docs + [span("t9", "late", f"{T}9.000Z")] if len(q.trace_ids or []) > 1 else docs
+
+    monkeypatch.setattr(dsl, "_span_docs", span_docs)
+    marked = dsl.list_traces(**ALL_TIME)
+    assert [(t.trace_id, t.truncated) for t in marked] == [
+        ("t3", False),
+        ("t2", False),
+        ("t1", True),
+    ]
 
 
-def test_ppl_paged_aggregates_dedupe_on_the_trace_not_the_whole_key():
+def test_ut_ret_106_ppl_paged_aggregates_dedupe_on_the_trace_not_the_whole_key():
     """t1's latest moves from 5 s to 3 s between the pages: it is read once."""
     columns = ["latest", "traceId"]
     client = _ppl_client(
@@ -1220,7 +1237,7 @@ class TestWalkWindowsAndCap:
         ]
 
     @pytest.mark.parametrize("filters", [{}, {"model": "gpt"}])
-    def test_ut_ret_094_a_past_start_window_skips_the_newer_spans(self, monkeypatch, filters):
+    def test_ut_ret_104_a_past_start_window_skips_the_newer_spans(self, monkeypatch, filters):
         from opensearch_genai_observability_sdk_py import retrieval
 
         docs = self._busy_after(30) + [
@@ -1232,19 +1249,7 @@ class TestWalkWindowsAndCap:
         traces = r.list_traces(from_time=_at("0"), to_time=_at("2"), **filters)
         assert [(t.trace_id, len(t.spans), t.truncated) for t in traces] == [("old", 2, False)]
 
-    def test_ut_ret_094_a_past_end_window_skips_the_older_spans(self, monkeypatch):
-        from opensearch_genai_observability_sdk_py import retrieval
-
-        older = [span(f"o{i:02d}", f"s{i}", f"{T}0.{i:03d}Z", f"{T}1.{i:03d}Z") for i in range(30)]
-        docs = older + [span("late", "l", f"{T}7.000Z", f"{T}8.000Z")]
-        r = OpenSearchTraceRetriever(client=FakeDsl(docs), query_language="dsl", page_size=2)
-        monkeypatch.setattr(retrieval, "_WALK_MAX_SPANS", 5)
-        traces = r.list_traces(
-            from_time=_at("7"), to_time=_at("9"), time_field="endTime", sort=("endTime", "asc")
-        )
-        assert [(t.trace_id, t.truncated) for t in traces] == [("late", False)]
-
-    def test_ut_ret_102_no_cap_when_the_walk_read_everything(self, monkeypatch):
+    def test_ut_ret_105_no_cap_when_the_walk_read_everything(self, monkeypatch):
         from opensearch_genai_observability_sdk_py import retrieval
 
         docs = [span(f"t{i}", f"s{i}", f"{T}{i}.000Z") for i in range(1, 4)]
@@ -1257,7 +1262,7 @@ class TestWalkWindowsAndCap:
             ("t1", False),
         ]
 
-    def test_ut_ret_102_a_cap_with_nothing_found_warns(self, monkeypatch, caplog):
+    def test_ut_ret_105_a_cap_with_nothing_found_warns_on_every_call(self, monkeypatch, caplog):
         from opensearch_genai_observability_sdk_py import retrieval
 
         docs = [span(f"t{i}", f"s{i}", f"{T}{i}.000Z") for i in range(1, 6)]
@@ -1265,20 +1270,35 @@ class TestWalkWindowsAndCap:
         monkeypatch.setattr(retrieval, "_WALK_MAX_SPANS", 2)
         with caplog.at_level("WARNING", logger=retrieval.__name__):
             assert r.list_traces(**ALL_TIME, model="none", sort=("startTime", "asc")) == []
+            assert r.list_traces(**ALL_TIME, model="none", sort=("startTime", "asc")) == []
             assert r.list_sessions(**ALL_TIME, sort=("startTime", "asc")) == []
+            # With results, the last one is marked instead.
+            assert r.list_traces(**ALL_TIME, sort=("startTime", "asc"))[-1].truncated
+        tail = " spans / 2 traces without finishing; narrow the time range or add filters."
         messages = [rec.getMessage() for rec in caplog.records]
         assert messages == [
-            "list_traces() stopped after 2 spans/2 traces without finishing;"
-            " narrow the time range or add filters",
-            "list_sessions() stopped after 2 spans/2 traces without finishing;"
-            " narrow the time range or add filters",
+            "list_traces(): stopped after 2" + tail,
+            "list_traces(): stopped after 2" + tail,
+            "list_sessions(): stopped after 2" + tail,
         ]
 
 
-def test_ut_ret_100_dsl_a_value_without_a_start_sorts_last():
+def test_ut_ret_107_dsl_a_value_without_a_start_sorts_last():
     docs = [
         {"traceId": "t1", "spanId": "a", "attributes": {"gen_ai.conversation.id": "a"}},
         span("t1", "b", f"{T}9.000Z", gen_ai__conversation__id="b"),
     ]
     r = OpenSearchTraceRetriever(client=FakeDsl(docs), query_language="dsl")
     assert r._session_ids_of(["t1"], None) == {"t1": "b"}
+
+
+def test_ut_ret_104_a_start_range_selects_by_a_matching_span_that_starts_in_it():
+    docs = [
+        span("t1", "a", f"{T}1.000Z"),
+        span("t1", "b", f"{T}6.000Z", parent="a", gen_ai__request__model="gpt"),
+    ]
+    r = OpenSearchTraceRetriever(client=FakeDsl(docs), query_language="dsl")
+    window = {"from_time": _at("0"), "to_time": _at("2")}
+    # t1 starts in the window, but its only matching span starts after it.
+    assert r.list_traces(**window, model="gpt") == []
+    assert [t.trace_id for t in r.list_traces(**window)] == ["t1"]

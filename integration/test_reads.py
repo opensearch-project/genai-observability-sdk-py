@@ -578,3 +578,42 @@ def test_it_ret_050_roots_are_ordered_by_their_newest_span_in_the_range(language
         assert [root.trace_id for root in r.list_root_spans(**ALL)] == ["A", "B"]
     finally:
         requests.delete(f"{OPENSEARCH_URL}/{index}", timeout=30)
+
+
+@LANGUAGES
+def test_it_ret_051_the_walk_takes_the_session_id_in_every_order_and_stops_at_its_cap(
+    language, monkeypatch
+):
+    from opensearch_genai_observability_sdk_py import retrieval
+
+    docs = []
+    for i in range(6):  # older traces of an old session, three spans each
+        docs += [
+            _span(
+                f"o{i}", f"o{i}{j}", f"{i}.00{j}Z", f"{i}.00{j}Z", gen_ai__conversation__id="s-old"
+            )
+            for j in range(3)
+        ]
+    docs.append(_span("new", "n0", "8Z", "8.5Z", gen_ai__conversation__id="s-new"))
+    index = _own_index(docs)
+    try:
+        r = OpenSearchTraceRetriever(
+            host=OPENSEARCH_URL, index=index, query_language=language, page_size=2
+        )
+        sessions = r.list_sessions(**ALL, session_id="s-old", max_sessions=1)
+        assert [s.session_id for s in sessions] == ["s-old"]
+        for sort in [None, ("startTime", "asc"), ("endTime", "asc"), ("endTime", "desc")]:
+            traces = r.list_traces(**ALL, session_id="s-new", sort=sort)
+            assert [t.trace_id for t in traces] == ["new"], sort
+        newest_end = r.list_traces(
+            **ALL, time_field="endTime", max_traces=1, sort=("endTime", "desc")
+        )
+        assert [t.trace_id for t in newest_end] == ["new"]
+        monkeypatch.setattr(retrieval, "_WALK_MAX_SPANS", 4)
+        # Oldest first reads every span: the cap is reached among the old traces.
+        capped = r.list_traces(**ALL, max_traces=50, sort=("startTime", "asc"))
+        assert capped and capped[-1].truncated
+        old_sessions = r.list_sessions(**ALL, max_sessions=5, sort=("startTime", "asc"))
+        assert old_sessions and old_sessions[-1].truncated
+    finally:
+        requests.delete(f"{OPENSEARCH_URL}/{index}", timeout=30)

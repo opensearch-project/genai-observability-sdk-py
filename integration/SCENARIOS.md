@@ -340,6 +340,14 @@ Against the security-enabled OpenSearch (`opensearch-secure`), over real TLS, in
 | IT-RET-049 | list sessions finds the newest session when every span carries the session id and the window holds more spans than one read |
 | IT-RET-050 | with a to time, roots are ordered by their newest span in the range, in both languages |
 
+
+## Added in round 13 (re-review fixes, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| IT-PRP-003 | a streaming agent (sync and async generators) under propagate attributes stamps the spans of every step, and they reach OpenSearch |
+| IT-PRP-004 | invalid propagated values are dropped with a warning and the call goes on |
+| IT-RET-051 | the list read walk takes the filters and the session id in every sort order, and stops at its cap marking the last result truncated |
 ## Python only (integrations with other Python libraries)
 
 | ID | Scenario |

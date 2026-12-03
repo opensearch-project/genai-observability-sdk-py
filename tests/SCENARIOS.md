@@ -559,3 +559,9 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | UT-RET-101 | list traces reads the selected traces in a few batched requests within the span budget, not one request per trace |
 | UT-RET-102 | the list read walk takes the filters and the session id, and stops at its cap (100000 spans or 10000 traces), marking the last result truncated |
 | UT-PRP-010 | a generator scoped by propagate attributes is a real generator of the same kind, and each step keeps the consumer's active span as the parent |
+| UT-PRP-011 | a scoped generator's body keeps its context across yields: the consumer's active span at the first step stays the parent at later steps, and as-baggage holds at every step |
+| UT-RET-103 | a trace that gained spans while the whole-trace read ran is marked truncated and the read stops there |
+| UT-RET-104 | the pushed-down walk is bounded on both sides of a start range, so a window in the past does not page newer matching spans |
+| UT-RET-105 | a walk that reaches its cap on its last page finished: nothing is marked; at the cap with nothing found, the read warns |
+| UT-RET-106 | a trace that comes back on another page of a paged aggregate is read once |
+| UT-RET-107 | the session read takes the earliest-span session per trace (DSL one bucket ordered by the earliest start, PPL every pair of the chunk); a session with no start time comes last |

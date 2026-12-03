@@ -13,7 +13,7 @@ import json
 import logging
 import warnings
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -73,7 +73,7 @@ QUERY_LANGUAGES = ("ppl", "dsl")
 _MAX_ROWS = 10000
 # The most spans a list read's walk reads before it stops and marks its result.
 _WALK_MAX_SPANS = 100_000
-# The most session values read per trace (one is the rule; more only for a trace with several).
+# The most session values a PPL session read takes per trace (DSL takes the first one only).
 _MAX_SESSIONS_PER_TRACE = 100
 # The session value column of a PPL session aggregation.
 _PPL_SESSION = "sdk_session"
@@ -354,6 +354,28 @@ def _keyset_after(keys: list[tuple[str, bool]], last: dict[str, Any]) -> str:
     if not rest:
         return f"({beyond})"
     return f"({beyond} or ({_ppl.field(name)} = {value} and {_keyset_after(rest, last)}))"
+
+
+@dataclass(frozen=True)
+class _Walk:
+    """What a list read's walk found: the traces, in order, whether it stopped at its
+    cap, and how many spans and traces it read."""
+
+    ids: list[str]
+    capped: bool
+    walked: int
+    traces: int
+
+
+def _warn_capped(read: str, walk: _Walk) -> None:
+    """Logged on every list read whose walk stops at its cap with nothing to return."""
+    logger.warning(
+        "%s(): stopped after %d spans / %d traces without finishing;"
+        " narrow the time range or add filters.",
+        read,
+        walk.walked,
+        walk.traces,
+    )
 
 
 def _log_root_hint_once() -> None:
@@ -896,11 +918,14 @@ class OpenSearchTraceRetriever:
             exclude_test_runs=True,
             method="list_traces",
         )
-        ids, capped = self._list_trace_ids(q, max_traces, _sq.sort_of(sort, "desc"))
-        traces = self._whole_traces(ids, max_spans)
-        # The walk stopped at its cap: newer traces may exist that it did not reach.
-        if capped and traces:
-            traces[-1].truncated = True
+        walk = self._list_trace_ids(q, max_traces, _sq.sort_of(sort, "desc"))
+        traces = self._whole_traces(walk.ids, max_spans)
+        # The walk stopped at its cap: matching traces may exist that it did not reach.
+        if walk.capped:
+            if traces:
+                traces[-1].truncated = True
+            else:
+                _warn_capped("list_traces", walk)
         return traces
 
     def list_sessions(
@@ -954,13 +979,12 @@ class OpenSearchTraceRetriever:
                     ids.append(sid)
             return ids
 
-        trace_ids, capped = self._ordered_trace_ids(
+        walk = self._ordered_trace_ids(
             q,
             _sq.sort_of(sort, "desc"),
             lambda settled: len(sessions_in(settled)) >= max_sessions,
-            "list_sessions",
         )
-        session_ids = sessions_in(trace_ids)
+        session_ids = sessions_in(walk.ids)
         sessions: list[SessionRecord] = []
         for sid in session_ids[:max_sessions]:
             if budget <= 0:
@@ -970,9 +994,12 @@ class OpenSearchTraceRetriever:
                 continue
             budget -= sum(len(t.spans) for t in session.traces)
             sessions.append(session)
-        # The walk stopped at its cap: newer sessions may exist that it did not reach.
-        if capped and sessions:
-            sessions[-1].truncated = True
+        # The walk stopped at its cap: matching sessions may exist that it did not reach.
+        if walk.capped:
+            if sessions:
+                sessions[-1].truncated = True
+            else:
+                _warn_capped("list_sessions", walk)
         return sessions
 
     def get_traces(
@@ -1268,9 +1295,7 @@ class OpenSearchTraceRetriever:
                     )
         return bounds
 
-    def _list_trace_ids(
-        self, q: SpanQuery, limit: int, sort: tuple[str, bool]
-    ) -> tuple[list[str], bool]:
+    def _list_trace_ids(self, q: SpanQuery, limit: int, sort: tuple[str, bool]) -> _Walk:
         """The ids of the whole traces a list read selects, in *sort* order, at most *limit*,
         and whether the walk stopped at its cap.
 
@@ -1278,16 +1303,15 @@ class OpenSearchTraceRetriever:
         the range, without offline runs when asked; ties by trace id. See
         ``_ordered_trace_ids``.
         """
-        ids, capped = self._ordered_trace_ids(q, sort, lambda settled: len(settled) >= limit)
-        return ids[:limit], capped
+        walk = self._ordered_trace_ids(q, sort, lambda settled: len(settled) >= limit)
+        return replace(walk, ids=walk.ids[:limit])
 
     def _ordered_trace_ids(
         self,
         q: SpanQuery,
         sort: tuple[str, bool],
         enough: Callable[[list[str]], bool],
-        method: str = "list_traces",
-    ) -> tuple[list[str], bool]:
+    ) -> _Walk:
         """The traces a list read selects, in *sort* order, walking until ``enough(settled)``.
 
         The candidates come from a walk over the spans in the sort order, so
@@ -1296,8 +1320,8 @@ class OpenSearchTraceRetriever:
         at or past the walk's cursor, so the traces strictly before the cursor
         (to the millisecond aggregations give bounds to) are settled. The walk
         also stops at its cap (``_WALK_MAX_SPANS`` spans or ``_MAX_ROWS``
-        traces seen): then the second value is ``True``, and the order holds
-        only among the traces found. Returns every trace found, ordered.
+        traces seen) when another page exists: then ``capped``, and the order
+        holds only among the traces found. Returns every trace found, ordered.
         """
         filters = q.but(range=_NO_RANGE, exclude_test_runs=False)
         range_ = q.range
@@ -1317,16 +1341,13 @@ class OpenSearchTraceRetriever:
         # the other two orders a trace's bound can lie before its first matching span,
         # so the walk reads every span in the range (the bounding span is in it when
         # the range is on the walk's own field) and the filters are checked per trace.
-        # With the range on the walk's own field and both of its ends set (a past
-        # window), the side every span keeps leaves the walk open past the window
-        # (later starts, or earlier ends): the walk then reads the spans of the whole
-        # range, which hold each trace's bounding span, and checks the filters per
-        # trace, so a busy index outside the window costs nothing.
-        both_ends = range_.from_time is not None and range_.to_time is not None
-        if (field_name == _START_FIELD) == descending and not (
-            both_ends and range_.field == field_name
-        ):
-            walk_query = filters.but(range=every_span)
+        # With a start range the pushed-down walk is bounded on both sides (a trace is
+        # selected by a matching span that starts in the range), so a window in the
+        # past is not reached by paging every newer matching span. Not with an end
+        # range: a matching span can end before from_time while the trace ends in it.
+        if (field_name == _START_FIELD) == descending:
+            pushed_range = range_ if range_.bounded and range_.field == _START_FIELD else every_span
+            walk_query = filters.but(range=pushed_range)
         else:
             walk_range = range_ if not range_.bounded or range_.field == field_name else every_span
             walk_query = SpanQuery(trace_ids=q.trace_ids, range=walk_range)
@@ -1371,16 +1392,8 @@ class OpenSearchTraceRetriever:
             if walked >= _WALK_MAX_SPANS or len(seen) >= _MAX_ROWS:
                 # Capped only when the walk had more to read.
                 capped = next(pages, None) is not None
-                if capped:
-                    logger.warning(
-                        "%s() stopped after %d spans/%d traces without finishing;"
-                        " narrow the time range or add filters",
-                        method,
-                        walked,
-                        len(seen),
-                    )
                 break
-        return picked, capped
+        return _Walk(picked, capped, walked, len(seen))
 
     def _qualifying_traces(
         self, trace_ids: list[str], filters: SpanQuery, range_: Range, exclude_test_runs: bool
@@ -1467,22 +1480,25 @@ class OpenSearchTraceRetriever:
                 fit.append(trace_id)
                 used += counts[trace_id]
             if fit:
+                # One span more than counted: more means spans were added since the
+                # count, so the read may have cut a trace; the first trace whose spans
+                # differ from its count (else the last) is marked truncated and the
+                # read stops there.
                 docs = self._span_docs(SpanQuery(trace_ids=fit), used + 1)
-                # More spans than counted: some were added since. The first trace whose
-                # read differs from its count is cut to the budget, marked, and last.
-                grown = len(docs) > used
-                by_trace = {t.trace_id: t for t in self._group(docs)}
+                overflow = len(docs) > used
+                by_trace = {t.trace_id: t for t in self._group(docs[:used])}
                 for trace_id in fit:
                     record = by_trace.get(trace_id)
                     if record is None:
                         continue  # deleted between the count and the read
-                    if grown and len(record.spans) != counts[trace_id]:
-                        record.spans = record.spans[:budget]
-                        record.truncated = True
-                        traces.append(record)
-                        return traces
                     traces.append(record)
                     budget -= len(record.spans)
+                    if overflow and len(record.spans) != counts[trace_id]:
+                        record.truncated = True
+                        return traces
+                if overflow and traces:
+                    traces[-1].truncated = True
+                    return traces
             if cut is not None:
                 spans = (
                     [map_span_doc(d) for d in self._span_docs(SpanQuery(trace_ids=[cut]), budget)]
@@ -1553,12 +1569,12 @@ class OpenSearchTraceRetriever:
                                 "terms": {"field": _TRACE_ID_FIELD, "size": len(todo)},
                                 "aggs": {
                                     "session": {
-                                        # The earliest values first, so the
-                                        # earliest is among those read.
+                                        # The session with the earliest span
+                                        # first (ties by value): one bucket.
                                         "terms": {
                                             "field": field_name,
-                                            "size": _MAX_SESSIONS_PER_TRACE,
-                                            "order": {"first": "asc"},
+                                            "size": 1,
+                                            "order": [{"first": "asc"}, {"_key": "asc"}],
                                         },
                                         "aggs": {"first": {"min": {"field": _START_FIELD}}},
                                     }
@@ -1600,11 +1616,10 @@ class OpenSearchTraceRetriever:
                             f" | eval {_PPL_SESSION} = {column}"
                         )
 
-                    # Each trace's earliest value first, at most as many rows per
-                    # trace as DSL reads values.
+                    # Every (trace, session) pair of the chunk.
                     rows = self._ppl_paged_aggregates(
                         base,
-                        [(_TRACE_ID_FIELD, False), ("first", False), (_PPL_SESSION, False)],
+                        [(_TRACE_ID_FIELD, False), (_PPL_SESSION, False)],
                         len(todo) * _MAX_SESSIONS_PER_TRACE,
                         (field_name,),
                         set(),

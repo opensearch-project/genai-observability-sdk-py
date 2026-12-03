@@ -223,9 +223,10 @@ def test_it_prp_002_a_forged_baggage_header_does_not_stamp_a_default_service(sdk
 
 
 @LANGUAGES
-def test_a_streamed_session_stamps_the_spans_each_step_starts(sdk, service, language):
+def test_it_prp_003_a_streamed_session_stamps_the_spans_each_step_starts(sdk, service, language):
     """A streaming agent as a decorated generator (sync and async): the spans its body
-    starts carry the session; a span the consumer starts between chunks does not."""
+    starts carry the session, also on an early stop or a throw; a span the consumer
+    starts between chunks does not."""
     import asyncio
 
     sdk(batch=False)
@@ -247,8 +248,22 @@ def test_a_streamed_session_stamps_the_spans_each_step_starts(sdk, service, lang
                 pass
             yield f"{question}-{i}"
 
+    @propagate_attributes(session_id=session)
+    def guarded():
+        try:
+            yield 1
+        except ValueError:
+            tracer.start_span("gen caught").end()
+            yield 2
+        finally:
+            tracer.start_span("gen cleanup").end()
+
     for _ in stream("q"):
         tracer.start_span("consumer").end()
+    thrown = guarded()
+    assert next(thrown) == 1
+    assert thrown.throw(ValueError("stop")) == 2
+    thrown.close()  # the body's cleanup runs in the scope
 
     async def consume() -> list[str]:
         out = [c async for c in astream("a")]
@@ -259,10 +274,46 @@ def test_a_streamed_session_stamps_the_spans_each_step_starts(sdk, service, lang
 
     assert asyncio.run(consume()) == ["a-0", "a-1"]
     flush()
-    spans = {s["name"]: s for s in wait_for_spans(service, 6)}
-    for name in ("chunk 0", "chunk 1", "achunk 0", "achunk 1"):
+    spans = {s["name"]: s for s in wait_for_spans(service, 8)}
+    for name in ("chunk 0", "chunk 1", "achunk 0", "achunk 1", "gen caught", "gen cleanup"):
         assert _attrs(spans[name])["gen_ai.conversation.id"] == session, name
     assert _attrs(spans["chunk 1"])["user.id"] == "streamer"
     assert "gen_ai.conversation.id" not in _attrs(spans["consumer"])
     r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, query_language=language)
     assert r.get_session(session) is not None
+
+
+def test_it_prp_004_invalid_values_are_dropped_with_a_warning_and_the_call_goes_on(
+    sdk, service, caplog
+):
+    import logging
+
+    from opensearch_genai_observability_sdk_py._internal import reset_warnings
+
+    reset_warnings()
+    caplog.set_level(logging.WARNING)
+    sdk(batch=False)
+    tracer = trace.get_tracer("invalid")
+    with propagate_attributes(
+        session_id="x" * 201,
+        user_id=5,
+        metadata={"gen_ai.conversation.id": "no", "": "blank", "app.ok": "yes"},
+    ):
+        tracer.start_span("still runs").end()
+
+    @propagate_attributes(metadata=[])  # type: ignore[arg-type]
+    def handler() -> int:
+        return 1
+
+    assert handler() == 1
+    flush()
+    (span,) = wait_for_spans(service, 1)
+    a = _attrs(span)
+    assert a["user.id"] == "5" and a["app.ok"] == "yes"
+    assert "gen_ai.conversation.id" not in a
+    for reason in (
+        "the SDK sets this key",
+        "a metadata key must be a non-empty",
+        "metadata must be a dict",
+    ):
+        assert reason in caplog.text, reason

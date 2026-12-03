@@ -198,7 +198,15 @@ class FakeDsl:
                     bucket[sub] = {"value": _epoch_ms(picked) if picked is not None else None}
                 buckets.append(bucket)
             order = terms.get("order")
-            if order:
+            if isinstance(order, list):
+                # [{sub: direction}, {"_key": direction}]: the sub value, ties by key.
+                ((sub, direction),) = order[0].items()
+                buckets.sort(key=lambda b: b["key"], reverse=order[1]["_key"] == "desc")
+                buckets.sort(
+                    key=lambda b: (b[sub]["value"] is None, b[sub]["value"] or 0),
+                    reverse=direction == "desc",
+                )
+            elif order:
                 ((sub, direction),) = order.items()
                 # A bucket without a value sorts as infinity, as OpenSearch's min does.
                 buckets.sort(
