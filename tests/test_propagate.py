@@ -296,3 +296,40 @@ def test_ut_prp_009_a_decorated_async_generator_stamps_spans_its_body_starts(spa
     for name in ("a-first", "a-caught", "a-second"):
         assert all(a.get("user.id") == "agen-user" for a in by_name[name]), name
     assert "user.id" not in attrs("a-consumer")
+
+
+def test_ut_prp_010_each_step_layers_the_scope_on_the_consumers_current_context(spans):
+    import inspect as _inspect
+
+    provider, _, attrs = spans
+    tracer = provider.get_tracer("t")
+
+    @propagate_attributes(session_id="layered")
+    def stream():
+        tracer.start_span("step 0").end()
+        yield 0
+        tracer.start_span("step 1").end()
+        yield 1
+
+    @propagate_attributes(session_id="layered")
+    async def astream():
+        yield 0
+
+    gen = stream()
+    assert _inspect.isgenerator(gen)
+    assert _inspect.isasyncgen(astream())
+    with tracer.start_as_current_span("consumer a") as a:
+        next(gen)
+    with tracer.start_as_current_span("consumer b") as b:
+        next(gen)
+    gen.close()
+    finished = {
+        s.name: s
+        for s in provider._active_span_processor._span_processors[
+            0
+        ].span_exporter.get_finished_spans()
+    }
+    # Each step's span is a child of the consumer's span active at that step.
+    assert finished["step 0"].parent.span_id == a.get_span_context().span_id
+    assert finished["step 1"].parent.span_id == b.get_span_context().span_id
+    assert attrs("step 1")["gen_ai.conversation.id"] == "layered"

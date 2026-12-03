@@ -156,8 +156,10 @@ class propagate_attributes:  # noqa: N801 - used like a function, as Langfuse's
         self._tokens: list[Any] = []
 
     def _context(self) -> context.Context:
-        current = context.get_current()
-        entries = _entries(*self._options)
+        return self._layer(context.get_current(), _entries(*self._options))
+
+    def _layer(self, current: context.Context, entries: list[tuple[str, str]]) -> context.Context:
+        """*current* with the scope's attributes (checked *entries*) layered on top."""
         attributes = _scope_attributes(current)
         attributes.update(entries)
         ctx = context.set_value(_ATTRIBUTES_KEY, attributes, current)
@@ -201,12 +203,14 @@ class propagate_attributes:  # noqa: N801 - used like a function, as Langfuse's
 
         @functools.wraps(fn)
         def run(*args: Any, **kwargs: Any) -> Any:
-            scope = propagate_attributes(**self._kwargs())._context()
+            entries = _entries(*self._options)  # checked once, at the call
             inner = fn(*args, **kwargs)
             sent: Any = None
             thrown: BaseException | None = None
             while True:
-                token = context.attach(scope)
+                # The scope on top of the consumer's context at this step (its active
+                # span stays the parent of what the step starts).
+                token = context.attach(self._layer(context.get_current(), entries))
                 try:
                     item = inner.throw(thrown) if thrown is not None else inner.send(sent)
                 except StopIteration as done:
@@ -217,7 +221,7 @@ class propagate_attributes:  # noqa: N801 - used like a function, as Langfuse's
                 try:
                     sent = yield item
                 except GeneratorExit:
-                    token = context.attach(scope)
+                    token = context.attach(self._layer(context.get_current(), entries))
                     try:
                         inner.close()
                     finally:
@@ -233,12 +237,12 @@ class propagate_attributes:  # noqa: N801 - used like a function, as Langfuse's
 
         @functools.wraps(fn)
         async def run(*args: Any, **kwargs: Any) -> Any:
-            scope = propagate_attributes(**self._kwargs())._context()
+            entries = _entries(*self._options)  # checked once, at the call
             inner = fn(*args, **kwargs)
             sent: Any = None
             thrown: BaseException | None = None
             while True:
-                token = context.attach(scope)
+                token = context.attach(self._layer(context.get_current(), entries))
                 try:
                     step = inner.athrow(thrown) if thrown is not None else inner.asend(sent)
                     item = await step
@@ -250,7 +254,7 @@ class propagate_attributes:  # noqa: N801 - used like a function, as Langfuse's
                 try:
                     sent = yield item
                 except GeneratorExit:
-                    token = context.attach(scope)
+                    token = context.attach(self._layer(context.get_current(), entries))
                     try:
                         await inner.aclose()
                     finally:
