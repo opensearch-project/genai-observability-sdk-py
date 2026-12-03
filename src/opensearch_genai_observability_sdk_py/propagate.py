@@ -279,43 +279,28 @@ class propagate_attributes:  # noqa: N801 - used like a function, as Langfuse's
 class _BodyContext:
     """The context each step of a scoped generator's body runs in.
 
-    A step runs in the scope layered on the consumer's active context at that
-    step, so a span the body starts has the consumer's active span as its
-    parent. When the body leaves a context of its own attached at a yield (a
-    span opened with ``start_as_current_span`` around the ``yield``), the
-    next steps resume in that context instead, until the body detaches back
-    to where it started: its spans keep their nesting across yields.
+    The first step layers the scope on the context active then (the
+    consumer's active span is the starting parent). Every later step, and
+    ``close()`` / ``throw()``, resumes in the context the body left at its
+    last ``yield``: that same context, whatever the consumer has active
+    later, or a span the body keeps open across the ``yield``
+    (``with tracer.start_as_current_span(...)``), which stays the parent of
+    the body's spans after it.
     """
 
     def __init__(self, scope: propagate_attributes, entries: list[tuple[str, str]]) -> None:
         self._scope = scope
         self._entries = entries
-        # The context the body first attached on top of, then each context it left
-        # attached since (innermost last); empty while it has none of its own.
-        self._chain: list[context.Context] = []
-        self._entered = context.Context()
+        self._body: context.Context | None = None
 
     def enter(self) -> object:
-        if self._chain:
-            self._entered = self._chain[-1]
-        else:
-            self._entered = self._scope._layer(context.get_current(), self._entries)
-        return context.attach(self._entered)
+        if self._body is None:
+            self._body = self._scope._layer(context.get_current(), self._entries)
+        return context.attach(self._body)
 
     def leave(self, token: object) -> None:
-        left = context.get_current()
+        self._body = context.get_current()  # what the body left attached, if anything
         context.detach(token)  # type: ignore[arg-type]
-        if left is self._entered:
-            return  # the body attached nothing of its own (or detached it)
-        for i, ctx in enumerate(self._chain):
-            if ctx is left:
-                # The body detached back to a context of the chain; at its start, it
-                # has none of its own left.
-                self._chain = self._chain[: i + 1] if i > 0 else []
-                return
-        if not self._chain:
-            self._chain = [self._entered]
-        self._chain.append(left)
 
 
 class _PropagatedAttributesProcessor(SpanProcessor):

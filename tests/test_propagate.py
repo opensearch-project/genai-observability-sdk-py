@@ -298,7 +298,7 @@ def test_ut_prp_009_a_decorated_async_generator_stamps_spans_its_body_starts(spa
     assert "user.id" not in attrs("a-consumer")
 
 
-def test_ut_prp_010_each_step_layers_the_scope_on_the_consumers_current_context(spans):
+def test_ut_prp_010_a_scoped_generator_is_a_real_generator_parented_at_its_first_step(spans):
     import inspect as _inspect
 
     provider, _, attrs = spans
@@ -329,17 +329,22 @@ def test_ut_prp_010_each_step_layers_the_scope_on_the_consumers_current_context(
             0
         ].span_exporter.get_finished_spans()
     }
-    # Each step's span is a child of the consumer's span active at that step.
+    # The consumer's span active at the first step stays the parent at later steps.
     assert finished["step 0"].parent.span_id == a.get_span_context().span_id
-    assert finished["step 1"].parent.span_id == b.get_span_context().span_id
+    assert finished["step 1"].parent.span_id == a.get_span_context().span_id
+    assert b.get_span_context().span_id not in {
+        s.parent.span_id for s in finished.values() if s.parent
+    }
     assert attrs("step 1")["gen_ai.conversation.id"] == "layered"
 
 
-def test_ut_prp_010_a_span_the_body_opens_across_a_yield_stays_the_parent(spans):
+def test_ut_prp_011_the_body_keeps_its_context_across_yields(spans):
     provider, _, _ = spans
     tracer = provider.get_tracer("t")
 
-    @propagate_attributes(session_id="nested")
+    seen: list[str | None] = []
+
+    @propagate_attributes(session_id="nested", as_baggage=True)
     def stream():
         tracer.start_span("before").end()
         with tracer.start_as_current_span("outer"):
@@ -350,8 +355,10 @@ def test_ut_prp_010_a_span_the_body_opens_across_a_yield_stays_the_parent(spans)
                 tracer.start_span("deep").end()
             yield 2
             tracer.start_span("after 2").end()
+            seen.append(baggage.get_baggage(SESSION_ID_KEY))
         yield 3
         tracer.start_span("past").end()
+        seen.append(baggage.get_baggage(SESSION_ID_KEY))
 
     @propagate_attributes(session_id="nested")
     async def astream():
@@ -387,8 +394,9 @@ def test_ut_prp_010_a_span_the_body_opens_across_a_yield_stays_the_parent(spans)
     assert parent("inner") == finished["outer"].context.span_id
     assert parent("deep") == finished["inner"].context.span_id
     assert parent("after 2") == finished["outer"].context.span_id
-    # Once the body has closed its spans, a step follows the consumer again.
-    assert parent("past") == b.get_span_context().span_id
+    # Once the body has closed its spans, its steps keep the first step's parent.
+    assert parent("past") == a.get_span_context().span_id
+    assert seen == ["nested", "nested"]
     assert parent("a after") == finished["a outer"].context.span_id
     assert parent("a past") == finished["consumer c"].context.span_id
     assert finished["deep"].attributes["gen_ai.conversation.id"] == "nested"
