@@ -754,16 +754,21 @@ _stamped_providers: weakref.WeakSet[Any] = weakref.WeakSet()
 _stamper_lock = threading.Lock()
 
 
+#: Logged once per process when evaluate(), aevaluate() or Benchmark.case() runs
+#: on a global TracerProvider that cannot take the test-case span processor.
+NO_SPAN_PROCESSOR_MESSAGE = (
+    "evaluate(): the global TracerProvider has no add_span_processor; "
+    "agent spans will not be stamped with test.* attributes"
+)
+
+
 def _ensure_root_stamper() -> None:
     """Install ``_CaseRootStamper`` once on the global SDK TracerProvider."""
     provider = trace.get_tracer_provider()
     add = getattr(provider, "add_span_processor", None)
     if add is None:
-        logger.debug(
-            "evaluate(): global TracerProvider %r has no add_span_processor; "
-            "agent root spans will not be stamped with test.* attributes",
-            provider,
-        )
+        if first_warnings("no-add-span-processor", ["evaluate"]):
+            logger.warning(NO_SPAN_PROCESSOR_MESSAGE)
         return
     with _stamper_lock:
         if provider in _stamped_providers:

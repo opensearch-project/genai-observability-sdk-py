@@ -2613,13 +2613,25 @@ class TestBenchmarkEdges:
         assert stamper.shutdown() is None
         assert stamper.force_flush() is True
 
-    def test_provider_without_add_span_processor_is_left_alone(self, monkeypatch, caplog):
+    def test_a_provider_without_add_span_processor_warns_once_per_process(
+        self, monkeypatch, caplog
+    ):
+        import asyncio
+
+        from opensearch_genai_observability_sdk_py import Benchmark, aevaluate
         from opensearch_genai_observability_sdk_py import benchmark as bm
 
         monkeypatch.setattr(bm.trace, "get_tracer_provider", lambda: object())
-        caplog.set_level("DEBUG")
-        bm._ensure_root_stamper()
-        assert "has no add_span_processor" in caplog.text
+        evaluate("no-stamping", task=lambda q: q, data=[{"input": 1}], scores=[])
+        asyncio.run(aevaluate("no-stamping", task=lambda q: q, data=[], scores=[]))
+        with Benchmark(name="no-stamping") as bench, bench.case(case_id="c"):
+            pass
+        records = [r for r in caplog.records if r.getMessage() == bm.NO_SPAN_PROCESSOR_MESSAGE]
+        assert len(records) == 1 and records[0].levelname == "WARNING"
+        assert bm.NO_SPAN_PROCESSOR_MESSAGE == (
+            "evaluate(): the global TracerProvider has no add_span_processor; "
+            "agent spans will not be stamped with test.* attributes"
+        )
 
     def test_non_coroutine_awaitable_scorer_result_is_unsupported(self):
         from opensearch_genai_observability_sdk_py.benchmark import _scorer_results

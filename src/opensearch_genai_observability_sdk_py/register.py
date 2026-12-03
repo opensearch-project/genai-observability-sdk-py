@@ -161,6 +161,7 @@ def _active_first_global() -> TracerProvider | None:
     first = _first_global() if _first_global is not None else None
     return first if first is not None and trace.get_tracer_provider() is first else None
 
+
 # OTel standard OTLP/HTTP base (a local OTel Collector): /v1/traces, /v1/logs.
 DEFAULT_BASE_ENDPOINT = "http://localhost:4318"
 # The OTel default for OTLP/gRPC.
