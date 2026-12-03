@@ -421,3 +421,69 @@ def test_it_ret_040_real_agent_runs_through_data_prepper(sdk, service, monkeypat
         (one,) = r.list_sessions(**recent, user_id="reader-1")
         assert (one.session_id, len(one.traces)) == (session, 2)
         assert r.get_session(session, from_time=started) is not None
+
+
+def _span_ids(r: OpenSearchTraceRetriever, **kw: Any) -> list[str]:
+    return [s.span_id for s in r.list_spans(**ALL, **kw)]
+
+
+@LANGUAGES
+def test_it_ret_043_id_root_name_and_operation_filters(spans_index, language):
+    r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, index=spans_index, query_language=language)
+    assert _span_ids(r, trace_ids="t1") == ["a1", "b1"]
+    assert _span_ids(r, span_ids=["b1", "a3"]) == ["b1", "a3"]
+    assert _span_ids(r, parent_span_id="a1") == ["b1"]
+    assert _span_ids(r, is_root=True) == ["a1", "a2", "a3", "a4"]
+    assert _span_ids(r, is_root=False) == ["b1"]
+    assert _span_ids(r, name="invoke_agent helper") == ["a3"]
+    assert _span_ids(r, operation_name="chat") == ["b1"]
+    with pytest.raises(TypeError, match="session_id"):
+        r.list_spans(session_id="s1")  # type: ignore[call-arg]
+
+
+@LANGUAGES
+def test_it_ret_044_error_duration_agent_model_environment_user_attribute_filters(
+    spans_index, language
+):
+    r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, index=spans_index, query_language=language)
+    assert _span_ids(r, has_error=True) == ["b1"]
+    assert _span_ids(r, has_error=False) == ["a1", "a2", "a3", "a4"]
+    assert _span_ids(r, min_duration_ms=1500) == ["a1", "a3"]
+    assert _span_ids(r, max_duration_ms=1000) == ["b1", "a2", "a4"]
+    assert _span_ids(r, agent_name="helper", agent_version="2") == ["a3"]
+    assert _span_ids(r, model="gpt") == ["b1"]
+    assert _span_ids(r, environment="prod") == ["a1"]
+    assert _span_ids(r, user_id="u1") == ["a1"]
+    assert _span_ids(r, attributes={"gen_ai.agent.name": "planner", "user.id": "u1"}) == ["a1"]
+    assert _span_ids(r, attributes={"not.mapped": "x"}) == []
+    assert _span_ids(r, exclude_test_runs=True) == ["a1", "b1", "a2", "a3"]
+
+
+@LANGUAGES
+def test_it_ret_045_sort_and_whole_traces_by_one_matching_span(spans_index, language):
+    r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, index=spans_index, query_language=language)
+    assert _span_ids(r, sort=("endTime", "desc")) == ["a4", "a3", "a1", "a2", "b1"]
+    assert _span_ids(r, sort=("startTime", "desc")) == ["a4", "a3", "a2", "b1", "a1"]
+    traces = r.list_traces(**ALL, sort=("endTime", "asc"))
+    assert [t.trace_id for t in traces] == ["t2", "t1", "t3"]
+    (whole,) = r.list_traces(**ALL, has_error=True)
+    assert (whole.trace_id, [s.span_id for s in whole.spans]) == ("t1", ["a1", "b1"])
+    assert r.list_traces(**ALL, has_error=True, user_id="u1") == []
+
+
+@LANGUAGES
+def test_it_ret_046_a_ppl_filter_is_anded_in_ppl_and_rejected_in_dsl(spans_index, language):
+    r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, index=spans_index, query_language=language)
+    expression = "| where `attributes.gen_ai.agent.name` = 'planner'"
+    if language == "dsl":
+        with pytest.raises(ValueError, match='ppl_filter needs query_language="ppl"'):
+            r.list_spans(**ALL, ppl_filter=expression)
+        return
+    assert _span_ids(r, ppl_filter=expression) == ["a1", "a2"]
+    assert _span_ids(r, ppl_filter=expression, user_id="u1") == ["a1"]
+    assert [
+        t.trace_id for t in r.list_traces(**ALL, ppl_filter="durationInNanos > 1400000000")
+    ] == [
+        "t3",
+        "t1",
+    ]

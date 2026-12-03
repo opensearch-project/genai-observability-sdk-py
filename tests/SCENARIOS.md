@@ -466,16 +466,26 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | UT-RET-071 | TLS options are checked: paths, certificate and key together, no custom CA with certificate checks off |
 | UT-RET-072 | headers and certificate options cannot be combined with a given client |
 
-## Added in round 6 (explicit reads and time ranges, both SDKs)
+## Added in round 6 (reads, filters and time ranges, both SDKs)
 
 | ID | Scenario |
 |---|---|
-| UT-RET-073 | get trace returns the spans of one trace, earliest first, or nothing for an unknown trace |
-| UT-RET-074 | get session returns the traces of a session, by the current and the older attribute, or nothing; no fallback to a trace id |
-| UT-RET-075 | get spans filters by trace, session, service, agent, operation and test run, earliest first, up to the limit; a filter on an unmapped field matches nothing |
-| UT-RET-076 | the start time is inclusive and the end time exclusive, at nanosecond edges, in every read |
-| UT-RET-077 | the start time must be before the end time, and both valid times |
-| UT-RET-078 | list root spans and get spans default to the last 15 minutes; reads by id have no default window |
-| UT-RET-079 | find evaluated trace ids counts only results in the time range |
+| UT-RET-073 | get trace returns the whole trace, earliest first, or nothing for an unknown trace |
+| UT-RET-074 | get session returns the whole traces of a session, by the current and the older attribute, or nothing; no fallback to a trace id |
+| UT-RET-075 | list spans returns the matching spans earliest first, up to the limit; a filter on an unmapped field matches nothing |
+| UT-RET-076 | span reads bound each span by its own time field (start or end), the from time inclusive and the to time exclusive, at nanosecond edges |
+| UT-RET-077 | the from time must be before the to time, both valid times, and the time field start time or end time |
+| UT-RET-078 | list reads default to the last 15 minutes; reads by id have no default window |
+| UT-RET-079 | find evaluated trace ids bounds the result time (@timestamp) |
 | UT-RET-080 | the deprecated get traces still returns what it did, with a warning once |
-| UT-RET-081 | since is a deprecated alias of the start time, warned once, and cannot be combined with it |
+| UT-RET-081 | since is a deprecated alias of the from time, warned once, and cannot be combined with it |
+| UT-RET-082 | with a time range, trace and session reads match a trace by its start (or end) and return it whole |
+| UT-RET-083 | span filters: trace, span, parent and root, name and operation; span reads have no session filter |
+| UT-RET-084 | span filters: error status, minimum and maximum duration, service, agent, agent version, model, environment and user |
+| UT-RET-085 | span filters: attribute equality on strings, numbers and booleans, and leaving out test runs |
+| UT-RET-086 | list spans sorts by start or end time, ascending or descending, ties by trace and span id |
+| UT-RET-087 | filters are checked: strings, booleans, durations, attributes, sort, and a PPL filter outside PPL |
+| UT-RET-088 | list traces returns whole traces with a span matching every filter, newest first by default, without offline runs, up to the limits |
+| UT-RET-089 | a trace crossing a bound is returned whole when its start (or end) is in the range |
+| UT-RET-090 | list sessions returns the sessions of the listed traces, each with its whole traces, up to the limits |
+| UT-RET-091 | a PPL filter drops a leading where and rejects another command |

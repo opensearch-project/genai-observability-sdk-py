@@ -289,12 +289,16 @@ Against the security-enabled OpenSearch (`opensearch-secure`), over real TLS, in
 | IT-AUTH-005 | a missing or expired JWT is rejected with 401 |
 | IT-AUTH-006 | a server certificate from another CA fails TLS verification |
 
-## Added in round 6 (explicit reads and time ranges, both SDKs)
+## Added in round 6 (reads, filters and time ranges, both SDKs)
 
 | ID | Scenario |
 |---|---|
-| IT-RET-038 | get session, get trace and get spans read the agent runs, in both languages; unknown ids return nothing |
-| IT-RET-039 | with plugins.query.size_limit lowered, get trace and get spans read the same in both languages, and time bounds cut at the millisecond exactly |
-| IT-RET-040 | DSL and PPL agree on get session and get spans |
+| IT-RET-038 | get session, get trace, list spans, list traces and list sessions read the agent runs, in both languages; unknown ids return nothing |
+| IT-RET-039 | with plugins.query.size_limit lowered, get trace, list spans and list traces read the same in both languages; span bounds cut at the millisecond, trace bounds keep traces whole |
+| IT-RET-040 | DSL and PPL agree on get session, list spans, list traces and list sessions |
 | IT-RET-041 | find evaluated trace ids counts only results in the time range, in both languages |
-| IT-RET-042 | time ranges, ids and limits of the explicit reads are checked before any request; the deprecated since still works |
+| IT-RET-042 | time ranges, ids and limits of the reads are checked before any request; the deprecated since still works |
+| IT-RET-043 | id, root, name and operation filters on real span documents, in both languages |
+| IT-RET-044 | error, duration, agent, version, model, environment, user and attribute filters on real span documents, in both languages |
+| IT-RET-045 | sort, and trace reads: a trace with one span matching every filter is returned whole |
+| IT-RET-046 | a PPL filter is ANDed with the other filters in PPL, and rejected in DSL |
