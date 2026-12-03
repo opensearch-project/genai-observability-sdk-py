@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import uuid
 
-from it_helpers import flush, reset_otel, wait_for_spans
+from it_helpers import OTLP_HTTP_URL, flush, reset_otel, wait_for_spans
 from opentelemetry import trace
 
 from opensearch_genai_observability_sdk_py import Benchmark, Op, evaluate, observe, register
@@ -39,18 +39,27 @@ def test_it_cfg_015_a_second_global_register_keeps_the_first_setup(sdk, service,
     # Spans still go through the first setup, under its service.
     (span,) = wait_for_spans(service, 1)
     assert span["name"] == "invoke_agent kept_agent"
-    # After the first provider is shut down, register() replaces the setup.
+    # After the first provider is shut down, a global register() still returns it:
+    # OpenTelemetry Python cannot replace a global provider.
     first.shutdown()
-    fresh = sdk(batch=False, service_name=other)
-    assert fresh is not first
-    assert trace.get_tracer_provider() is fresh
-    agent()
-    flush()
+    assert sdk(batch=False, service_name=other) is first
+    assert caplog.text.count(SECOND_REGISTER_MESSAGE) == 1  # warned once per process
+    # A set_global=False pipeline works next to it.
+    side = register(
+        endpoint=OTLP_HTTP_URL,
+        service_name=other,
+        set_global=False,
+        batch=False,
+        auto_instrument=False,
+    )
+    side.get_tracer("side").start_span("side work").end()
+    side.force_flush()
     (replaced,) = wait_for_spans(other, 1)
-    assert replaced["name"] == "invoke_agent kept_agent"
-    # After the globals are reset, register() starts over too.
+    assert replaced["name"] == "side work"
+    side.shutdown()
+    # After the globals are reset (test harness only), register() starts over.
     reset_otel()
-    assert sdk(batch=False) is not fresh
+    assert sdk(batch=False) is not first
 
 
 def test_it_evl_024_an_offline_run_on_a_provider_without_span_processors_warns_once(caplog, uid):

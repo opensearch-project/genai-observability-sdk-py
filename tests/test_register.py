@@ -1581,9 +1581,8 @@ class TestSecondRegister:
         ]
         assert len(warnings_logged) == 1 and warnings_logged[0].levelname == "WARNING"
         assert _register_mod.SECOND_REGISTER_MESSAGE == (
-            "register() was already called; the first setup stays active. Call shutdown() on "
-            "the returned provider first to replace it, or use set_global=False for a separate "
-            "pipeline."
+            "register() was already called; the first setup stays active. Python cannot replace "
+            "the global provider; use set_global=False for a new pipeline or restart the process."
         )
         # set_global=False still builds a separate pipeline.
         side = _register_mod.register(
@@ -1639,54 +1638,31 @@ class TestSecondRegister:
         _register_mod.register(log_exporter=_in_memory_log_exporter(), **options)
         assert _register_mod._logs.get_logger_provider() is not first_logs
 
-    def test_ut_reg_042_after_the_first_provider_is_shut_down_register_replaces_it(
-        self, monkeypatch
+    def test_ut_reg_042_after_shutdown_a_global_register_still_returns_the_first_provider(
+        self, no_globals, caplog
     ):
-        from opentelemetry._logs import _internal as logs_internal
-        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-        from opentelemetry.util._once import Once
-
-        monkeypatch.setattr(_register_mod.trace, "_TRACER_PROVIDER", None)
-        monkeypatch.setattr(_register_mod.trace, "_TRACER_PROVIDER_SET_ONCE", Once())
-        monkeypatch.setattr(logs_internal, "_LOGGER_PROVIDER", None)
-        monkeypatch.setattr(logs_internal, "_LOGGER_PROVIDER_SET_ONCE", Once())
-        monkeypatch.setattr(_register_mod, "_first_global", None)
-        spans = InMemorySpanExporter()
-
-        def setup():
-            return _register_mod.register(
-                exporter=spans,
-                log_exporter=_in_memory_log_exporter(),
-                auto_instrument=False,
-                batch=False,
-            )
-
-        first = setup()
-        first_logs = _register_mod._logs.get_logger_provider()
-        assert first.force_flush() is True
-        first.shutdown()
-        second = setup()
-        assert second is not first
-        assert _register_mod.trace.get_tracer_provider() is second
-        assert _register_mod._logs.get_logger_provider() is not first_logs
-        # The new setup is the first one now: a third call keeps it.
-        assert setup() is second
-        second.shutdown()
-
-    def test_ut_reg_042_a_global_set_by_someone_else_is_never_released(self, no_globals):
         from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+        caplog.set_level("WARNING")
         first = _register_mod.register(exporter=InMemorySpanExporter(), auto_instrument=False)
         first.shutdown()
-        # The global changed hands outside the SDK (a test harness, another library).
-        other = _register_mod.TracerProvider()
-        _register_mod.trace._TRACER_PROVIDER = other
-        _register_mod._release_shut_down_first_setup()
-        assert _register_mod.trace.get_tracer_provider() is other
+        # OpenTelemetry Python cannot replace a global provider: nothing new is built.
+        again = _register_mod.register(exporter=InMemorySpanExporter(), auto_instrument=False)
+        assert again is first
+        assert _register_mod.trace.get_tracer_provider() is first
+        assert caplog.text.count(_register_mod.SECOND_REGISTER_MESSAGE) == 1
+        # A set_global=False pipeline still works.
+        spans = InMemorySpanExporter()
+        side = _register_mod.register(
+            exporter=spans, set_global=False, auto_instrument=False, batch=False
+        )
+        side.get_tracer("t").start_span("side").end()
+        assert [x.name for x in spans.get_finished_spans()] == ["side"]
+        side.shutdown()
 
 
 class TestInstrumentationFirstWins:
-    def test_ut_auto_008_the_first_register_keeps_the_instrumentations_until_shut_down(
+    def test_the_first_register_keeps_the_instrumentations_also_after_shutdown(
         self, monkeypatch, caplog
     ):
         from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
@@ -1704,7 +1680,6 @@ class TestInstrumentationFirstWins:
             def _uninstrument(self, **kwargs):
                 providers.append("uninstrumented")
 
-        monkeypatch.setattr(_register_mod, "_instrumented_by", {})
         eps = [_FakeEntryPoint("tracked", lambda: Tracked)]
         caplog.set_level("DEBUG")
 
@@ -1721,8 +1696,9 @@ class TestInstrumentationFirstWins:
             first.shutdown()
             third = side()
         try:
-            assert providers == [first, "uninstrumented", third]
-            assert "Taking over instrumentation tracked from a shut-down provider" in caplog.text
+            # OpenTelemetry Python cannot replace a global provider, so nothing is repointed.
+            assert providers == [first]
+            assert caplog.text.count("Already instrumented: tracked") == 2
         finally:
             Tracked().uninstrument()
             second.shutdown()
@@ -1746,7 +1722,6 @@ class TestInstrumentationFirstWins:
             def _uninstrument(self, **kwargs):
                 pass
 
-        monkeypatch.setattr(_register_mod, "_instrumented_by", {})
         eps = [_FakeEntryPoint("once", lambda: Once)]
         with patch.object(_register_mod, "entry_points", return_value=eps):
             provider = _register_mod.register(
@@ -1828,7 +1803,6 @@ class TestSidePipelineLogs:
             def _uninstrument(self, **kwargs):
                 pass
 
-        monkeypatch.setattr(_register_mod, "_instrumented_by", {})
         eps = [_FakeEntryPoint("slow", lambda: Slow)]
         providers: list = []
 
@@ -1866,7 +1840,6 @@ class TestSidePipelineLogs:
             def instrument(self, **kwargs):
                 raise RuntimeError("broken")
 
-        monkeypatch.setattr(_register_mod, "_instrumented_by", {})
         eps = [_FakeEntryPoint("broken_twice", lambda: Broken)]
         providers: list = []
 

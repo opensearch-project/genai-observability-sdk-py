@@ -10,7 +10,7 @@
   },
   "IT-AUTO-007": {
     "languages": ["ts"],
-    "reason": "TypeScript AWS SDK instrumentation setting: Python discovers the botocore instrumentor like any other. The takeover after a shutdown is UT-AUTO-008."
+    "reason": "OTel Python has no public way to replace the global provider"
   },
   "IT-AUTO-009": {
     "languages": ["ts"],
@@ -59,6 +59,10 @@
   "UT-AUTO-007": {
     "languages": ["ts"],
     "reason": "TypeScript auto-instrumentation settings: Python discovers every installed instrumentor (the AWS SDK one included) through entry points; there is no per-library default to turn off."
+  },
+  "UT-AUTO-008": {
+    "languages": ["ts"],
+    "reason": "OTel Python has no public way to replace the global provider"
   },
   "UT-AUTO-010": {
     "languages": ["ts"],

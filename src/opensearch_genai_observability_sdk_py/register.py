@@ -154,43 +154,16 @@ logger = logging.getLogger(__name__)
 
 #: Logged once per process when register() is called again for the globals.
 SECOND_REGISTER_MESSAGE = (
-    "register() was already called; the first setup stays active. Call shutdown() on the "
-    "returned provider first to replace it, or use set_global=False for a separate pipeline."
+    "register() was already called; the first setup stays active. Python cannot replace the "
+    "global provider; use set_global=False for a new pipeline or restart the process."
 )
 
 
 @dataclass
-class _Pipeline:
-    """A pipeline register() built: whether its provider was shut down."""
-
-    shut_down: bool = False
-
-
-class _PipelineLifecycle(SpanProcessor):
-    """Records that the provider was shut down, so its setup and instrumentations can be
-    taken over by a later register()."""
-
-    def __init__(self, pipeline: _Pipeline) -> None:
-        self._pipeline = pipeline
-
-    def shutdown(self) -> None:
-        self._pipeline.shut_down = True
-
-    def force_flush(self, timeout_millis: int = 30000) -> bool:
-        return True
-
-
-@dataclass
 class _FirstSetup:
-    """The global setup of the first global register(), while it is in use."""
+    """The global setup of the first global register()."""
 
     provider: weakref.ref[TracerProvider]
-    pipeline: _Pipeline
-    logger_provider: weakref.ref[LoggerProvider] | None = None
-
-    @property
-    def shut_down(self) -> bool:
-        return self.pipeline.shut_down
 
 
 #: Logged once per process for a set_global=False register() given its own logs destination.
@@ -205,48 +178,17 @@ SIDE_LOGS_NOWHERE_MESSAGE = (
     "with set_global=True (once) to export them."
 )
 
-# The pipeline that activated each instrumentor (by entry point name). The first
-# register() that turns auto-instrumentation on keeps it, until its provider is
-# shut down.
-_instrumented_by: dict[str, _Pipeline] = {}
-
-
 # The first global register()'s setup. Its provider is a weak reference,
 # compared with the live global: once the globals are reset (or the provider
 # is gone), the next register() is a first one again.
 _first_global: _FirstSetup | None = None
 
 
-def _release_shut_down_first_setup() -> None:
-    """Let a new register() take the globals from the first setup once it was shut down.
-
-    OpenTelemetry Python sets each global provider once per process and has
-    no public way to replace it. The SDK resets that set-once state only for
-    its own first setup, and only after its provider was shut down
-    (``provider.shutdown()``), so the next register() can become the global
-    one. Globals set by anything else are never touched.
-    """
-    setup = _first_global
-    if setup is None or not setup.shut_down:
-        return
-    if trace.get_tracer_provider() is setup.provider():
-        from opentelemetry.util._once import Once
-
-        trace._TRACER_PROVIDER_SET_ONCE = Once()  # type: ignore[attr-defined]
-        trace._TRACER_PROVIDER = None  # type: ignore[attr-defined]
-    logs_provider = setup.logger_provider() if setup.logger_provider is not None else None
-    if logs_provider is not None and _logs.get_logger_provider() is logs_provider:
-        from opentelemetry._logs import _internal as logs_internal
-        from opentelemetry.util._once import Once
-
-        logs_internal._LOGGER_PROVIDER_SET_ONCE = Once()  # type: ignore[attr-defined]
-        logs_internal._LOGGER_PROVIDER = None  # type: ignore[attr-defined]
-
-
 def _active_first_global() -> TracerProvider | None:
-    """The first global register()'s provider, while it is the global one and not shut down."""
+    """The first global register()'s provider, while it is the global one (also after its
+    shutdown(): OpenTelemetry Python cannot replace a global provider)."""
     setup = _first_global
-    if setup is None or setup.shut_down:
+    if setup is None:
         return None
     first = setup.provider()
     return first if first is not None and trace.get_tracer_provider() is first else None
@@ -400,9 +342,11 @@ def register(
             endpoint, protocol, headers and ``sigv4`` do not apply to it.
         set_global: Set as the global ``TracerProvider`` (default: ``True``).
             A second global register(), while the first one's provider is
-            still the global one, builds nothing: it logs one warning per
-            process and returns that first provider unchanged. Pass
-            ``set_global=False`` for a separate pipeline.
+            the global one (also after its ``shutdown()``: OpenTelemetry
+            Python cannot replace a global provider), builds nothing: it logs
+            one warning per process and returns that first provider
+            unchanged. Pass ``set_global=False`` for a new pipeline, or
+            restart the process.
         timeout: Seconds per export for the exporters register() builds.
             When omitted, the exporters read ``OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT``,
             then ``OTEL_EXPORTER_OTLP_TIMEOUT``, else use 10 seconds.
@@ -480,7 +424,6 @@ def register(
             if first_warnings("register", ["second-global-register"]):
                 logger.warning(SECOND_REGISTER_MESSAGE)
             return first
-        _release_shut_down_first_setup()
         # A side pipeline (set_global=False) leaves the process defaults alone.
         set_agent_defaults(agent_name, agent_version)
     if timeout is not None and (
@@ -538,13 +481,11 @@ def register(
     provider.add_span_processor(propagation_processor(baggage_key_predicate))
 
     # Step 5: Set as global provider
-    pipeline = _Pipeline()
-    provider.add_span_processor(_PipelineLifecycle(pipeline))
     setup: _FirstSetup | None = None
     if set_global:
         trace.set_tracer_provider(provider)
         if trace.get_tracer_provider() is provider:
-            setup = _FirstSetup(provider=weakref.ref(provider), pipeline=pipeline)
+            setup = _FirstSetup(provider=weakref.ref(provider))
             _first_global = setup
 
     # A side pipeline builds no logs pipeline: score() and evaluate() emit through
@@ -559,7 +500,7 @@ def register(
 
     # Step 6: Logs pipeline for evaluation events (score(), Benchmark, evaluate())
     if enable_logs and set_global:
-        logger_provider = _setup_logs(
+        _setup_logs(
             provider=provider,
             resource=resource,
             batch=batch,
@@ -573,12 +514,10 @@ def register(
             sigv4=sigv4_opts,
             log_exporter=log_exporter,
         )
-        if setup is not None and logger_provider is not None:
-            setup.logger_provider = weakref.ref(logger_provider)
 
     # Step 7: Auto-instrument installed libraries
     if auto_instrument:
-        _auto_instrument(provider, pipeline)
+        _auto_instrument(provider)
 
     logger.info(
         "OpenSearch AI tracing initialized: endpoint=%s project=%s",
@@ -1105,7 +1044,7 @@ def _instrument_one(instrumentor: Any, provider: TracerProvider) -> Any:
     return None
 
 
-def _auto_instrument(provider: TracerProvider, pipeline: _Pipeline | None = None) -> None:
+def _auto_instrument(provider: TracerProvider) -> None:
     """Discover and activate installed instrumentor packages.
 
     Searches the OpenTelemetry entry point group so instrumentors
@@ -1161,15 +1100,10 @@ def _auto_instrument(provider: TracerProvider, pipeline: _Pipeline | None = None
                 continue
 
             if getattr(instrumentor, "is_instrumented_by_opentelemetry", False) is True:
-                owner = _instrumented_by.get(ep.name)
-                if owner is None or not owner.shut_down:
-                    # The first register() that instrumented it keeps it (or the app does).
-                    activated.append(ep.name)
-                    logger.debug("Already instrumented: %s", ep.name)
-                    continue
-                # Its pipeline was shut down: this register() takes it over.
-                instrumentor.uninstrument()
-                logger.debug("Taking over instrumentation %s from a shut-down provider", ep.name)
+                # The first register() that instrumented it keeps it (or the app does).
+                activated.append(ep.name)
+                logger.debug("Already instrumented: %s", ep.name)
+                continue
             try:
                 conflict = _instrument_one(instrumentor, provider)
             except Exception:
@@ -1192,8 +1126,6 @@ def _auto_instrument(provider: TracerProvider, pipeline: _Pipeline | None = None
                 logger.debug("Skipped instrumentor %s: not activated", ep.name)
                 continue
             activated.append(ep.name)
-            if pipeline is not None:
-                _instrumented_by[ep.name] = pipeline
             logger.debug("Instrumented: %s (from %s)", ep.name, group)
 
     if activated:
