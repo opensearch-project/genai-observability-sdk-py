@@ -564,14 +564,15 @@ Removed in round 14 (the span walk they tested is gone): UT-RET-094, UT-RET-095,
 | UT-RET-108 | paging through more traces than a page returns each trace once, in order, PPL as DSL, in all four sort orders, ties at the same millisecond by trace id (also many traces in one millisecond), also when PPL caps rows per query; PPL keys at the millisecond also when the engine aggregates below it |
 | UT-RET-109 | a cursor works only with the query it came from; a malformed cursor or invalid dates are clear errors; the cursor format; the default window [now - 15 minutes, now) of the first page is frozen into the cursor |
 | UT-RET-110 | with filters, traces are selected and ordered by their matching spans in the window, and returned whole |
-| UT-RET-111 | a trace not read whole (the cut trace, or one after it by id) ends the page before it and the next page reads it with a fresh budget; a first one is read alone and, over the budget, returned truncated |
+| UT-RET-111 | page traces counts the spans of the page's traces and fits them in result order within max spans; the first that does not fit ends the page and the next page reads it with a fresh budget; a first trace over the budget is read alone, truncated, and the next page moves past it |
 | UT-RET-112 | list traces is the first page with max traces as its size; list sessions is the first page of sessions |
-| UT-RET-113 | page sessions pages over sessions by their key, ties by session id, each with its traces ordered by their normalized start time; a trace with several session values belongs to its earliest span's session; a session not read whole ends the page before it; a first one is read alone, cut by start up to the cut trace |
+| UT-RET-113 | page sessions pages over sessions by their key, ties by session id, each with its traces ordered by their normalized start time; a trace with several session values belongs to its earliest span's session; sessions fit in result order by their traces' span counts (full pages), and the first that does not fit ends the page; a first one over the budget keeps its traces in start order while they fit, then the next one with what is left of the budget, truncated |
 | UT-RET-114 | offline runs are left out at the trace level and the page is still full |
 | UT-RET-115 | DSL fails clearly when the window holds more matching traces than one aggregation reads; PPL pages any number |
 | UT-RET-116 | a DSL page over an index pattern that matches nothing is empty |
 | UT-RET-117 | a session page over more matching traces than it places throws, in both languages, with the session message (no PPL hint) |
 | UT-RET-118 | a trace without a value of the sort field has no key and is left out, in both languages |
 | UT-RET-119 | the query hash of a cursor does not depend on the order of filter values or attribute names |
-| UT-RET-120 | the whole-trace read is sorted by trace id: a cut trace in the middle of the result order defers it and the traces after it; get trace is truncated only when the trace itself is over its budget |
-| UT-RET-121 | traces and sessions gone since they were found are skipped, also a first trace gone by its own read |
+| UT-RET-120 | pages are full when the budget allows; the page is one read sorted by trace id, so spans arriving after the count cut only the trace read last by id (returned truncated), and the page ends before the first trace or session the overflow left unread (a first one is read alone); get trace is truncated only when the trace itself is over its budget |
+| UT-RET-121 | traces and sessions gone since they were found (before or after the count) are skipped and the walk goes on, also a first trace over the budget |
+| UT-RET-122 | more than 1000 trace ids are read in requests of 1000, and a read whose budget is filled reads no more; PPL with an unmapped startTime reads nothing |
