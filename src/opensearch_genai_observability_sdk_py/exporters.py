@@ -56,6 +56,8 @@ from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExport
 from opentelemetry.sdk._logs import export as _logs_export
 from opentelemetry.sdk.trace.export import SpanExportResult
 
+from opensearch_genai_observability_sdk_py._internal import merged_otlp_headers
+
 # Renamed LogRecordExportResult in OTel 1.45; LogExportResult before.
 _LogResult: Any = getattr(
     _logs_export, "LogRecordExportResult", getattr(_logs_export, "LogExportResult", None)
@@ -246,6 +248,7 @@ class AWSSigV4OTLPExporter(OTLPSpanExporter):
         self.service = service
         self.region = self.signing_session._region
         kwargs["session"] = self.signing_session
+        kwargs["headers"] = merged_otlp_headers("traces", kwargs.get("headers"))
         super().__init__(*args, **kwargs)
 
         self.endpoint = kwargs.get("endpoint") or (args[0] if args else None)
@@ -296,6 +299,7 @@ class AWSSigV4OTLPLogExporter(OTLPLogExporter):
         self.service = service
         self.region = self.signing_session._region
         kwargs["session"] = self.signing_session
+        kwargs["headers"] = merged_otlp_headers("logs", kwargs.get("headers"))
         super().__init__(*args, **kwargs)
 
         self.endpoint = kwargs.get("endpoint") or (args[0] if args else None)

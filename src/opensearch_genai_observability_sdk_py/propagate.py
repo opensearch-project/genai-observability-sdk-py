@@ -212,4 +212,11 @@ def propagation_processor(extra: Callable[[str], bool] | None = None) -> Any:
     every span when it starts."""
     from opentelemetry.processor.baggage import BaggageSpanProcessor
 
-    return BaggageSpanProcessor(baggage_key_predicate(extra))
+    class _BaggageProcessor(BaggageSpanProcessor):  # type: ignore[misc]
+        # It holds nothing to flush. Before opentelemetry-sdk 1.39 the base
+        # force_flush() returned None, so TracerProvider.force_flush() reported
+        # a failure for every provider register() built.
+        def force_flush(self, timeout_millis: int = 30000) -> bool:
+            return True
+
+    return _BaggageProcessor(baggage_key_predicate(extra))

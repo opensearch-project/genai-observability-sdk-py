@@ -98,7 +98,7 @@ otel-instrumentors = [
     "opentelemetry-instrumentation-marqo>=0.52.0",
 ]
 opensearch = [
-    "opensearch-py>=2.4.0",
+    "opensearch-py>=3.2.0",
 ]
 dev = [
     "pytest>=7.0",
@@ -109,7 +109,7 @@ dev = [
     "bandit>=1.7.5",
     "safety>=2.3.0",
     "pre-commit>=3.0.0",
-    "opensearch-py>=2.4.0",
+    "opensearch-py>=3.2.0",
     "opentelemetry-instrumentation>=0.59b0",
 ]
 # Everything — for development and integration testing.

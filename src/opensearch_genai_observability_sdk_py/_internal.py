@@ -18,7 +18,7 @@ import json
 import logging
 import os
 import threading
-from collections.abc import Callable, Hashable, Iterable
+from collections.abc import Callable, Hashable, Iterable, Mapping
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
@@ -326,3 +326,23 @@ def drop_reserved_keys(
             ", ".join(repr(k) for k in first_time),
         )
     return {k: v for k, v in attributes.items() if k not in dropped}
+
+
+def merged_otlp_headers(signal: str, headers: Mapping[str, str] | None) -> dict[str, str] | None:
+    """Headers for one OTLP signal: the general env var, then the per-signal one, then code.
+
+    Merged per key (later wins); a blank key is skipped. ``None`` when there
+    are none. The same on every supported OTel version (OTel Python before
+    1.45 let code headers replace the env ones).
+    """
+
+    from opentelemetry.util.re import parse_env_headers
+
+    merged: dict[str, str] = {}
+    for var in ("OTEL_EXPORTER_OTLP_HEADERS", f"OTEL_EXPORTER_OTLP_{signal.upper()}_HEADERS"):
+        raw = os.environ.get(var)
+        if raw:
+            merged.update(parse_env_headers(raw, liberal=True))
+    merged.update({str(k): v for k, v in (headers or {}).items()})
+    merged = {k: v for k, v in merged.items() if k.strip()}
+    return merged or None

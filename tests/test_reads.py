@@ -29,8 +29,10 @@ T = "2026-03-01T10:00:0"
 
 
 def _at(seconds: str) -> datetime:
-    """A datetime at 10:00:0<seconds> on the test day (UTC)."""
-    return datetime.fromisoformat(f"{T}{seconds}+00:00")
+    """A datetime at 10:00:0<seconds> on 2026-03-01 (UTC); ``seconds`` may have up to 6 decimals."""
+    whole, _, fraction = seconds.partition(".")
+    micros = int((fraction + "000000")[:6])
+    return datetime(2026, 3, 1, 10, 0, int(whole), micros, tzinfo=timezone.utc)
 
 
 # Three traces of one session, a trace of another session, an offline run.

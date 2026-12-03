@@ -213,6 +213,18 @@ def test_otlp_certificate_env_vars_reach_the_http_exporters(monkeypatch, pem_fil
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE", pem_files["cert"])
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_CLIENT_KEY", pem_files["key"])
     exporter = register_mod._create_http_exporter("https://collector:4318/v1/traces", None)
-    session = exporter._client._transport._session
-    assert session.verify == pem_files["ca"]
-    assert session.cert == (pem_files["cert"], pem_files["key"])
+    sent: list[tuple[Any, Any]] = []
+
+    def request(self, method, url, *args, **kwargs):
+        # OTel 1.45+ sets them on the session; earlier versions pass them per request.
+        sent.append((kwargs.get("verify", self.verify), kwargs.get("cert", self.cert)))
+        response = unittest.mock.MagicMock(status_code=200, ok=True)
+        return response
+
+    from opentelemetry.sdk.trace import TracerProvider
+
+    span = TracerProvider().get_tracer("t").start_span("s")
+    span.end()
+    with unittest.mock.patch("requests.Session.request", request):
+        exporter.export([span])
+    assert sent == [(pem_files["ca"], (pem_files["cert"], pem_files["key"]))]
