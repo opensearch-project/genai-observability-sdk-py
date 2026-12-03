@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import warnings
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Literal
@@ -146,6 +146,9 @@ class TraceRecord:
 
     trace_id: str
     spans: list[SpanRecord] = field(default_factory=list)
+    #: ``True`` when ``max_spans`` cut this trace's spans. In list_traces() it is
+    #: the last trace returned: the traces after it were not read.
+    truncated: bool = False
 
 
 @dataclass
@@ -219,35 +222,33 @@ def _extract_messages_from_doc(doc: dict[str, Any]) -> tuple[list[Message], list
     return input_msgs, output_msgs
 
 
-def _field_of(doc: dict[str, Any], camel: str, snake: str) -> str:
-    """A span id or time field, by its Data Prepper (camelCase) or snake_case name."""
-    value = doc.get(camel)
-    if value is None:
-        value = doc.get(snake)
+def _field_of(doc: dict[str, Any], name: str) -> str:
+    """A span id or time field (Data Prepper's camelCase name), as text."""
+    value = doc.get(name)
     return "" if value is None else str(value)
 
 
 def _parent_of(doc: dict[str, Any]) -> str:
-    return _field_of(doc, "parentSpanId", "parent_span_id")
+    return _field_of(doc, "parentSpanId")
 
 
 def map_span_doc(doc: dict[str, Any]) -> SpanRecord:
     """Convert a raw OpenSearch span document to a SpanRecord.
 
     Ids and times are read from the Data Prepper names (``traceId``,
-    ``spanId``, ``parentSpanId``, ``startTime``, ``endTime``), else from
-    their snake_case forms (``trace_id`` ...), which some pipelines write.
+    ``spanId``, ``parentSpanId``, ``startTime``, ``endTime``), the fields
+    every read queries.
     """
     attrs = doc.get("attributes", {})
     input_msgs, output_msgs = _extract_messages_from_doc(doc)
 
     return SpanRecord(
-        trace_id=_field_of(doc, "traceId", "trace_id"),
-        span_id=_field_of(doc, "spanId", "span_id"),
+        trace_id=_field_of(doc, "traceId"),
+        span_id=_field_of(doc, "spanId"),
         parent_span_id=_parent_of(doc),
         name=doc.get("name", ""),
-        start_time=_field_of(doc, "startTime", "start_time"),
-        end_time=_field_of(doc, "endTime", "end_time"),
+        start_time=_field_of(doc, "startTime"),
+        end_time=_field_of(doc, "endTime"),
         operation_name=attrs.get("gen_ai.operation.name", ""),
         agent_name=attrs.get("gen_ai.agent.name", ""),
         agent_version=str(attrs.get("gen_ai.agent.version", "") or ""),
@@ -293,14 +294,17 @@ def _agent_root_query() -> dict[str, Any]:
     }
 
 
-def _session_id_of(doc: dict[str, Any]) -> str:
-    """The session id a span carries (the current attribute, else an older one), or ``""``."""
-    attributes = doc.get("attributes") or {}
-    for name in _CONVERSATION_FIELDS:
-        value = attributes.get(name[len("attributes.") :])
-        if value not in (None, ""):
-            return str(value)
-    return ""
+def _in_range(doc: dict[str, Any], range_: Range) -> bool:
+    """Whether a span document's time field (``range_.field``) is in the range."""
+    if not range_.bounded:
+        return True
+    value = doc.get(range_.field)
+    if value is None:
+        return False
+    key = _ppl.time_key(value)
+    if range_.from_time is not None and key < _ppl.time_key(_sq.iso(range_.from_time)):
+        return False
+    return range_.to_time is None or key < _ppl.time_key(_sq.iso(range_.to_time))
 
 
 def _ppl_root_condition(missing: frozenset[str]) -> str | None:
@@ -876,12 +880,7 @@ class OpenSearchTraceRetriever:
             method="list_traces",
         )
         ids = self._list_trace_ids(q, max_traces, _sq.sort_of(sort, "desc"))
-        if not ids:
-            return []
-        by_id = {
-            t.trace_id: t for t in self._group(self._span_docs(SpanQuery(trace_ids=ids), max_spans))
-        }
-        return [by_id[t] for t in ids if t in by_id]
+        return self._whole_traces(ids, max_spans)
 
     def list_sessions(
         self,
@@ -915,21 +914,31 @@ class OpenSearchTraceRetriever:
         budget = _limit("max_spans", max_spans)
         range_ = _sq.range_of(from_time, to_time, time_field, default_window=True)
         q = self._query(filters, range_, exclude_test_runs=True, method="list_sessions")
-        # The session ids of the selected traces, in the order of their first trace.
-        trace_ids = self._list_trace_ids(q, _MAX_ROWS, _sq.sort_of(sort, "desc"))
-        session_ids: list[str] = []
-        if trace_ids:
-            lookup = SpanQuery(trace_ids=trace_ids, session_ids=q.session_ids, with_session=True)
-            session_of: dict[str, str] = {}
-            for doc in self._span_docs(lookup, _MAX_ROWS):
-                sid = _session_id_of(doc)
-                tid = str(doc.get(_TRACE_ID_FIELD, ""))
-                if sid and tid not in session_of:
-                    session_of[tid] = sid
-            for tid in trace_ids:
-                found = session_of.get(tid)
-                if found is not None and found not in session_ids:
-                    session_ids.append(found)
+        # The session ids of the selected traces, in the order of their first trace
+        # in the sort: the walk goes on until max_sessions sessions are settled. One
+        # session id per trace, read by aggregation, so a session whose every span
+        # carries its id costs one row per trace.
+        session_of: dict[str, str | None] = {}
+
+        def sessions_in(trace_ids: list[str]) -> list[str]:
+            unknown = [t for t in trace_ids if t not in session_of]
+            if unknown:
+                found = self._session_ids_of(unknown, q.session_ids)
+                for t in unknown:
+                    session_of[t] = found.get(t)
+            ids: list[str] = []
+            for t in trace_ids:
+                sid = session_of.get(t)
+                if sid is not None and sid not in ids:
+                    ids.append(sid)
+            return ids
+
+        trace_ids = self._ordered_trace_ids(
+            q.but(session_ids=None),
+            _sq.sort_of(sort, "desc"),
+            lambda settled: len(sessions_in(settled)) >= max_sessions,
+        )
+        session_ids = sessions_in(trace_ids)
         sessions: list[SessionRecord] = []
         for sid in session_ids[:max_sessions]:
             if budget <= 0:
@@ -1238,22 +1247,216 @@ class OpenSearchTraceRetriever:
         """The ids of the whole traces a list read selects, in *sort* order, at most *limit*.
 
         Traces with a span matching the filters, whose start (or end) is in
-        the range, without offline runs when asked; ties by trace id.
+        the range, without offline runs when asked; ties by trace id. See
+        ``_ordered_trace_ids``.
+        """
+        ids = self._ordered_trace_ids(q, sort, lambda settled: len(settled) >= limit)
+        return ids[:limit]
+
+    def _ordered_trace_ids(
+        self,
+        q: SpanQuery,
+        sort: tuple[str, bool],
+        enough: Callable[[list[str]], bool],
+    ) -> list[str]:
+        """The traces a list read selects, in *sort* order, walking until ``enough(settled)``.
+
+        The candidates come from a walk over the spans in the sort order, so
+        the first traces found are near the head of the order whatever the
+        size of the window. A trace not seen yet has its bound (start or end)
+        at or past the walk's cursor, so the traces strictly before the cursor
+        (to the millisecond aggregations give bounds to) are settled. Returns
+        every trace found, ordered.
         """
         filters = q.but(range=_NO_RANGE, exclude_test_runs=False)
-        # A trace in range has a span with its time field in the range (every
-        # list read has a range: the default window when none is given).
-        near = self._trace_ids_where(q.trace_ids, SpanQuery(trace_ids=q.trace_ids, range=q.range))
-        matching = sorted(self._trace_ids_where(sorted(near), filters)) if near else []
-        in_range = self._traces_in_range(matching, q.range)
-        ids = [t for t in matching if t in in_range]
-        if q.exclude_test_runs and ids:
+        range_ = q.range
+        field_name, descending = sort
+        # Spans that can belong to a trace in range: with the range on the walk's own
+        # field, the trace's bounding span is in it; on the other field, only the side
+        # every span of the trace keeps.
+        if not range_.bounded or range_.field == field_name:
+            walk_range = range_
+        elif range_.field == _START_FIELD:
+            walk_range = Range(field=_START_FIELD, from_time=range_.from_time)
+        else:
+            walk_range = Range(field=_sq.END_FIELD, to_time=range_.to_time)
+        seen: set[str] = set()
+        picked: list[str] = []
+        bounds: dict[str, str] = {}
+
+        def order_key(trace_id: str) -> tuple[str, str]:
+            return bounds.get(trace_id, ""), trace_id
+
+        for docs, cursor in self._walk_spans(
+            SpanQuery(trace_ids=q.trace_ids, range=walk_range), sort
+        ):
+            fresh = []
+            for doc in docs:
+                tid = str(doc.get(_TRACE_ID_FIELD) or "")
+                if tid and tid not in seen:
+                    seen.add(tid)
+                    fresh.append(tid)
+            qualifying = self._qualifying_traces(fresh, filters, range_, q.exclude_test_runs)
+            if qualifying:
+                bounds.update(self._trace_bounds(qualifying, field_name))
+                picked.extend(qualifying)
+                picked.sort(key=order_key, reverse=descending)
+            # A trace not seen yet has its bound at or past the cursor: the traces
+            # strictly before it (to the millisecond) are settled.
+            at = _ppl.time_key(_ppl.iso_time(cursor))[:23]
+            settled = []
+            for tid in picked:
+                bound = bounds.get(tid, "")[:23]
+                if (bound <= at) if descending else (bound >= at):
+                    break
+                settled.append(tid)
+            if enough(settled):
+                break
+        return picked
+
+    def _qualifying_traces(
+        self, trace_ids: list[str], filters: SpanQuery, range_: Range, exclude_test_runs: bool
+    ) -> list[str]:
+        """The traces of *trace_ids*, in order, with a span matching *filters*, whose start
+        (or end) is in *range_*, without a test run id when *exclude_test_runs*."""
+        if not trace_ids:
+            return []
+        matching = self._trace_ids_where(trace_ids, filters)
+        ids = [t for t in trace_ids if t in matching]
+        if range_.bounded and ids:
+            in_range = self._traces_in_range(ids, range_)
+            ids = [t for t in ids if t in in_range]
+        if exclude_test_runs and ids:
             runs = self._trace_ids_where(ids, SpanQuery(test_runs_only=True))
             ids = [t for t in ids if t not in runs]
+        return ids
+
+    def _walk_spans(self, q: SpanQuery, sort: tuple[str, bool]) -> Iterator[tuple[list[dict], Any]]:
+        """The spans *q* matches in *sort* order (ties by trace and span id), a page of
+        ``page_size`` at a time, with the sort field of each page's last span."""
         field_name, descending = sort
-        bounds = self._trace_bounds(ids, field_name)
-        ids.sort(key=lambda t: (bounds.get(t, ""), t), reverse=descending)
-        return ids[:limit]
+        if self._query_language == "dsl":
+            order = "desc" if descending else "asc"
+            keys = [
+                {field_name: {"order": order, "unmapped_type": "date"}},
+                {_TRACE_ID_FIELD: {"order": order, "unmapped_type": "keyword"}},
+                {_SPAN_ID_FIELD: {"order": order, "unmapped_type": "keyword"}},
+            ]
+            after: list[Any] | None = None
+            while True:
+                body: dict[str, Any] = {
+                    "size": self._page_size,
+                    "query": _sq.dsl_query(q),
+                    "sort": keys,
+                }
+                if after is not None:
+                    body["search_after"] = after
+                hits = (
+                    self._client.search(index=self._index, body=body)
+                    .get("hits", {})
+                    .get("hits", [])
+                )
+                docs = [h["_source"] for h in hits if isinstance(h.get("_source"), dict)]
+                if not hits or not docs or "sort" not in hits[-1]:
+                    return
+                after = hits[-1]["sort"]
+                yield docs, docs[-1].get(field_name)
+        else:
+
+            def build(missing: frozenset[str]) -> str | None:
+                conditions = _sq.ppl_conditions(q, missing)
+                return None if conditions is None else " and ".join(conditions)
+
+            for page in self._ppl_span_pages(build, _sq.ppl_fields(q), set(), sort):
+                yield page, page[-1].get(field_name)
+
+    def _whole_traces(self, trace_ids: list[str], max_spans: int) -> list[TraceRecord]:
+        """The traces of *trace_ids*, in that order, each with its spans (earliest first),
+        within a budget of *max_spans* spans in all.
+
+        A trace the budget cuts is returned with ``truncated=True``, and the
+        traces after it are not read: no trace is dropped silently.
+        """
+        traces: list[TraceRecord] = []
+        budget = max_spans
+        for trace_id in trace_ids:
+            docs = self._span_docs(SpanQuery(trace_ids=[trace_id]), budget + 1)
+            if not docs:
+                continue  # found by the walk, deleted since
+            cut = len(docs) > budget
+            record = TraceRecord(
+                trace_id=trace_id, spans=[map_span_doc(d) for d in docs[:budget]], truncated=cut
+            )
+            traces.append(record)
+            budget -= len(record.spans)
+            if cut:
+                break
+        return traces
+
+    def _session_ids_of(
+        self, trace_ids: list[str], session_ids: list[str] | None
+    ) -> dict[str, str]:
+        """One session id per trace of *trace_ids* (the current attribute, else an older
+        SDK's; among *session_ids* when given), read by aggregation, ``page_size`` at a time."""
+        found: dict[str, str] = {}
+        for i in range(0, len(trace_ids), self._page_size):
+            chunk = trace_ids[i : i + self._page_size]
+            for field_name in _CONVERSATION_FIELDS:
+                todo = [t for t in chunk if t not in found]
+                if not todo:
+                    break
+                if self._query_language == "dsl":
+                    flt: list[dict[str, Any]] = [
+                        {"terms": {_TRACE_ID_FIELD: todo}},
+                        {"exists": {"field": field_name}},
+                    ]
+                    if session_ids:
+                        flt.append({"terms": {field_name: session_ids}})
+                    body = {
+                        "size": 0,
+                        "query": {"bool": {"filter": flt}},
+                        "aggs": {
+                            "by_trace": {
+                                "terms": {"field": _TRACE_ID_FIELD, "size": len(todo)},
+                                "aggs": {"session": {"terms": {"field": field_name, "size": 1}}},
+                            }
+                        },
+                    }
+                    resp = self._client.search(index=self._index, body=body)
+                    for b in resp.get("aggregations", {}).get("by_trace", {}).get("buckets", []):
+                        top = (b.get("session") or {}).get("buckets") or []
+                        if top and str(top[0].get("key", "")) != "":
+                            found[str(b["key"])] = str(top[0]["key"])
+                else:
+
+                    def base(
+                        missing: frozenset[str],
+                        field_name: str = field_name,
+                        todo: list[str] = todo,
+                    ) -> str | None:
+                        if field_name in missing:
+                            return None
+                        column = _ppl.field(field_name)
+                        match = (
+                            f"{column} in {_ppl.quote_list(session_ids)}"
+                            if session_ids
+                            else f"isnotnull({column}) and {column} != ''"
+                        )
+                        return (
+                            f"{_ppl.source(self._index)}"
+                            f" | where {_TRACE_ID_FIELD} in {_ppl.quote_list(todo)} and {match}"
+                            f" | stats count() as spans by {_TRACE_ID_FIELD}, {column}"
+                        )
+
+                    rows = self._ppl_paged_aggregates(
+                        base, [(_TRACE_ID_FIELD, False)], _MAX_ROWS, (field_name,), set()
+                    )
+                    for row in rows:
+                        tid = str(row.get(_TRACE_ID_FIELD) or "")
+                        value = row.get(field_name)
+                        if tid and value not in (None, "") and tid not in found:
+                            found[tid] = str(value)
+        return found
 
     @staticmethod
     def _group(docs: list[dict]) -> list[TraceRecord]:
@@ -1358,7 +1561,10 @@ class OpenSearchTraceRetriever:
         newest: dict[str, str] = {}
         for doc in self._ppl_span_docs(roots_condition, _MAX_ROWS, optional, learned):
             tid = doc.get(_TRACE_ID_FIELD, "")
-            newest[tid] = max(newest.get(tid, ""), _ppl.time_key(doc.get(_START_FIELD)))
+            # Traces are ordered by their newest matching span in the range, as step 1
+            # picked them (and as DSL orders them); spans out of it only choose the root.
+            if _in_range(doc, q.range):
+                newest[tid] = max(newest.get(tid, ""), _ppl.time_key(doc.get(_START_FIELD)))
             current = by_trace.get(tid)
             # Docs come earliest first: keep the first, unless a parentless one follows.
             if current is None or (_parent_of(current) and not _parent_of(doc)):
@@ -1367,7 +1573,7 @@ class OpenSearchTraceRetriever:
         # their newest matching span to the nanosecond, ties by trace id
         # (descending), as DSL does.
         found_ids = [t for t in trace_ids if t in by_trace]
-        found_ids.sort(key=lambda t: (newest[t], t), reverse=True)
+        found_ids.sort(key=lambda t: (newest.get(t, ""), t), reverse=True)
         return [by_trace[t] for t in found_ids[:limit]]
 
     def find_evaluated_trace_ids(
@@ -1634,6 +1840,21 @@ class OpenSearchTraceRetriever:
         learned: set[str],
         sort: tuple[str, bool] = (_START_FIELD, False),
     ) -> list[dict]:
+        """Up to *limit* spans matching ``build(missing)``, in *sort* order (see
+        ``_ppl_span_pages``)."""
+        docs: list[dict] = []
+        for page in self._ppl_span_pages(build, optional_fields, learned, sort, limit):
+            docs.extend(page)
+        return docs[:limit]
+
+    def _ppl_span_pages(
+        self,
+        build: Callable[[frozenset[str]], str | None],
+        optional_fields: tuple[str, ...],
+        learned: set[str],
+        sort: tuple[str, bool] = (_START_FIELD, False),
+        limit: int | None = None,
+    ) -> Iterator[list[dict]]:
         """Up to *limit* spans matching ``build(missing)``, in *sort* order, keyset paged.
 
         ``build`` returns the condition (``""`` for none), or ``None`` when
@@ -1658,7 +1879,7 @@ class OpenSearchTraceRetriever:
         order = f"{minus}{time_field}, {minus}{_TRACE_ID_FIELD}, {minus}{span}"
         docs: dict[tuple[str, str], dict] = {}
         after: tuple[str, str, str] | None = None
-        while len(docs) < limit:
+        while limit is None or len(docs) < limit:
             keyset = None
             if after is not None:
                 time_value, trace_id, span_id = (_ppl.quote(v) for v in after)
@@ -1667,7 +1888,7 @@ class OpenSearchTraceRetriever:
                     f"({_TRACE_ID_FIELD} {beyond} {trace_id} or "
                     f"({_TRACE_ID_FIELD} = {trace_id} and {span} {beyond} {span_id}))))"
                 )
-            head = min(self._page_size, limit - len(docs))
+            head = self._page_size if limit is None else min(self._page_size, limit - len(docs))
 
             def query(
                 missing: frozenset[str], keyset: str | None = keyset, head: int = head
@@ -1685,11 +1906,16 @@ class OpenSearchTraceRetriever:
 
             rows = self._ppl_rows(query, optional, learned=learned)
             before = len(docs)
+            page: list[dict] = []
             for row in rows:
                 if not row.get(_TRACE_ID_FIELD):
                     continue  # no trace id: not a span
                 key = (str(row.get(_TRACE_ID_FIELD, "")), str(row.get(_SPAN_ID_FIELD, "")))
-                docs.setdefault(key, _ppl.to_document(row))
+                if key not in docs:
+                    docs[key] = _ppl.to_document(row)
+                    page.append(docs[key])
+            if page:
+                yield page
             last = rows[-1] if rows else {}
             if len(docs) == before or last.get(field_name) is None:
                 break  # an empty page, nothing new, or no time to page on
@@ -1698,7 +1924,6 @@ class OpenSearchTraceRetriever:
                 str(last.get(_TRACE_ID_FIELD, "")),
                 str(last.get(_SPAN_ID_FIELD, "")),
             )
-        return list(docs.values())[:limit]
 
     def _ppl_paged_aggregates(
         self,

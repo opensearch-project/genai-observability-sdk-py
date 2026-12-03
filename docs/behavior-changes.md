@@ -19,7 +19,7 @@ Release-notes list for the next release, relative to the previous one. Only one 
 - **Timed-out reads are retried.** `retry_on_timeout` defaults to `True` (opensearch-py's default is `False`), so a cold-starting OpenSearch Serverless collection does not fail the first read. The timeout (10 s) and retries (3) stay opensearch-py's defaults.
 - **Limits are checked.** `max_spans`, `max_traces` and the new limits must be positive integers (0 raised no error before), cut to 10000; `max_results` must be a number.
 - **`client_options` rejects what the retriever sets.** `headers`, `ca_certs`, `client_cert` and `client_key` are retriever options now, and `client_options` rejects them (with `hosts`, `use_ssl`, `verify_certs`, `http_auth`, `connection_class`, `timeout`, `max_retries` and `retry_on_timeout`). `client=` cannot be combined with any of them.
-- **More stored shapes are read.** Span ids and times also from snake_case fields; sessions also by the `conversation_id` / `gen_ai.conversation_id` attributes older SDK versions wrote; the response model wins over the request model; documents without a trace id are skipped.
+- **More stored shapes are read.** Sessions also by the `conversation_id` / `gen_ai.conversation_id` attributes older SDK versions wrote; the response model wins over the request model; documents without a trace id are skipped.
 - **`get_traces()` is deprecated.** It still works and returns what it did, with a `DeprecationWarning` once per process; use `get_session()` or `get_trace()`. `since` is a deprecated alias of `from_time` (passing both raises `ValueError`).
 
 ### Setup (`register()`)

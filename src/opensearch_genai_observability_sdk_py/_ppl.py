@@ -24,8 +24,6 @@ _LISTS_WITH_ATTRIBUTES = ("events", "links")
 _TIME_FIELDS = (
     "startTime",
     "endTime",
-    "start_time",
-    "end_time",
     "time",
     "observedTime",
     "@timestamp",

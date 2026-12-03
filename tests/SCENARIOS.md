@@ -156,7 +156,7 @@ Public-API unit behaviors the Python SDK tested without an id. Same rules as abo
 
 | ID | Scenario |
 |---|---|
-| UT-RET-032 | span ids and times are also read from snake_case fields |
+| UT-RET-032 | span ids and times are read from the Data Prepper (camelCase) fields only; snake_case fields are not read |
 | UT-RET-033 | GenAI messages are parsed from their text parts |
 | UT-RET-034 | messages in span events win over span attributes |
 | UT-RET-035 | the request timeout must be greater than 0 |

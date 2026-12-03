@@ -375,7 +375,7 @@ def query_of(
 # ---------------------------------------------------------------------------
 
 
-def _iso(value: datetime) -> str:
+def iso(value: datetime) -> str:
     """ISO 8601 UTC: milliseconds for a whole millisecond, else microseconds."""
     text = value.strftime("%Y-%m-%dT%H:%M:%S.%f")
     return (text[:-3] if value.microsecond % 1000 == 0 else text) + "Z"
@@ -387,9 +387,9 @@ def dsl_range(range_: Range) -> list[dict[str, Any]]:
         return []
     bounds: dict[str, str] = {}
     if range_.from_time is not None:
-        bounds["gte"] = _iso(range_.from_time)
+        bounds["gte"] = iso(range_.from_time)
     if range_.to_time is not None:
-        bounds["lt"] = _iso(range_.to_time)
+        bounds["lt"] = iso(range_.to_time)
     return [{"range": {range_.field: bounds}}]
 
 

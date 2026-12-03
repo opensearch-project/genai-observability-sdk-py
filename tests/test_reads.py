@@ -593,28 +593,40 @@ class TestPplReads:
         assert r.list_traces(**ALL_TIME, user_id="u1") == []
 
     def test_traces_and_their_bounds_are_read_with_stats(self):
-        empty = _rows(["spans", "traceId"])
-        client = _ppl_client(
-            [
-                _rows(["spans", "traceId"], [2, "t1"], [1, "t2"]),  # spans in the range
-                empty,  # (the next page)
-                _rows(["spans", "traceId"], [1, "t1"], [1, "t2"]),  # matching the filters
-                _rows(["spans", "traceId"], [1, "t2"]),  # started before from_time
-                empty,
-                empty,  # no offline run
-                _rows(["bound", "traceId"], ["2026-03-01 10:00:01.5", "t1"]),
-                _rows(SPAN_COLUMNS, ["t1", "s1", "", "2026-03-01 10:00:01.5", None]),
-            ]
+        """list_traces() in PPL: a keyset walk over the spans, then stats per trace."""
+        span_row = ["t1", "s1", "", "2026-03-01 10:00:01.5", None]
+        walked: list[str] = []
+
+        def answer(query: str) -> dict[str, Any]:
+            if "stats min(`startTime`) as bound" in query:
+                return _rows(["bound", "traceId"], ["2026-03-01 10:00:01.5", "t1"])
+            if "stats count() as spans" in query:
+                if "`startTime` < '2026-03-01 10:00:01.000'" in query:
+                    return _rows(["spans", "traceId"])  # no span started before from_time
+                if "isnotnull(`attributes.test.suite.run.id`)" in query:
+                    return _rows(["spans", "traceId"])  # no offline run
+                if "where" in query and "traceId > " in query:
+                    return _rows(["spans", "traceId"])  # the next page
+                return _rows(["spans", "traceId"], [1, "t1"])
+            # A span read: the walk (first page) and the trace's own spans.
+            walked.append(query)
+            if "cast(`startTime` as string) <" in query or "cast(`startTime` as string) >" in query:
+                return _rows(SPAN_COLUMNS)
+            return _rows(SPAN_COLUMNS, span_row)
+
+        client = MagicMock()
+        client.transport.perform_request.side_effect = lambda m, p, body=None, **_: answer(
+            body["query"]
         )
         r = OpenSearchTraceRetriever(client=client, query_language="ppl")
         traces = r.list_traces(from_time=_at("1"), services="svc")
         assert [t.trace_id for t in traces] == ["t1"]
         queries = _queries(client)
-        assert "stats count() as spans by traceId" in queries[0]
-        assert "`serviceName` in ('svc')" in queries[2]
-        assert "`startTime` < '2026-03-01 10:00:01.000'" in queries[3]
-        assert "isnotnull(`attributes.test.suite.run.id`)" in queries[5]
-        assert "stats min(`startTime`) as bound by traceId" in queries[6]
+        assert any("`serviceName` in ('svc')" in q for q in queries)
+        assert any("stats min(`startTime`) as bound by traceId" in q for q in queries)
+        # The walk reads the spans newest first, in the time range.
+        assert "sort - `startTime`, - traceId, - `spanId`" in walked[0]
+        assert "`startTime` >= '2026-03-01 10:00:01.000'" in walked[0]
 
     def test_a_trace_read_on_an_unmapped_field_finds_nothing(self):
         from opensearchpy.exceptions import TransportError
@@ -795,3 +807,138 @@ def test_ut_ret_093_a_ppl_filter_honors_escaped_and_doubled_quotes():
     assert sq.ppl_filter_of(r"`a\` = 'x'") == r"`a\` = 'x'"
     with pytest.raises(ValueError, match="unterminated ' quote"):
         sq.ppl_filter_of("`name` = 'open")
+
+
+class TestLargeWindows:
+    """Windows with more traces or spans than one read returns (10000)."""
+
+    def _busy(self, extra: list[dict]) -> OpenSearchTraceRetriever:
+        # 10000 older traces of two spans each, then the docs under test.
+        docs = []
+        for i in range(10000):
+            tid = f"old{i:05d}"
+            docs += [
+                span(tid, f"{tid}a", f"{T}1.000Z", gen_ai__conversation__id="old-session"),
+                span(tid, f"{tid}b", f"{T}1.500Z", parent=f"{tid}a"),
+            ]
+        return OpenSearchTraceRetriever(client=FakeDsl(docs + extra), query_language="dsl")
+
+    def test_ut_ret_088_the_newest_trace_is_found_in_a_window_of_more_than_10000(self):
+        r = self._busy([span("newest", "n", f"{T}9.000Z", gen_ai__agent__name="needle")])
+        (first,) = r.list_traces(**ALL_TIME, max_traces=1)
+        assert first.trace_id == "newest"
+        # A filter that only the newest trace matches finds it too.
+        assert [t.trace_id for t in r.list_traces(**ALL_TIME, agent_name="needle")] == ["newest"]
+
+    def test_ut_ret_090_the_newest_session_is_found_past_10000_session_spans(self):
+        r = self._busy([span("newest", "n", f"{T}9.000Z", gen_ai__conversation__id="new-session")])
+        sessions = r.list_sessions(**ALL_TIME, max_sessions=1, max_spans=50)
+        assert [s.session_id for s in sessions] == ["new-session"]
+
+    def test_ut_ret_088_max_spans_cuts_the_last_trace_and_marks_it(self, dsl):
+        traces = dsl.list_traces(**ALL_TIME, max_spans=2)
+        # Newest first: t3 and t2 (one span each) whole; the budget is spent, so t1 is
+        # returned cut to nothing and marked, as the TypeScript SDK does.
+        assert [(t.trace_id, len(t.spans), t.truncated) for t in traces] == [
+            ("t3", 1, False),
+            ("t2", 1, False),
+            ("t1", 0, True),
+        ]
+        cut = dsl.list_traces(**ALL_TIME, max_spans=3, sort=("startTime", "asc"))
+        # t1 has two spans, t2 one: t3 is cut to nothing and marked, and nothing after it is read.
+        assert [(t.trace_id, len(t.spans), t.truncated) for t in cut] == [
+            ("t1", 2, False),
+            ("t2", 1, False),
+            ("t3", 0, True),
+        ]
+
+
+def test_list_root_spans_ppl_orders_traces_by_their_newest_root_in_the_range():
+    """Trace A has roots at 1 s and 9 s, B at 5 s; with to_time 6 s, B is newer."""
+    columns = ["traceId", "spanId", "parentSpanId", "startTime", "attributes"]
+    attrs = {"gen_ai": {"operation": {"name": "invoke_agent"}}}
+
+    def answer(query: str) -> dict[str, Any]:
+        if "stats max(`startTime`) as latest" in query:
+            if "latest <" in query or "latest =" in query:
+                return _rows(["latest", "traceId"])
+            return _rows(
+                ["latest", "traceId"],
+                ["2026-03-01 10:00:05", "B"],
+                ["2026-03-01 10:00:01", "A"],
+            )
+        if "cast(`startTime` as string) >" in query:
+            return _rows(columns)
+        return _rows(
+            columns,
+            ["A", "a1", "", "2026-03-01 10:00:01", attrs],
+            ["B", "b1", "", "2026-03-01 10:00:05", attrs],
+            ["A", "a2", "", "2026-03-01 10:00:09", attrs],
+        )
+
+    client = MagicMock()
+    client.transport.perform_request.side_effect = lambda m, p, body=None, **_: answer(
+        body["query"]
+    )
+    r = OpenSearchTraceRetriever(client=client, query_language="ppl")
+    roots = r.list_root_spans(from_time=_at("0"), to_time=_at("6"))
+    assert [root.trace_id for root in roots] == ["B", "A"]
+
+
+def test_in_range_reads_the_documents_time_field():
+    from opensearch_genai_observability_sdk_py.retrieval import _in_range
+
+    doc = {"startTime": f"{T}5.000Z"}
+    assert _in_range(doc, sq.NO_RANGE)
+    assert not _in_range({}, sq.Range(from_time=_at("1")))
+    assert not _in_range(doc, sq.Range(from_time=_at("6")))
+    assert _in_range(doc, sq.Range(from_time=_at("5"), to_time=_at("5.001")))
+    assert not _in_range(doc, sq.Range(to_time=_at("5")))
+
+
+def test_a_listed_trace_deleted_before_its_spans_are_read_is_skipped(dsl, monkeypatch):
+    real = dsl._span_docs
+
+    def span_docs(q, limit, sort=("startTime", False)):
+        if q.trace_ids == ["t3"]:
+            return []  # deleted between the walk and the read
+        return real(q, limit, sort)
+
+    monkeypatch.setattr(dsl, "_span_docs", span_docs)
+    assert [t.trace_id for t in dsl.list_traces(**ALL_TIME)] == ["t2", "t1"]
+
+
+def test_ppl_reads_one_session_id_per_trace_by_aggregation():
+    from opensearchpy.exceptions import TransportError
+
+    queries: list[str] = []
+
+    def answer(query: str) -> dict[str, Any]:
+        queries.append(query)
+        if "`attributes.gen_ai.conversation.id`" in query:
+            if "traceId > " in query:
+                return _rows(["spans", "traceId", "attributes.gen_ai.conversation.id"])
+            return _rows(
+                ["spans", "traceId", "attributes.gen_ai.conversation.id"],
+                [3, "t1", "s1"],
+                [1, "t2", ""],
+            )
+        # The older attributes are not mapped in this index.
+        name = (
+            "attributes.conversation_id"
+            if "`attributes.conversation_id`" in query
+            else "attributes.gen_ai.conversation_id"
+        )
+        raise TransportError(400, "error", {"error": {"reason": f"Field [{name}] not found"}})
+
+    client = MagicMock()
+    client.transport.perform_request.side_effect = lambda m, p, body=None, **_: answer(
+        body["query"]
+    )
+    r = OpenSearchTraceRetriever(client=client, query_language="ppl")
+    assert r._session_ids_of(["t1", "t2"], None) == {"t1": "s1"}
+    assert "stats count() as spans by traceId, `attributes.gen_ai.conversation.id`" in queries[0]
+    assert "isnotnull(`attributes.gen_ai.conversation.id`)" in queries[0]
+    queries.clear()
+    assert r._session_ids_of(["t1"], ["s1"]) == {"t1": "s1"}
+    assert "`attributes.gen_ai.conversation.id` in ('s1')" in queries[0]

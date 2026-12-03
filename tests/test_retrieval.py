@@ -246,19 +246,25 @@ class TestMapSpanDoc:
     def test_agent_version_missing_is_empty(self):
         assert map_span_doc({"attributes": {"gen_ai.agent.name": "Weather"}}).agent_version == ""
 
-    def test_ut_ret_032_snake_case_ids_and_times(self):
+    def test_ut_ret_032_ids_and_times_are_read_from_the_data_prepper_names_only(self):
         span = map_span_doc(
             {
                 "trace_id": "t",
                 "span_id": "s",
                 "parent_span_id": "p",
                 "start_time": "a",
-                "end_time": "b",
                 "traceId": None,
             }
         )
-        assert (span.trace_id, span.span_id, span.parent_span_id) == ("t", "s", "p")
-        assert (span.start_time, span.end_time) == ("a", "b")
+        # snake_case fields are not span fields: no read queries them.
+        assert (span.trace_id, span.span_id, span.parent_span_id, span.start_time) == (
+            "",
+            "",
+            "",
+            "",
+        )
+        span = map_span_doc({"traceId": "t", "spanId": "s", "startTime": "a", "endTime": "b"})
+        assert (span.trace_id, span.span_id, span.start_time, span.end_time) == ("t", "s", "a", "b")
 
     def test_raw_preserved(self):
         doc = {"traceId": "t1", "custom_field": "value"}

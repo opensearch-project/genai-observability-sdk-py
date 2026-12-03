@@ -111,15 +111,16 @@ def snake_case_index() -> Iterator[str]:
 
 
 @pytest.mark.parametrize("language", ["ppl", "dsl"])
-def test_it_ret_029_snake_case_ids(snake_case_index, language):
+def test_it_ret_029_documents_with_snake_case_ids_are_not_read_as_spans(snake_case_index, language):
     retriever = OpenSearchTraceRetriever(
         host=OPENSEARCH_URL, index=snake_case_index, query_language=language
     )
     from datetime import datetime
 
     (root,) = retriever.list_root_spans(since=datetime(2025, 1, 1))
-    assert (root.trace_id, root.span_id, root.parent_span_id) == ("a" * 32, "b" * 16, "c" * 16)
-    assert (root.end_time, root.name, root.operation_name) == ("2026-01-01T00:00:01Z", "", "")
+    # The trace is found by its camelCase traceId; its snake_case ids are not read.
+    assert (root.trace_id, root.span_id, root.parent_span_id) == ("a" * 32, "", "")
+    assert root.end_time == ""
 
 
 @pytest.mark.parametrize("language", ["ppl", "dsl"])

@@ -165,6 +165,9 @@ class FakeDsl:
                 bucket: dict[str, Any] = {"key": key, "doc_count": len(members)}
                 for sub, sub_spec in spec.get("aggs", {}).items():
                     ((fn, args),) = sub_spec.items()
+                    if fn == "terms":
+                        bucket[sub] = self._aggs({sub: sub_spec}, members)[sub]
+                        continue
                     values = [
                         lookup(m, args["field"])
                         for m in members

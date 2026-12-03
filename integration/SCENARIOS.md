@@ -127,7 +127,7 @@ Integration scenarios the Python SDK tested without an id. Same rules as above.
 | IT-RET-026 | offline runs in a service are not listed as its traffic, and are listed on request |
 | IT-RET-027 | the logs index has no agent roots, traces or evaluated spans, in both languages |
 | IT-RET-028 | a tiny request timeout times out |
-| IT-RET-029 | snake_case span ids and times are read, in both languages |
+| IT-RET-029 | a document's snake_case span ids and times are not read, in both languages |
 | IT-RET-030 | a conversation is found by the attribute older SDK versions wrote, in both languages |
 | IT-RET-031 | getting traces by a trace id returns that trace |
 | IT-RET-032 | an unknown conversation or trace id returns nothing |
