@@ -174,6 +174,17 @@ score("goal_completed", 1.0, label="pass", conversation_id="session-456", evalua
 
 The level defaults to `span` with a span context, `trace` with only `trace_id`, and `session` with only `conversation_id`. Pass `level=` to set it (`span`, `trace`, `session`, `tool_call`).
 
+A session is the set of traces whose spans carry its `gen_ai.conversation.id`. To put the id on every span of a conversation (the agent, its tools and LLM calls), run each turn inside `propagate_attributes()`; read the session back whole with `get_session()`:
+
+```python
+from opensearch_genai_observability_sdk_py import OpenSearchTraceRetriever, propagate_attributes
+
+with propagate_attributes(session_id="session-456", user_id="u-42"):
+    agent("Plan a trip to Oslo")
+
+session = OpenSearchTraceRetriever(host="https://localhost:9200").get_session("session-456")
+```
+
 ### Pass rules and who decides
 
 The verdict is `gen_ai.evaluation.score.label` = `pass` or `fail`. Your code decides it; OpenSearch Dashboards shows the stored label and never computes one. Two ways:

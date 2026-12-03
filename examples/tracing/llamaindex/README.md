@@ -1,5 +1,7 @@
 # Travel assistant: LlamaIndex
 
+> **SDK version.** These examples install the published SDK (see `requirements.txt`). The newer reads (`get_trace()`, `get_session()`, `list_spans()`, `list_traces()`, `list_sessions()`, `from_time` / `to_time` / `time_field`) and `propagate_attributes()` need `opensearch-genai-observability-sdk-py>=0.4.0`.
+
 The shared travel assistant (`../../shared/`) on a [LlamaIndex](https://www.llamaindex.ai/)
 LLM (`BedrockConverse`, Claude on Amazon Bedrock). `agent.py` drives the LLM with a small
 tool-calling loop (`chat_with_tools`), so the tracing story is the same as the OpenAI and

@@ -1,5 +1,7 @@
 # DeepEval metrics on the travel assistant
 
+> **SDK version.** These examples install the published SDK (see `requirements.txt`). The newer reads (`get_trace()`, `get_session()`, `list_spans()`, `list_traces()`, `list_sessions()`, `from_time` / `to_time` / `time_field`) and `propagate_attributes()` need `opensearch-genai-observability-sdk-py>=0.4.0`.
+
 Runs [DeepEval](https://deepeval.com) metrics on the travel assistant's answers and sends
 every metric result to OpenSearch as a `gen_ai.evaluation.result`.
 

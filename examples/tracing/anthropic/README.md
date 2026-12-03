@@ -1,5 +1,7 @@
 # Travel assistant: Anthropic Python SDK
 
+> **SDK version.** These examples install the published SDK (see `requirements.txt`). The newer reads (`get_trace()`, `get_session()`, `list_spans()`, `list_traces()`, `list_sessions()`, `from_time` / `to_time` / `time_field`) and `propagate_attributes()` need `opensearch-genai-observability-sdk-py>=0.4.0`.
+
 The shared travel assistant (`../../shared/`) written directly on the
 [Anthropic Python SDK](https://github.com/anthropics/anthropic-sdk-python). The SDK has no
 agent framework, so `agent.py` has a small tool-calling loop.
