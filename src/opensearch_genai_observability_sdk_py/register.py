@@ -122,6 +122,7 @@ from __future__ import annotations
 
 import logging
 import os
+import weakref
 from dataclasses import dataclass, replace
 from importlib.metadata import entry_points
 from typing import Any, Literal
@@ -142,6 +143,23 @@ from opentelemetry.sdk.trace.export import (
 from opensearch_genai_observability_sdk_py._internal import first_warnings, set_agent_defaults
 
 logger = logging.getLogger(__name__)
+
+#: Logged once per process when register() is called again for the globals.
+SECOND_REGISTER_MESSAGE = (
+    "register() was already called; the first setup stays active. "
+    "Use set_global=False for a separate pipeline."
+)
+
+# The TracerProvider the first global register() made the global one. A weak
+# reference, compared with the live global: once the globals are reset (or the
+# provider is gone), the next register() is a first one again.
+_first_global: weakref.ref[TracerProvider] | None = None
+
+
+def _active_first_global() -> TracerProvider | None:
+    """The first global register()'s provider, while it is still the global one."""
+    first = _first_global() if _first_global is not None else None
+    return first if first is not None and trace.get_tracer_provider() is first else None
 
 # OTel standard OTLP/HTTP base (a local OTel Collector): /v1/traces, /v1/logs.
 DEFAULT_BASE_ENDPOINT = "http://localhost:4318"
@@ -271,6 +289,10 @@ def register(
         exporter: Custom traces ``SpanExporter``, used as-is. The traces
             endpoint, protocol, headers and ``sigv4`` do not apply to it.
         set_global: Set as the global ``TracerProvider`` (default: ``True``).
+            A second global register(), while the first one's provider is
+            still the global one, builds nothing: it logs one warning per
+            process and returns that first provider unchanged. Pass
+            ``set_global=False`` for a separate pipeline.
         timeout: Seconds per export for the exporters register() builds.
             When omitted, the exporters read ``OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT``,
             then ``OTEL_EXPORTER_OTLP_TIMEOUT``, else use 10 seconds.
@@ -300,7 +322,8 @@ def register(
             version.
 
     Returns:
-        The configured ``TracerProvider``. Its ``force_flush()`` and
+        The configured ``TracerProvider`` (on a second global call, the first
+        one's). Its ``force_flush()`` and
         ``shutdown()`` also flush and shut down the logs pipeline that
         ``register()`` created.
 
@@ -331,7 +354,14 @@ def register(
             sigv4={"service": "osis", "region": "us-east-1"},
         )
     """
+    global _first_global
     if set_global:
+        first = _active_first_global()
+        if first is not None:
+            # The first setup stays: nothing new is built, exported or instrumented.
+            if first_warnings("register", ["second-global-register"]):
+                logger.warning(SECOND_REGISTER_MESSAGE)
+            return first
         # A side pipeline (set_global=False) leaves the process defaults alone.
         set_agent_defaults(agent_name, agent_version)
     if timeout is not None and (
@@ -389,6 +419,8 @@ def register(
     # Step 5: Set as global provider
     if set_global:
         trace.set_tracer_provider(provider)
+        if trace.get_tracer_provider() is provider:
+            _first_global = weakref.ref(provider)
 
     # Step 6: Logs pipeline for evaluation events (score(), Benchmark, evaluate())
     if enable_logs and set_global:

@@ -1476,3 +1476,65 @@ class TestAutoInstrumentEdges:
             _register_mod._auto_instrument(MagicMock())
         msgs = [r.getMessage() for r in caplog.records]
         assert any("Skipped instrumentor raises: instrument failed" in m for m in msgs)
+
+
+class TestSecondRegister:
+    """A second global register() keeps the first setup (the same rule as the TypeScript SDK)."""
+
+    @pytest.fixture()
+    def no_globals(self, monkeypatch):
+        """The OTel globals unset for the test (the suite's provider is restored after)."""
+        from opentelemetry.util._once import Once
+
+        monkeypatch.setattr(_register_mod.trace, "_TRACER_PROVIDER", None)
+        monkeypatch.setattr(_register_mod.trace, "_TRACER_PROVIDER_SET_ONCE", Once())
+        monkeypatch.setattr(_register_mod, "_first_global", None)
+        monkeypatch.setattr(_register_mod, "_setup_logs", MagicMock())
+
+    def test_a_second_global_register_returns_the_first_provider_unchanged(
+        self, no_globals, caplog
+    ):
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+        first = _register_mod.register(exporter=InMemorySpanExporter(), auto_instrument=False)
+        assert _register_mod.trace.get_tracer_provider() is first
+        processors = list(first._active_span_processor._span_processors)
+        built = MagicMock()
+        with (
+            patch.object(_register_mod, "TracerProvider", built),
+            patch.object(_register_mod, "_auto_instrument") as instrument,
+            patch.object(_register_mod, "_create_exporter") as create,
+        ):
+            again = _register_mod.register(endpoint="http://other:4318", auto_instrument=True)
+            third = _register_mod.register(service_name="x")
+        assert again is first and third is first
+        built.assert_not_called()
+        instrument.assert_not_called()
+        create.assert_not_called()
+        assert list(first._active_span_processor._span_processors) == processors
+        warnings_logged = [
+            r for r in caplog.records if r.getMessage() == _register_mod.SECOND_REGISTER_MESSAGE
+        ]
+        assert len(warnings_logged) == 1 and warnings_logged[0].levelname == "WARNING"
+        assert _register_mod.SECOND_REGISTER_MESSAGE == (
+            "register() was already called; the first setup stays active. "
+            "Use set_global=False for a separate pipeline."
+        )
+        # set_global=False still builds a separate pipeline.
+        side = _register_mod.register(
+            exporter=InMemorySpanExporter(), set_global=False, auto_instrument=False
+        )
+        assert side is not first
+
+    def test_once_the_globals_are_reset_register_is_a_first_one_again(
+        self, no_globals, monkeypatch
+    ):
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+        from opentelemetry.util._once import Once
+
+        first = _register_mod.register(exporter=InMemorySpanExporter(), auto_instrument=False)
+        monkeypatch.setattr(_register_mod.trace, "_TRACER_PROVIDER", None)
+        monkeypatch.setattr(_register_mod.trace, "_TRACER_PROVIDER_SET_ONCE", Once())
+        second = _register_mod.register(exporter=InMemorySpanExporter(), auto_instrument=False)
+        assert second is not first
+        assert _register_mod.trace.get_tracer_provider() is second

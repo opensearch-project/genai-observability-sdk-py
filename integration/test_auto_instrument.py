@@ -116,10 +116,18 @@ def test_it_auto_001_openai_calls_are_traced(
 def test_it_auto_002_register_twice_keeps_the_instrumentation(
     sdk, service, openai, fake_openai, uninstrument, caplog
 ):
-    sdk(endpoint=OTLP_HTTP_URL, auto_instrument=True, batch=False)
+    from opensearch_genai_observability_sdk_py._internal import reset_warnings
+    from opensearch_genai_observability_sdk_py.register import SECOND_REGISTER_MESSAGE
+
+    reset_warnings()  # the warning is once per process
+    first = sdk(endpoint=OTLP_HTTP_URL, auto_instrument=True, batch=False)
     caplog.set_level(logging.DEBUG, logger="opensearch_genai_observability_sdk_py.register")
-    sdk(endpoint=OTLP_HTTP_URL, auto_instrument=True, batch=False)
-    assert "Already instrumented: openai" in caplog.text
+    # A second global register() keeps the first setup: nothing new is built
+    # or instrumented, one warning, and the first provider comes back.
+    assert sdk(endpoint=OTLP_HTTP_URL, auto_instrument=True, batch=False) is first
+    assert sdk(endpoint=OTLP_HTTP_URL, auto_instrument=True, batch=False) is first
+    assert caplog.text.count(SECOND_REGISTER_MESSAGE) == 1
+    assert "Instrumented" not in caplog.text
 
 
 # ---------------------------------------------------------------------------

@@ -67,7 +67,7 @@ All parameters are keyword-only. How the endpoint parameters resolve against eac
 | `exporter` | `None` | Custom traces `SpanExporter`, used as-is |
 | `log_exporter` | `None` | Custom `LogRecordExporter`, used as-is |
 
-Existing setups are left alone: if a global `LoggerProvider` is already configured, `register()` does not replace it and `score()` uses yours. With `set_global=False` no logs pipeline is created. The returned `TracerProvider`'s `force_flush()` and `shutdown()` also flush and shut down the logs pipeline, so `provider.force_flush()` before exit covers both signals.
+Call `register()` once per process. A second global call (while the first one's provider is still the global one) builds nothing: no exporters, processors or instrumentation. It logs one warning per process, "register() was already called; the first setup stays active. Use set_global=False for a separate pipeline.", and returns the first `TracerProvider` unchanged. Pass `set_global=False` for a separate pipeline. Existing setups are left alone: if a global `LoggerProvider` is already configured, `register()` does not replace it and `score()` uses yours. With `set_global=False` no logs pipeline is created. The returned `TracerProvider`'s `force_flush()` and `shutdown()` also flush and shut down the logs pipeline, so `provider.force_flush()` before exit covers both signals.
 
 ## `observe()`
 
