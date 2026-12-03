@@ -61,13 +61,15 @@ def _predicate(text: str, *, time_column: str | None) -> Any:
             out.append("==")
         elif tok in ("and", "or", "(", ")", "<", ">", "<=", ">="):
             out.append(tok)
+        elif tok == "isnotnull":
+            out.append("_notnull")
         else:
             out.append(f"_ms(r[{name!r}])" if name == time_column else f"r[{name!r}]")
     code = " ".join(out)
 
     def keep(r: dict[str, Any]) -> bool:
         try:
-            env = {"_ms": _ms, "_nanos": _nanos}
+            env = {"_ms": _ms, "_nanos": _nanos, "_notnull": lambda v: v is not None}
             return bool(eval(code, env, {"r": r}))  # noqa: S307 - test helper, own input
         except TypeError:  # a null compared with a value: no match, as in SQL
             return False
@@ -144,7 +146,7 @@ class FakePpl:
     def _aggregate(self, query: str) -> list[dict[str, Any]]:
         column = re.search(r" as (\w+) by traceId", query).group(1)  # type: ignore[union-attr]
         rows = list(self.aggregates.get(column, []))
-        metric = re.search(r"stats (min|max)\(`(\w+)`\) as (\w+) by traceId", query)
+        metric = re.search(r"(min|max)\(`(\w+)`\) as (\w+) by traceId", query)
         per_value = re.search(r"by traceId, `([^`]+)` \| eval (\w+) = ", query)
         if self.by_trace_ids and column not in self.aggregates and metric and per_value:
             # A (trace, value) read: each value of the field with its earliest start.
@@ -163,6 +165,18 @@ class FakePpl:
                 {column: _ms(min(v, key=_nanos)), "traceId": t, path: val, alias: val}
                 for (t, val), v in firsts.items()
             ]
+        elif (
+            self.by_trace_ids
+            and "| stats count() as spans by traceId" in query
+            and " and " not in query.split(" | stats ", 1)[0]
+        ):
+            # A span count of some traces (the retriever's budget read).
+            ids = _trace_ids_of(query.split(" | stats ", 1)[0])
+            per_trace: dict[str, int] = {}
+            for r in self.spans:
+                if ids is None or r["traceId"] in ids:
+                    per_trace[r["traceId"]] = per_trace.get(r["traceId"], 0) + 1
+            rows = [{"spans": n, "traceId": t} for t, n in per_trace.items()]
         elif self.by_trace_ids and column not in self.aggregates and metric:
             # Computed from the span rows (all of them match), to the millisecond.
             fn, field, _ = metric.groups()
@@ -170,15 +184,19 @@ class FakePpl:
             for r in self.spans:
                 by_trace.setdefault(r["traceId"], []).append(r[field])
             pick = min if fn == "min" else max
-            rows = [
-                {column: _ms(pick(values, key=_nanos)), "traceId": tid}
-                for tid, values in by_trace.items()
-            ]
+            ids = _trace_ids_of(query.split(" | stats ", 1)[0])
+            rows = []
+            for tid, values in by_trace.items():
+                known = [v for v in values if v is not None]
+                if ids is None or tid in ids:
+                    key = _ms(pick(known, key=_nanos)) if known else None
+                    rows.append({column: key, "traceId": tid, "spans": len(values)})
         after_stats = query.split(" by traceId", 1)[1]
         if " | eval " in after_stats:
             after_stats = after_stats.split(" | eval ", 1)[1].split(" ", 3)[-1]
         if after_stats.startswith(" | where ") or after_stats.startswith("| where "):
             extra = after_stats.split("| where ", 1)[1].split(" | sort ", 1)[0]
+            extra = extra.replace(" | where ", " and ")
             keep = _predicate(extra, time_column=None)
             rows = [r for r in rows if keep(r)]
         sort = query.rsplit(" | sort ", 1)[1].split(" | head ", 1)[0]

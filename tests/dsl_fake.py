@@ -150,10 +150,9 @@ def _bucket_sorted(spec: dict[str, Any], buckets: list[dict[str, Any]]) -> list[
         if field == "_key":
             out.sort(key=lambda b: b["key"], reverse=desc)
         else:
-            # Buckets without a value last either way.
-            known = [b for b in out if b[field]["value"] is not None]
-            known.sort(key=lambda b, f=field: b[f]["value"], reverse=desc)
-            out = known + [b for b in out if b[field]["value"] is None]
+            # Buckets without a value are skipped (the default gap_policy).
+            out = [b for b in out if b[field]["value"] is not None]
+            out.sort(key=lambda b, f=field: b[f]["value"], reverse=desc)
     return out[: spec.get("size", len(out))]
 
 

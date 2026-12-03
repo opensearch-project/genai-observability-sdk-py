@@ -623,7 +623,11 @@ class TestPplReads:
                     return _rows(["sdk_key", "traceId"])
                 return _rows(["sdk_key", "traceId"], ["2026-03-01 10:00:01.5", "t1"])
             if "stats count() as spans" in query:
-                return _rows(["spans", "traceId"])  # no offline run
+                if "test.suite.run.id" in query:
+                    return _rows(["spans", "traceId"])  # no offline run
+                if "traceId > " in query:
+                    return _rows(["spans", "traceId"])
+                return _rows(["spans", "traceId"], [1, "t1"])  # the span count
             if "cast(`startTime` as string) >" in query:
                 return _rows(SPAN_COLUMNS)
             return _rows(SPAN_COLUMNS, span_row)
@@ -841,20 +845,15 @@ class TestLargeWindows:
 
     def test_ut_ret_111_max_spans_cuts_the_last_trace_and_marks_it(self, dsl):
         traces = dsl.list_traces(**ALL_TIME, max_spans=2)
-        # Newest first: t3 and t2 (one span each) whole; the budget is spent, so t1 is
-        # returned cut to nothing and marked, as the TypeScript SDK does.
+        # Newest first: t3 and t2 (one span each) whole; t1 does not fit and is left to
+        # the next page.
         assert [(t.trace_id, len(t.spans), t.truncated) for t in traces] == [
             ("t3", 1, False),
             ("t2", 1, False),
-            ("t1", 0, True),
         ]
-        cut = dsl.list_traces(**ALL_TIME, max_spans=3, sort=("startTime", "asc"))
-        # t1 has two spans, t2 one: t3 is cut to nothing and marked, and nothing after it is read.
-        assert [(t.trace_id, len(t.spans), t.truncated) for t in cut] == [
-            ("t1", 2, False),
-            ("t2", 1, False),
-            ("t3", 0, True),
-        ]
+        cut = dsl.list_traces(**ALL_TIME, max_spans=1, sort=("startTime", "asc"))
+        # t1 (two spans) is first and larger than the budget: returned cut, and marked.
+        assert [(t.trace_id, len(t.spans), t.truncated) for t in cut] == [("t1", 1, True)]
 
 
 def test_ut_ret_097_list_root_spans_ppl_orders_traces_by_their_newest_root_in_the_range():

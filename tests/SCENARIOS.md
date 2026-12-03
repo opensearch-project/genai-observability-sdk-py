@@ -562,10 +562,14 @@ Removed in round 14 (the span walk they tested is gone): UT-RET-094, UT-RET-095,
 | ID | Scenario |
 |---|---|
 | UT-RET-108 | paging through more traces than a page returns each trace once, in order, PPL as DSL, in all four sort orders, ties at the same millisecond by trace id (also many traces in one millisecond), also when PPL caps rows per query |
-| UT-RET-109 | a cursor works only with the query it came from; a malformed cursor is a clear error; the cursor format; the default window is resolved on the first page and frozen into the cursor |
+| UT-RET-109 | a cursor works only with the query it came from; a malformed cursor or invalid dates are clear errors; the cursor format; the default window [now - 15 minutes, now) of the first page is frozen into the cursor |
 | UT-RET-110 | with filters, traces are selected and ordered by their matching spans in the window, and returned whole |
-| UT-RET-111 | truncated is set only on the trace whose own read reaches the span budget; the next page goes on after it |
+| UT-RET-111 | a trace over the remaining span budget ends the page before it and the next page reads it with a fresh budget; only a first trace over the whole budget is returned truncated; the page reads are one span count, one read of the traces that fit and one of a cut first trace |
 | UT-RET-112 | list traces is the first page with max traces as its size; list sessions is the first page of sessions |
-| UT-RET-113 | page sessions pages over sessions by their key, ties by session id, each with its traces; a trace with several session values belongs to its earliest span's session |
+| UT-RET-113 | page sessions pages over sessions by their key, ties by session id, each with its traces ordered by start time; a trace with several session values belongs to its earliest span's session; a session over the remaining budget ends the page before it |
 | UT-RET-114 | offline runs are left out at the trace level and the page is still full |
 | UT-RET-115 | DSL fails clearly when the window holds more matching traces than one aggregation reads; PPL pages any number |
+| UT-RET-116 | a DSL page over an index pattern that matches nothing is empty |
+| UT-RET-117 | a PPL session page over more matching traces than it places throws, as DSL does |
+| UT-RET-118 | a trace without a value of the sort field has no key and is left out, in both languages |
+| UT-RET-119 | the query hash of a cursor does not depend on the order of filter values or attribute names |
