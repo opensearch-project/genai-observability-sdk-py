@@ -12,6 +12,7 @@ and both languages against OpenSearch in the integration tests.
 from __future__ import annotations
 
 import functools
+import json
 import warnings
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -897,31 +898,89 @@ def test_in_range_reads_the_documents_time_field():
 
 
 def test_a_listed_trace_deleted_before_its_spans_are_read_is_skipped(dsl, monkeypatch):
-    real = dsl._span_docs
+    real_counts = dsl._span_counts
+    real_docs = dsl._span_docs
+
+    def span_counts(trace_ids):
+        counts = real_counts(trace_ids)
+        counts.pop("t3", None)  # deleted between the walk and the count
+        return counts
+
+    monkeypatch.setattr(dsl, "_span_counts", span_counts)
+    assert [t.trace_id for t in dsl.list_traces(**ALL_TIME)] == ["t2", "t1"]
 
     def span_docs(q, limit, sort=("startTime", False)):
-        if q.trace_ids == ["t3"]:
-            return []  # deleted between the walk and the read
+        docs = real_docs(q, limit, sort)
+        return [d for d in docs if d["traceId"] != "t2"]  # deleted after the count
+
+    monkeypatch.setattr(dsl, "_span_counts", real_counts)
+    monkeypatch.setattr(dsl, "_span_docs", span_docs)
+    assert [t.trace_id for t in dsl.list_traces(**ALL_TIME)] == ["t3", "t1"]
+
+
+def test_ut_ret_101_whole_traces_are_read_in_batches_not_one_request_per_trace(dsl, monkeypatch):
+    real = dsl._span_docs
+    reads: list[list[str]] = []
+
+    def span_docs(q, limit, sort=("startTime", False)):
+        reads.append(list(q.trace_ids or []))
         return real(q, limit, sort)
 
     monkeypatch.setattr(dsl, "_span_docs", span_docs)
-    assert [t.trace_id for t in dsl.list_traces(**ALL_TIME)] == ["t2", "t1"]
+    traces = dsl.list_traces(**ALL_TIME)
+    assert [t.trace_id for t in traces] == ["t3", "t2", "t1"]
+    assert reads == [["t3", "t2", "t1"]]
+    # The budget is applied while grouping: t2 fits, t1 (two spans) is cut and read alone.
+    reads.clear()
+    cut = dsl.list_traces(**ALL_TIME, max_spans=3)
+    assert [(t.trace_id, len(t.spans), t.truncated) for t in cut] == [
+        ("t3", 1, False),
+        ("t2", 1, False),
+        ("t1", 1, True),
+    ]
+    assert reads == [["t3", "t2"], ["t1"]]
+    # The first trace is over the budget: only it is read, cut.
+    reads.clear()
+    first = dsl.list_traces(**ALL_TIME, max_spans=1, sort=("startTime", "asc"))
+    assert [(t.trace_id, len(t.spans), t.truncated) for t in first] == [("t1", 1, True)]
+    assert reads == [["t1"]]
 
 
-def test_ppl_reads_one_session_id_per_trace_by_aggregation():
+def test_the_walk_primitives_without_a_range_or_candidates(dsl):
+    assert dsl._qualifying_traces([], sq.SpanQuery(), sq.NO_RANGE, True) == []
+    ids, capped = dsl._ordered_trace_ids(sq.SpanQuery(), ("startTime", True), lambda s: False)
+    assert (ids[:2], capped) == (["t4", "t3"], False)  # t4 is the offline run
+
+
+def test_ppl_span_counts_are_one_aggregation():
+    client = _ppl_client([_rows(["spans", "traceId"], [2, "t1"]), _rows(["spans", "traceId"])])
+    r = OpenSearchTraceRetriever(client=client, query_language="ppl")
+    assert r._span_counts(["t1", "t2"]) == {"t1": 2}
+    assert "| stats count() as spans by traceId" in _queries(client)[0]
+
+
+def test_ut_ret_100_ppl_picks_the_session_of_each_traces_earliest_span():
+    """One rule in both languages: the session value of the trace's earliest span
+    with one (ties at the millisecond by the smaller value)."""
     from opensearchpy.exceptions import TransportError
 
     queries: list[str] = []
+    columns = ["first", "traceId", "attributes.gen_ai.conversation.id", "sdk_session"]
 
     def answer(query: str) -> dict[str, Any]:
         queries.append(query)
         if "`attributes.gen_ai.conversation.id`" in query:
             if "traceId > " in query:
-                return _rows(["spans", "traceId", "attributes.gen_ai.conversation.id"])
+                return _rows(columns)
             return _rows(
-                ["spans", "traceId", "attributes.gen_ai.conversation.id"],
-                [3, "t1", "s1"],
-                [1, "t2", ""],
+                columns,
+                ["2026-03-01 10:00:02", "t1", "a", "a"],
+                ["2026-03-01 10:00:01", "t1", "z", "z"],
+                ["2026-03-01 10:00:01", "t2", "", ""],
+                ["2026-03-01 10:00:03", "t3", "y", "y"],
+                ["2026-03-01 10:00:03.0004", "t3", "x", "x"],
+                ["2026-03-01 10:00:01", "t4", "m", "m"],
+                ["2026-03-01 10:00:02", "t4", "n", "n"],
             )
         # The older attributes are not mapped in this index.
         name = (
@@ -936,9 +995,153 @@ def test_ppl_reads_one_session_id_per_trace_by_aggregation():
         body["query"]
     )
     r = OpenSearchTraceRetriever(client=client, query_language="ppl")
-    assert r._session_ids_of(["t1", "t2"], None) == {"t1": "s1"}
-    assert "stats count() as spans by traceId, `attributes.gen_ai.conversation.id`" in queries[0]
+    assert r._session_ids_of(["t1", "t2", "t3", "t4"], None) == {"t1": "z", "t3": "x", "t4": "m"}
+    assert (
+        "stats min(`startTime`) as first by traceId, `attributes.gen_ai.conversation.id`"
+        " | eval sdk_session = `attributes.gen_ai.conversation.id`" in queries[0]
+    )
+    assert "sort traceId, sdk_session" in queries[0]
     assert "isnotnull(`attributes.gen_ai.conversation.id`)" in queries[0]
     queries.clear()
-    assert r._session_ids_of(["t1"], ["s1"]) == {"t1": "s1"}
-    assert "`attributes.gen_ai.conversation.id` in ('s1')" in queries[0]
+    assert r._session_ids_of(["t1"], ["z"])["t1"] == "z"
+    assert "`attributes.gen_ai.conversation.id` in ('z')" in queries[0]
+
+
+def test_ut_ret_100_dsl_picks_the_session_of_each_traces_earliest_span():
+    docs = [
+        span("t1", "a", f"{T}1.000Z", gen_ai__conversation__id="z"),
+        span("t1", "b", f"{T}2.000Z", parent="a", gen_ai__conversation__id="a"),
+        span("t1", "c", f"{T}3.000Z", parent="a", gen_ai__conversation__id="a"),
+    ]
+    r = OpenSearchTraceRetriever(client=FakeDsl(docs), query_language="dsl")
+    assert r._session_ids_of(["t1"], None) == {"t1": "z"}
+    assert [s.session_id for s in r.list_sessions(**ALL_TIME)] == ["z"]
+
+
+def test_ut_ret_099_the_walk_cursor_comes_from_the_sort_value_whatever_the_format():
+    """Documents with epoch milliseconds or a +00:00 offset still walk in time order."""
+    from opensearch_genai_observability_sdk_py.retrieval import _sort_value_time
+
+    base = datetime(2026, 3, 1, 10, 0, tzinfo=timezone.utc)
+    epoch_ms = int(base.timestamp() * 1000)
+    docs = [
+        span("t1", "a", epoch_ms + 1000),  # epoch millis
+        span("t2", "b", f"{T}3.000+00:00"),  # an offset
+        span("t3", "c", f"{T}5.000Z"),
+    ]
+    r = OpenSearchTraceRetriever(client=FakeDsl(docs), query_language="dsl", page_size=1)
+    assert [t.trace_id for t in r.list_traces(**ALL_TIME)] == ["t3", "t2", "t1"]
+    assert [t.trace_id for t in r.list_traces(**ALL_TIME, max_traces=2)] == ["t3", "t2"]
+    assert _sort_value_time(epoch_ms) == "2026-03-01T10:00:00.000000000Z"
+    assert _sort_value_time(epoch_ms * 1_000_000 + 7) == "2026-03-01T10:00:00.000000007Z"
+    assert _sort_value_time("2026-03-01T10:00:00Z") == "2026-03-01T10:00:00Z"
+    assert _sort_value_time(None) == ""
+
+
+def test_ut_ret_097_a_trace_the_second_read_misses_in_range_is_ordered_by_any_time():
+    """A was picked by a root at 3 s that is deleted before the second read: no error,
+    and A is ordered by its newest root at any time (9 s)."""
+    columns = ["traceId", "spanId", "parentSpanId", "startTime", "attributes"]
+    attrs = {"gen_ai": {"operation": {"name": "invoke_agent"}}}
+
+    def answer(query: str) -> dict[str, Any]:
+        if "stats max(`startTime`) as latest" in query:
+            if "latest <" in query or "latest =" in query:
+                return _rows(["latest", "traceId"])
+            return _rows(
+                ["latest", "traceId"],
+                ["2026-03-01 10:00:05", "B"],
+                ["2026-03-01 10:00:03", "A"],
+            )
+        if "cast(`startTime` as string) >" in query:
+            return _rows(columns)
+        return _rows(
+            columns,
+            ["B", "b1", "", "2026-03-01 10:00:05", attrs],
+            ["A", "a2", "", "2026-03-01 10:00:09", attrs],
+        )
+
+    client = MagicMock()
+    client.transport.perform_request.side_effect = lambda m, p, body=None, **_: answer(
+        body["query"]
+    )
+    r = OpenSearchTraceRetriever(client=client, query_language="ppl")
+    roots = r.list_root_spans(from_time=_at("0"), to_time=_at("6"))
+    assert [root.trace_id for root in roots] == ["A", "B"]
+
+
+@pytest.mark.parametrize("order", ["asc", "desc"])
+def test_ut_ret_088_a_trace_with_no_bound_takes_no_slot(dsl, monkeypatch, order):
+    """t2 is deleted between the walk and the bounds read: it takes no slot."""
+    real = dsl._trace_bounds
+
+    def bounds(trace_ids, field_name):
+        found = real(trace_ids, field_name)
+        found.pop("t2", None)
+        return found
+
+    monkeypatch.setattr(dsl, "_trace_bounds", bounds)
+    traces = dsl.list_traces(**ALL_TIME, max_traces=3, sort=("startTime", order))
+    expected = ["t1", "t3"] if order == "asc" else ["t3", "t1"]
+    assert [t.trace_id for t in traces] == expected
+
+
+class TestWalkPushdownAndCap:
+    """UT-RET-102: the walk takes the filters and the session id where that is sound,
+    and stops at its cap, marking the last result truncated."""
+
+    @staticmethod
+    def _walks(fake: FakeDsl) -> list[dict]:
+        return [b for b in fake.bodies if "sort" in b and "aggs" not in b and b.get("size", 0)]
+
+    def test_ut_ret_102_filters_go_into_the_walk_newest_start_first_and_oldest_end_first(self):
+        for sort, pushed in [
+            (("startTime", "desc"), True),
+            (("endTime", "asc"), True),
+            (("startTime", "asc"), False),
+            (("endTime", "desc"), False),
+        ]:
+            fake = FakeDsl([dict(d) for d in DOCS])
+            r = OpenSearchTraceRetriever(client=fake, query_language="dsl")
+            traces = r.list_traces(**ALL_TIME, model="gpt", sort=sort)
+            assert [t.trace_id for t in traces] == ["t1"], sort
+            walk = json.dumps(self._walks(fake)[0]["query"])
+            assert ("gen_ai.request.model" in walk) is pushed, sort
+            # The range side every span keeps: start at or after from_time, no upper bound.
+            assert '"lt"' not in walk or not pushed
+
+    def test_ut_ret_102_list_sessions_takes_the_session_id_into_the_walk(self):
+        fake = FakeDsl([dict(d) for d in DOCS])
+        r = OpenSearchTraceRetriever(client=fake, query_language="dsl")
+        assert [s.session_id for s in r.list_sessions(**ALL_TIME, session_id="s1")] == ["s1"]
+        assert "gen_ai.conversation.id" in json.dumps(self._walks(fake)[0]["query"])
+
+    def test_ut_ret_102_the_walk_stops_at_its_cap_and_marks_the_last_result(self, monkeypatch):
+        from opensearch_genai_observability_sdk_py import retrieval
+
+        docs = [
+            span(f"t{i}", f"s{i}", f"{T}{i}.000Z", gen_ai__conversation__id=f"c{i}")
+            for i in range(1, 6)
+        ]
+        r = OpenSearchTraceRetriever(client=FakeDsl(docs), query_language="dsl", page_size=1)
+        whole = r.list_traces(**ALL_TIME, max_traces=5)
+        assert [(t.trace_id, t.truncated) for t in whole][-1] == ("t1", False)
+        monkeypatch.setattr(retrieval, "_WALK_MAX_SPANS", 3)
+        traces = r.list_traces(**ALL_TIME, max_traces=5)
+        assert [(t.trace_id, t.truncated) for t in traces] == [
+            ("t5", False),
+            ("t4", False),
+            ("t3", True),
+        ]
+        sessions = r.list_sessions(**ALL_TIME, max_sessions=5)
+        assert [(s.session_id, s.truncated) for s in sessions] == [
+            ("c5", False),
+            ("c4", False),
+            ("c3", True),
+        ]
+        monkeypatch.setattr(retrieval, "_WALK_MAX_SPANS", 100_000)
+        monkeypatch.setattr(retrieval, "_MAX_ROWS", 2)
+        assert [t.truncated for t in r.list_traces(**ALL_TIME, max_traces=5)] == [False, True]
+        # Nothing found before the cap: nothing to mark.
+        monkeypatch.setattr(retrieval, "_MAX_ROWS", 10000)
+        assert r.list_traces(**ALL_TIME, model="none") == []

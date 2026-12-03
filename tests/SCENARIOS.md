@@ -540,7 +540,7 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | UT-RET-097 | with a to time, roots are ordered by their newest span in the range in both languages |
 | UT-RET-098 | retriever SigV4 takes the region of the profile in the AWS shared config file when no option or env var sets one |
 | UT-EXP-016 | export headers that differ only in case are one header: the later source wins, sent and signed once |
-| UT-EXP-017 | the SigV4 exporters fall back to the region of the profile in the AWS shared config file, after the env vars, with the same error otherwise |
+| UT-EXP-017 | the SigV4 exporters fall back to the region of the profile in the AWS shared config file, after the env vars (profile AWS_DEFAULT_PROFILE, else AWS_PROFILE; a leading ~/ in AWS_CONFIG_FILE; comments at line start or after whitespace), with the same error otherwise |
 | UT-SCO-034 | score trace ids are 1 to 32 hex digits and span ids 1 to 16, an optional 0x prefix stripped; invalid ids warn once each |
 
 ## Added in round 12 (both SDKs)
@@ -548,3 +548,14 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | ID | Scenario |
 |---|---|
 | UT-PRP-009 | propagate attributes on a generator function stamps the spans its body starts at every step; the consumer between items is outside the scope |
+
+## Added in round 13 (re-review fixes, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| UT-RET-099 | the list read walk takes its cursor from the normalized sort value, whatever time format the documents have |
+| UT-DOC-001 | each documented helper carries its own doc comment |
+| UT-RET-100 | a trace with several session values belongs to the session of its earliest span that carries one, in both languages |
+| UT-RET-101 | list traces reads the selected traces in a few batched requests within the span budget, not one request per trace |
+| UT-RET-102 | the list read walk takes the filters and the session id, and stops at its cap (100000 spans or 10000 traces), marking the last result truncated |
+| UT-PRP-010 | a generator scoped by propagate attributes is a real generator of the same kind, and each step keeps the consumer's active span as the parent |

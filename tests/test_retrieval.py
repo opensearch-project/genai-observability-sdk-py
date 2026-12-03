@@ -1042,6 +1042,7 @@ class TestSigV4Auth:
         # Test-only: botocore reads an empty config, not this machine's ~/.aws/config.
         monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "no-config"))
         monkeypatch.delenv("AWS_PROFILE", raising=False)
+        monkeypatch.delenv("AWS_DEFAULT_PROFILE", raising=False)
         monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIDUNITTEST")
         monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "unit-test-secret")
         monkeypatch.delenv("AWS_SESSION_TOKEN", raising=False)
@@ -1110,6 +1111,25 @@ class TestSigV4Auth:
         aws_env.setenv("AWS_CONFIG_FILE", str(config))
         signer = self._signer(host="https://search-x.es.amazonaws.com", auth="aws_sigv4")
         assert signer.signer.region == "eu-north-1"
+
+    def test_ut_ret_098_the_profile_order_home_path_and_comments_of_the_config(
+        self, aws_env, tmp_path
+    ):
+        (tmp_path / "config").write_text(
+            "[default]\nregion = eu-north-1 # the default\n"
+            "[profile first]\nregion = us-west-2 ;a note\n"
+            "[profile second]\nregion = sa-east-1\n"
+        )
+        aws_env.setenv("HOME", str(tmp_path))
+        aws_env.setenv("AWS_CONFIG_FILE", "~/config")
+        aws_env.delenv("AWS_PROFILE", raising=False)
+        aws_env.delenv("AWS_DEFAULT_PROFILE", raising=False)
+        host = "https://search-x.es.amazonaws.com"
+        assert self._signer(host=host, auth="aws_sigv4").signer.region == "eu-north-1"
+        aws_env.setenv("AWS_PROFILE", "second")
+        assert self._signer(host=host, auth="aws_sigv4").signer.region == "sa-east-1"
+        aws_env.setenv("AWS_DEFAULT_PROFILE", "first")
+        assert self._signer(host=host, auth="aws_sigv4").signer.region == "us-west-2"
 
     def test_ut_ret_092_a_credential_provider_error_keeps_its_own_message(self, aws_env):
         from botocore.exceptions import ProfileNotFound

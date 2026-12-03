@@ -56,7 +56,7 @@ from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExport
 from opentelemetry.sdk._logs import export as _logs_export
 from opentelemetry.sdk.trace.export import SpanExportResult
 
-from opensearch_genai_observability_sdk_py._internal import merged_otlp_headers
+from opensearch_genai_observability_sdk_py._internal import config_region, merged_otlp_headers
 
 # Renamed LogRecordExportResult in OTel 1.45; LogExportResult before.
 _LogResult: Any = getattr(
@@ -333,7 +333,7 @@ def _make_signing_session(service: str, region: str | None) -> _SigV4AuthSession
         region
         or os.environ.get("AWS_DEFAULT_REGION")
         or os.environ.get("AWS_REGION")
-        or botocore_session.get_config_variable("region")
+        or config_region(botocore_session)
     )
 
     if not credentials:

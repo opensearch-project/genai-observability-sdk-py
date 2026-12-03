@@ -677,7 +677,7 @@ def test_ut_exp_017_the_sigv4_exporters_take_the_region_of_the_shared_config_pro
     monkeypatch.setenv("AWS_CONFIG_FILE", str(config))  # test-only
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIDUNITTEST")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "unit-test-secret")
-    for var in ("AWS_DEFAULT_REGION", "AWS_REGION", "AWS_PROFILE"):
+    for var in ("AWS_DEFAULT_REGION", "AWS_REGION", "AWS_PROFILE", "AWS_DEFAULT_PROFILE"):
         monkeypatch.delenv(var, raising=False)
     assert AWSSigV4OTLPExporter(endpoint=ENDPOINT).region == "eu-north-1"
     monkeypatch.setenv("AWS_PROFILE", "other")
@@ -687,5 +687,32 @@ def test_ut_exp_017_the_sigv4_exporters_take_the_region_of_the_shared_config_pro
     config.write_text("")
     monkeypatch.delenv("AWS_REGION")
     monkeypatch.delenv("AWS_PROFILE")
+    with pytest.raises(RuntimeError, match="No AWS region found"):
+        AWSSigV4OTLPExporter(endpoint=ENDPOINT)
+
+
+def test_ut_exp_017_the_shared_config_profile_order_home_path_and_comments(monkeypatch, tmp_path):
+    """AWS_DEFAULT_PROFILE before AWS_PROFILE; a leading ~/ in AWS_CONFIG_FILE is the home
+    directory; # and ; start a comment at the start of a value or after whitespace."""
+    (tmp_path / "config").write_text(
+        "[default]\nregion = eu-north-1 # the default\n"
+        "[profile first]\nregion = us-west-2 ;a note\n"
+        "[profile second]\nregion = sa-east-1\n"
+        "[profile inline]\nregion = ap-south-1#not-a-comment\n"
+        "[profile empty]\nregion = ; nothing\n"
+    )
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("AWS_CONFIG_FILE", "~/config")  # test-only
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIDUNITTEST")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "unit-test-secret")
+    for var in ("AWS_DEFAULT_REGION", "AWS_REGION", "AWS_PROFILE", "AWS_DEFAULT_PROFILE"):
+        monkeypatch.delenv(var, raising=False)
+    assert AWSSigV4OTLPExporter(endpoint=ENDPOINT).region == "eu-north-1"
+    monkeypatch.setenv("AWS_PROFILE", "second")
+    monkeypatch.setenv("AWS_DEFAULT_PROFILE", "first")
+    assert AWSSigV4OTLPExporter(endpoint=ENDPOINT).region == "us-west-2"
+    monkeypatch.setenv("AWS_DEFAULT_PROFILE", "inline")
+    assert AWSSigV4OTLPExporter(endpoint=ENDPOINT).region == "ap-south-1#not-a-comment"
+    monkeypatch.setenv("AWS_DEFAULT_PROFILE", "empty")
     with pytest.raises(RuntimeError, match="No AWS region found"):
         AWSSigV4OTLPExporter(endpoint=ENDPOINT)

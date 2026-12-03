@@ -76,6 +76,10 @@
     "languages": ["ts"],
     "reason": "JavaScript getters only: a Python EvalScore is a dataclass."
   },
+  "UT-DOC-001": {
+    "languages": ["ts"],
+    "reason": "TS doc-comment placement check"
+  },
   "UT-EVL-011": {
     "languages": ["ts"],
     "reason": "JavaScript async context only: Python context variables follow awaits natively."

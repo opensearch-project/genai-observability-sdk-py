@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import string
 import threading
 from collections.abc import Callable, Hashable, Iterable, Mapping
@@ -236,6 +237,21 @@ _RESERVED_KEYS = frozenset(
         "cicd.pipeline.run.url.full",
     }
 )
+
+
+def config_region(session: Any) -> str | None:
+    """The region of a botocore session's shared config profile, or ``None``.
+
+    botocore picks the profile (``AWS_DEFAULT_PROFILE``, else ``AWS_PROFILE``,
+    else ``default``) and expands a leading ``~/`` in ``AWS_CONFIG_FILE``, but
+    keeps a trailing comment in the value. As in the AWS SDKs (and the
+    TypeScript SDK), ``#`` or ``;`` starts a comment at the start of a value or
+    after whitespace; elsewhere it is part of the value.
+    """
+    value = session.get_config_variable("region")
+    if not isinstance(value, str):
+        return None
+    return re.split(r"(?:^|\s)[#;]", value, maxsplit=1)[0].strip() or None
 
 
 #: Hex digits of an OTel trace id and span id.

@@ -13,7 +13,7 @@ Times compare to the nanosecond, as on a ``date_nanos`` field.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 _MISSING = object()
@@ -30,9 +30,25 @@ def lookup(doc: dict[str, Any], path: str) -> Any:
 
 
 def _time_key(value: Any) -> str:
-    text = str(value).rstrip("Z").replace(" ", "T")
+    """A sortable UTC time key, to the nanosecond, of the formats OpenSearch stores:
+    ISO 8601 with Z or a +00:00 offset, or epoch milliseconds."""
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        stamp = datetime.fromtimestamp(value / 1000, timezone.utc)
+        return stamp.strftime("%Y-%m-%dT%H:%M:%S.") + f"{int(value % 1000):03d}000000"
+    text = str(value).replace(" ", "T")
+    if text.endswith("+00:00"):
+        text = text[: -len("+00:00")]
+    text = text.rstrip("Z")
     clock, _, fraction = text.partition(".")
     return f"{clock}.{fraction.ljust(9, '0')}"
+
+
+def _epoch_ns(value: Any) -> int:
+    """The sort value OpenSearch returns for a date_nanos field: epoch nanoseconds."""
+    key = _time_key(value)
+    clock, _, fraction = key.partition(".")
+    seconds = int(datetime.fromisoformat(clock + "+00:00").timestamp())
+    return seconds * 10**9 + int(fraction)
 
 
 def _is_time(field: str) -> bool:
@@ -87,8 +103,11 @@ def _sort_key(doc: dict[str, Any], score: int, sort: list[dict[str, Any]]) -> li
             key.append(score)
             continue
         value = lookup(doc, field)
-        value = "" if value in (_MISSING, None) else value
-        key.append(_time_key(value) if _is_time(field) and value != "" else value)
+        if _is_time(field):
+            # Time fields sort by epoch nanoseconds, as on date_nanos (the sort value returned).
+            key.append(-1 if value in (_MISSING, None) else _epoch_ns(value))
+            continue
+        key.append("" if value in (_MISSING, None) else value)
     return key
 
 
@@ -164,10 +183,10 @@ class FakeDsl:
             for key, members in groups.items():
                 bucket: dict[str, Any] = {"key": key, "doc_count": len(members)}
                 for sub, sub_spec in spec.get("aggs", {}).items():
-                    ((fn, args),) = sub_spec.items()
-                    if fn == "terms":
+                    if "terms" in sub_spec:
                         bucket[sub] = self._aggs({sub: sub_spec}, members)[sub]
                         continue
+                    ((fn, args),) = sub_spec.items()
                     values = [
                         lookup(m, args["field"])
                         for m in members
