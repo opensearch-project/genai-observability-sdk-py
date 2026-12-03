@@ -333,3 +333,83 @@ def test_ut_prp_010_each_step_layers_the_scope_on_the_consumers_current_context(
     assert finished["step 0"].parent.span_id == a.get_span_context().span_id
     assert finished["step 1"].parent.span_id == b.get_span_context().span_id
     assert attrs("step 1")["gen_ai.conversation.id"] == "layered"
+
+
+def test_ut_prp_010_a_span_the_body_opens_across_a_yield_stays_the_parent(spans):
+    provider, _, _ = spans
+    tracer = provider.get_tracer("t")
+
+    @propagate_attributes(session_id="nested")
+    def stream():
+        tracer.start_span("before").end()
+        with tracer.start_as_current_span("outer"):
+            yield 0
+            tracer.start_span("after 1").end()
+            with tracer.start_as_current_span("inner"):
+                yield 1
+                tracer.start_span("deep").end()
+            yield 2
+            tracer.start_span("after 2").end()
+        yield 3
+        tracer.start_span("past").end()
+
+    @propagate_attributes(session_id="nested")
+    async def astream():
+        with tracer.start_as_current_span("a outer"):
+            yield 0
+            tracer.start_span("a after").end()
+        yield 1
+        tracer.start_span("a past").end()
+
+    with tracer.start_as_current_span("consumer a") as a:
+        gen = stream()
+        assert next(gen) == 0
+    with tracer.start_as_current_span("consumer b") as b:
+        assert [next(gen), next(gen), next(gen)] == [1, 2, 3]
+        assert list(gen) == []
+        # The consumer's own context is untouched by the body's spans.
+        assert trace.get_current_span() is b
+
+    async def consume() -> list[int]:
+        with tracer.start_as_current_span("consumer c"):
+            return [item async for item in astream()]
+
+    assert asyncio.run(consume()) == [0, 1]
+    exporter = provider._active_span_processor._span_processors[0].span_exporter
+    finished = {s.name: s for s in exporter.get_finished_spans()}
+
+    def parent(name: str) -> int:
+        return finished[name].parent.span_id
+
+    assert parent("before") == a.get_span_context().span_id
+    assert parent("outer") == a.get_span_context().span_id
+    assert parent("after 1") == finished["outer"].context.span_id
+    assert parent("inner") == finished["outer"].context.span_id
+    assert parent("deep") == finished["inner"].context.span_id
+    assert parent("after 2") == finished["outer"].context.span_id
+    # Once the body has closed its spans, a step follows the consumer again.
+    assert parent("past") == b.get_span_context().span_id
+    assert parent("a after") == finished["a outer"].context.span_id
+    assert parent("a past") == finished["consumer c"].context.span_id
+    assert finished["deep"].attributes["gen_ai.conversation.id"] == "nested"
+
+
+def test_ut_prp_006_as_baggage_holds_for_decorated_functions(spans):
+    seen: list[str | None] = []
+
+    @propagate_attributes(session_id="conv-d", as_baggage=True)
+    def plain() -> None:
+        seen.append(baggage.get_baggage(SESSION_ID_KEY))
+
+    @propagate_attributes(session_id="conv-a", as_baggage=True)
+    async def coro() -> None:
+        seen.append(baggage.get_baggage(SESSION_ID_KEY))
+
+    @propagate_attributes(session_id="conv-n")
+    def in_process() -> None:
+        seen.append(baggage.get_baggage(SESSION_ID_KEY))
+
+    plain()
+    asyncio.run(coro())
+    in_process()
+    assert seen == ["conv-d", "conv-a", None]

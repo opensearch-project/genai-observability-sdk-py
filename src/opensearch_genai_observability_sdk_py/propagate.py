@@ -204,28 +204,27 @@ class propagate_attributes:  # noqa: N801 - used like a function, as Langfuse's
         @functools.wraps(fn)
         def run(*args: Any, **kwargs: Any) -> Any:
             entries = _entries(*self._options)  # checked once, at the call
+            body = _BodyContext(self, entries)
             inner = fn(*args, **kwargs)
             sent: Any = None
             thrown: BaseException | None = None
             while True:
-                # The scope on top of the consumer's context at this step (its active
-                # span stays the parent of what the step starts).
-                token = context.attach(self._layer(context.get_current(), entries))
+                token = body.enter()
                 try:
                     item = inner.throw(thrown) if thrown is not None else inner.send(sent)
                 except StopIteration as done:
                     return done.value
                 finally:
-                    context.detach(token)
+                    body.leave(token)
                 sent, thrown = None, None
                 try:
                     sent = yield item
                 except GeneratorExit:
-                    token = context.attach(self._layer(context.get_current(), entries))
+                    token = body.enter()
                     try:
                         inner.close()
                     finally:
-                        context.detach(token)
+                        body.leave(token)
                     raise
                 except BaseException as exc:  # thrown into the generator: pass it on
                     thrown = exc
@@ -238,27 +237,28 @@ class propagate_attributes:  # noqa: N801 - used like a function, as Langfuse's
         @functools.wraps(fn)
         async def run(*args: Any, **kwargs: Any) -> Any:
             entries = _entries(*self._options)  # checked once, at the call
+            body = _BodyContext(self, entries)
             inner = fn(*args, **kwargs)
             sent: Any = None
             thrown: BaseException | None = None
             while True:
-                token = context.attach(self._layer(context.get_current(), entries))
+                token = body.enter()
                 try:
                     step = inner.athrow(thrown) if thrown is not None else inner.asend(sent)
                     item = await step
                 except StopAsyncIteration:
                     return
                 finally:
-                    context.detach(token)
+                    body.leave(token)
                 sent, thrown = None, None
                 try:
                     sent = yield item
                 except GeneratorExit:
-                    token = context.attach(self._layer(context.get_current(), entries))
+                    token = body.enter()
                     try:
                         await inner.aclose()
                     finally:
-                        context.detach(token)
+                        body.leave(token)
                     raise
                 except BaseException as exc:
                     thrown = exc
@@ -272,7 +272,50 @@ class propagate_attributes:  # noqa: N801 - used like a function, as Langfuse's
             "user_id": user_id,
             "version": version,
             "metadata": metadata,
+            "as_baggage": self._as_baggage,
         }
+
+
+class _BodyContext:
+    """The context each step of a scoped generator's body runs in.
+
+    A step runs in the scope layered on the consumer's active context at that
+    step, so a span the body starts has the consumer's active span as its
+    parent. When the body leaves a context of its own attached at a yield (a
+    span opened with ``start_as_current_span`` around the ``yield``), the
+    next steps resume in that context instead, until the body detaches back
+    to where it started: its spans keep their nesting across yields.
+    """
+
+    def __init__(self, scope: propagate_attributes, entries: list[tuple[str, str]]) -> None:
+        self._scope = scope
+        self._entries = entries
+        # The context the body first attached on top of, then each context it left
+        # attached since (innermost last); empty while it has none of its own.
+        self._chain: list[context.Context] = []
+        self._entered = context.Context()
+
+    def enter(self) -> object:
+        if self._chain:
+            self._entered = self._chain[-1]
+        else:
+            self._entered = self._scope._layer(context.get_current(), self._entries)
+        return context.attach(self._entered)
+
+    def leave(self, token: object) -> None:
+        left = context.get_current()
+        context.detach(token)  # type: ignore[arg-type]
+        if left is self._entered:
+            return  # the body attached nothing of its own (or detached it)
+        for i, ctx in enumerate(self._chain):
+            if ctx is left:
+                # The body detached back to a context of the chain; at its start, it
+                # has none of its own left.
+                self._chain = self._chain[: i + 1] if i > 0 else []
+                return
+        if not self._chain:
+            self._chain = [self._entered]
+        self._chain.append(left)
 
 
 class _PropagatedAttributesProcessor(SpanProcessor):
