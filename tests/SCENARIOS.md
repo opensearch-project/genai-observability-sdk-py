@@ -242,7 +242,7 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 |---|---|
 | UT-BEN-025 | a trace id alone gives a trace-level result |
 | UT-BEN-026 | a malformed score is rejected, naming what is wrong |
-| UT-BEN-027 | ids that are not hex give a result without trace context |
+| UT-BEN-027 | trace and span ids that are not 1 to 32 and 1 to 16 hex digits (an optional 0x prefix) are not used, with a warning once |
 | UT-BEN-028 | only string, number and boolean metadata values become attributes |
 | UT-BEN-029 | a case's local result has the trace and span ids of its root |
 | UT-BEN-030 | a case returns the agent's value and ends when the agent returns or rejects |
@@ -478,7 +478,7 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | UT-RET-078 | list reads default to the last 15 minutes; reads by id have no default window |
 | UT-RET-079 | find evaluated trace ids bounds the result time (@timestamp) |
 | UT-RET-080 | the deprecated get traces still returns what it did, with a warning once |
-| UT-RET-081 | since is a deprecated alias of the from time, warned once, and cannot be combined with it |
+| UT-RET-081 | since is a deprecated alias of the from time, warned once, cannot be combined with it, and like it must be before the to time |
 | UT-RET-082 | with a time range, trace and session reads match a trace by its start (or end) and return it whole |
 | UT-RET-083 | span filters: trace, span, parent and root, name and operation; span reads have no session filter |
 | UT-RET-084 | span filters: error status, minimum and maximum duration, service, agent, agent version, model, environment and user |
@@ -534,3 +534,17 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | UT-RET-093 | a PPL filter honors escaped and doubled quotes, so a pipe after an escaped quote is still rejected; an unterminated quote is rejected |
 | UT-PRP-007 | by default propagated attributes stay in-process (no baggage header), and incoming baggage cannot set user, session or version attributes |
 | UT-PRP-008 | a key a span already has when it starts keeps its value, against propagated attributes and accepted baggage |
+| UT-RET-094 | list traces picks the head of its order (newest first by default, every sort and time field) whatever the number of traces in the window |
+| UT-RET-095 | the span budget of list traces reads the traces in result order: a trace it cuts is marked truncated, and none is dropped silently |
+| UT-RET-096 | list sessions finds the newest sessions when every span carries the session id and the window holds more spans than one read |
+| UT-RET-097 | with a to time, roots are ordered by their newest span in the range in both languages |
+| UT-RET-098 | retriever SigV4 takes the region of the profile in the AWS shared config file when no option or env var sets one |
+| UT-EXP-016 | export headers that differ only in case are one header: the later source wins, sent and signed once |
+| UT-EXP-017 | the SigV4 exporters fall back to the region of the profile in the AWS shared config file, after the env vars, with the same error otherwise |
+| UT-SCO-034 | score trace ids are 1 to 32 hex digits and span ids 1 to 16, an optional 0x prefix stripped; invalid ids warn once each |
+
+## Added in round 12 (both SDKs)
+
+| ID | Scenario |
+|---|---|
+| UT-PRP-009 | propagate attributes on a generator function stamps the spans its body starts at every step; the consumer between items is outside the scope |

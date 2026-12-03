@@ -246,7 +246,7 @@ class TestMapSpanDoc:
     def test_agent_version_missing_is_empty(self):
         assert map_span_doc({"attributes": {"gen_ai.agent.name": "Weather"}}).agent_version == ""
 
-    def test_ut_ret_032_ids_and_times_are_read_from_the_data_prepper_names_only(self):
+    def test_ids_and_times_are_read_from_the_data_prepper_names_only(self):
         span = map_span_doc(
             {
                 "trace_id": "t",
@@ -1104,7 +1104,7 @@ class TestSigV4Auth:
         assert (signer.signer.region, signer.service) == ("ap-south-1", "aoss")
         assert signer.signer.credentials is creds
 
-    def test_ut_ret_002_the_region_falls_back_to_the_botocore_config(self, aws_env, tmp_path):
+    def test_ut_ret_098_the_region_falls_back_to_the_botocore_config(self, aws_env, tmp_path):
         config = tmp_path / "config"
         config.write_text("[default]\nregion = eu-north-1\n")
         aws_env.setenv("AWS_CONFIG_FILE", str(config))

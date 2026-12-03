@@ -675,7 +675,12 @@ def _resolve_target(
 
     trace_id_int = parse_hex(trace_id)
     if not trace_id_int:
-        logger.warning("score(): invalid trace_id '%s', emitting without trace context", trace_id)
+        if first_warnings("score-invalid-id", ["trace_id"]):
+            logger.warning(
+                "score(): invalid trace_id '%s' (1 to 32 hex digits), emitting without trace "
+                "context (logged once per process)",
+                trace_id,
+            )
         return _no_span_context(), False, None
     normalized_trace_id = format(trace_id_int, "032x")
 
@@ -683,9 +688,12 @@ def _resolve_target(
         ctx = span_context_for(trace_id, span_id)
         if ctx is not None:
             return ctx, True, None
-        logger.warning(
-            "score(): invalid span_id '%s', recording a trace-level result instead", span_id
-        )
+        if first_warnings("score-invalid-id", ["span_id"]):
+            logger.warning(
+                "score(): invalid span_id '%s' (1 to 16 hex digits), recording a trace-level "
+                "result instead (logged once per process)",
+                span_id,
+            )
 
     # Trace-level: never invent a span id. The record's own trace id is the
     # target trace and its span id stays empty.

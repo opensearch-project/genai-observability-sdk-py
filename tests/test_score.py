@@ -636,3 +636,19 @@ def test_truncate_limit_shorter_than_marker_cuts_plainly():
 
     limit = len(_TRUNCATION_MARKER) - 1
     assert _truncate("x" * 100, limit) == "x" * limit
+
+
+def test_ut_sco_034_score_ids_are_otel_lengths_and_invalid_ones_warn_once_each(eval_events, caplog):
+    caplog.set_level("WARNING")
+    for _ in range(2):
+        score("a", 1.0, trace_id="f" * 33)
+        score("b", 1.0, trace_id="f" * 32, span_id="e" * 17)
+    score("c", 1.0, trace_id="0x" + "c" * 32, span_id="0x" + "d" * 16)
+    events = {
+        e.log_record.attributes["gen_ai.evaluation.name"]: e.log_record for e in eval_events()
+    }
+    assert not events["a"].trace_id
+    assert format(events["b"].trace_id, "032x") == "f" * 32 and not events["b"].span_id
+    assert format(events["c"].span_id, "016x") == "d" * 16
+    assert caplog.text.count("score(): invalid trace_id") == 1
+    assert caplog.text.count("score(): invalid span_id") == 1

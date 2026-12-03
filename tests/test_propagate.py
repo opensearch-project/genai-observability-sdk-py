@@ -225,7 +225,7 @@ def test_ut_prp_008_a_key_the_span_has_when_it_starts_keeps_its_value(spans):
     assert attrs("own-flag")["app.flag"] == "own-flag"
 
 
-def test_a_decorated_generator_stamps_spans_its_body_starts_not_the_consumers(spans):
+def test_ut_prp_009_a_decorated_generator_stamps_spans_its_body_starts_not_the_consumers(spans):
     provider, start_end, attrs = spans
 
     @propagate_attributes(session_id="gen-1")
@@ -245,7 +245,7 @@ def test_a_decorated_generator_stamps_spans_its_body_starts_not_the_consumers(sp
     assert "gen_ai.conversation.id" not in attrs("consumer")
 
 
-def test_a_decorated_generator_passes_exceptions_and_return_values(spans):
+def test_ut_prp_009_a_decorated_generator_passes_exceptions_and_return_values(spans):
     @propagate_attributes(session_id="gen-2")
     def counter():
         try:
@@ -262,7 +262,7 @@ def test_a_decorated_generator_passes_exceptions_and_return_values(spans):
     assert stop.value.value == "done"
 
 
-def test_a_decorated_async_generator_stamps_spans_its_body_starts(spans):
+def test_ut_prp_009_a_decorated_async_generator_stamps_spans_its_body_starts(spans):
     provider, start_end, attrs = spans
 
     @propagate_attributes(user_id="agen-user")

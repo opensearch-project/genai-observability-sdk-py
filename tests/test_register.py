@@ -1980,7 +1980,7 @@ class TestDisabledInstrumentations:
         instrument.assert_not_called()
 
 
-def test_headers_that_differ_only_in_case_merge_into_one_later_wins(monkeypatch):
+def test_ut_exp_016_headers_that_differ_only_in_case_merge_into_one_later_wins(monkeypatch):
     from opensearch_genai_observability_sdk_py._internal import merged_otlp_headers
 
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "x-tenant=general,x-env=1")

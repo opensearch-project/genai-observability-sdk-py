@@ -647,7 +647,7 @@ class TestSignedExportPolicy:
         assert "user-agent" not in signed and "accept-encoding" not in signed
 
 
-def test_ut_reg_044_a_sigv4_export_sends_one_signed_header_per_name(monkeypatch):
+def test_ut_exp_016_a_sigv4_export_sends_one_signed_header_per_name(monkeypatch):
     """A header in the env and in code, spelled differently, is sent and signed once."""
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "x-tenant=env")
     with TestAWSSigV4OTLPExporterInit._mock_botocore(None):
@@ -666,3 +666,26 @@ def test_ut_reg_044_a_sigv4_export_sends_one_signed_header_per_name(monkeypatch)
     assert values == ["code"]
     signed = sent[0]["Authorization"].split("SignedHeaders=")[1].split(",")[0].split(";")
     assert signed.count("x-tenant") == 1
+
+
+def test_ut_exp_017_the_sigv4_exporters_take_the_region_of_the_shared_config_profile(
+    monkeypatch, tmp_path
+):
+    """After the option and the env vars: the AWS shared config, as botocore reads it."""
+    config = tmp_path / "config"
+    config.write_text("[default]\nregion = eu-north-1\n[profile other]\nregion = sa-east-1\n")
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(config))  # test-only
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIDUNITTEST")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "unit-test-secret")
+    for var in ("AWS_DEFAULT_REGION", "AWS_REGION", "AWS_PROFILE"):
+        monkeypatch.delenv(var, raising=False)
+    assert AWSSigV4OTLPExporter(endpoint=ENDPOINT).region == "eu-north-1"
+    monkeypatch.setenv("AWS_PROFILE", "other")
+    assert AWSSigV4OTLPLogExporter(endpoint=ENDPOINT).region == "sa-east-1"
+    monkeypatch.setenv("AWS_REGION", "us-west-1")
+    assert AWSSigV4OTLPExporter(endpoint=ENDPOINT).region == "us-west-1"
+    config.write_text("")
+    monkeypatch.delenv("AWS_REGION")
+    monkeypatch.delenv("AWS_PROFILE")
+    with pytest.raises(RuntimeError, match="No AWS region found"):
+        AWSSigV4OTLPExporter(endpoint=ENDPOINT)

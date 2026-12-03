@@ -823,19 +823,19 @@ class TestLargeWindows:
             ]
         return OpenSearchTraceRetriever(client=FakeDsl(docs + extra), query_language="dsl")
 
-    def test_ut_ret_088_the_newest_trace_is_found_in_a_window_of_more_than_10000(self):
+    def test_ut_ret_094_the_newest_trace_is_found_in_a_window_of_more_than_10000(self):
         r = self._busy([span("newest", "n", f"{T}9.000Z", gen_ai__agent__name="needle")])
         (first,) = r.list_traces(**ALL_TIME, max_traces=1)
         assert first.trace_id == "newest"
         # A filter that only the newest trace matches finds it too.
         assert [t.trace_id for t in r.list_traces(**ALL_TIME, agent_name="needle")] == ["newest"]
 
-    def test_ut_ret_090_the_newest_session_is_found_past_10000_session_spans(self):
+    def test_ut_ret_096_the_newest_session_is_found_past_10000_session_spans(self):
         r = self._busy([span("newest", "n", f"{T}9.000Z", gen_ai__conversation__id="new-session")])
         sessions = r.list_sessions(**ALL_TIME, max_sessions=1, max_spans=50)
         assert [s.session_id for s in sessions] == ["new-session"]
 
-    def test_ut_ret_088_max_spans_cuts_the_last_trace_and_marks_it(self, dsl):
+    def test_ut_ret_095_max_spans_cuts_the_last_trace_and_marks_it(self, dsl):
         traces = dsl.list_traces(**ALL_TIME, max_spans=2)
         # Newest first: t3 and t2 (one span each) whole; the budget is spent, so t1 is
         # returned cut to nothing and marked, as the TypeScript SDK does.
@@ -853,7 +853,7 @@ class TestLargeWindows:
         ]
 
 
-def test_list_root_spans_ppl_orders_traces_by_their_newest_root_in_the_range():
+def test_ut_ret_097_list_root_spans_ppl_orders_traces_by_their_newest_root_in_the_range():
     """Trace A has roots at 1 s and 9 s, B at 5 s; with to_time 6 s, B is newer."""
     columns = ["traceId", "spanId", "parentSpanId", "startTime", "attributes"]
     attrs = {"gen_ai": {"operation": {"name": "invoke_agent"}}}

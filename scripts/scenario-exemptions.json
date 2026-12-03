@@ -36,6 +36,10 @@
     "languages": ["py"],
     "reason": "A Python library: Strands Evals' OpenSearchProvider wraps the Python retriever."
   },
+  "IT-RET-029": {
+    "languages": ["ts"],
+    "reason": "Python reads span ids and times from Data Prepper's camelCase fields only, the fields every read queries: a document with snake_case fields only is not read as a span."
+  },
   "IT-RET-037": {
     "languages": ["ts"],
     "reason": "An implementation detail of the TypeScript PPL reader (UT-RET-063)."
@@ -111,6 +115,10 @@
   "UT-REG-045": {
     "languages": ["ts"],
     "reason": "OTel Python has no public way to replace the global provider: after shutdown(), a global register() returns the first provider and warns every time that it is shut down."
+  },
+  "UT-RET-032": {
+    "languages": ["ts"],
+    "reason": "Python reads span ids and times from Data Prepper's camelCase fields only, the fields every read queries: a document with snake_case fields only is not read as a span."
   },
   "UT-RET-061": {
     "languages": ["ts"],

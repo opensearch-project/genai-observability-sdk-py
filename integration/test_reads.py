@@ -509,3 +509,72 @@ def test_it_ret_046_a_ppl_filter_is_anded_in_ppl_and_rejected_in_dsl(spans_index
         "t3",
         "t1",
     ]
+
+
+@LANGUAGES
+def test_it_ret_047_the_walk_finds_the_newest_traces_page_by_page(spans_index, language, small_cap):
+    """With pages of one span and the cluster cap lowered, the order still holds."""
+    r = OpenSearchTraceRetriever(
+        host=OPENSEARCH_URL, index=spans_index, query_language=language, page_size=1
+    )
+    assert [t.trace_id for t in r.list_traces(**ALL, max_traces=2)] == ["t3", "t2"]
+    assert [t.trace_id for t in r.list_traces(**ALL, agent_name="planner")] == ["t2", "t1"]
+    sessions = r.list_sessions(**ALL, max_sessions=1)
+    assert [s.session_id for s in sessions] == ["s2"]
+
+
+@LANGUAGES
+def test_it_ret_048_max_spans_marks_the_trace_it_cuts(spans_index, language):
+    r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, index=spans_index, query_language=language)
+    traces = r.list_traces(**ALL, max_spans=2, sort=("startTime", "asc"))
+    assert [(t.trace_id, len(t.spans), t.truncated) for t in traces] == [
+        ("t1", 2, False),
+        ("t2", 0, True),
+    ]
+
+
+def _own_index(docs: list[dict[str, Any]]) -> str:
+    index = f"sdkpy-reads-own-{uuid.uuid4().hex[:10]}"
+    _index(index, SPAN_MAPPING)
+    _bulk(index, docs)
+    return index
+
+
+@LANGUAGES
+def test_it_ret_049_the_newest_session_is_found_when_every_span_carries_its_id(language, small_cap):
+    docs = []
+    for i in range(4):  # older traces, every span stamped with the old session
+        docs += [
+            _span(f"o{i}", f"o{i}{j}", f"{i}.00{j}Z", f"{i}.00{j}Z", gen_ai__conversation__id="old")
+            for j in range(3)
+        ]
+    docs.append(_span("n", "n0", "8Z", "8Z", gen_ai__conversation__id="new"))
+    index = _own_index(docs)
+    try:
+        r = OpenSearchTraceRetriever(
+            host=OPENSEARCH_URL, index=index, query_language=language, page_size=2
+        )
+        sessions = r.list_sessions(**ALL, max_sessions=1)
+        assert [s.session_id for s in sessions] == ["new"]
+        assert [s.session_id for s in r.list_sessions(**ALL)] == ["new", "old"]
+    finally:
+        requests.delete(f"{OPENSEARCH_URL}/{index}", timeout=30)
+
+
+@LANGUAGES
+def test_it_ret_050_roots_are_ordered_by_their_newest_span_in_the_range(language):
+    agent = {"gen_ai__operation__name": "invoke_agent"}
+    index = _own_index(
+        [
+            _span("A", "a1", "1Z", "1.5Z", **agent),
+            _span("A", "a2", "9Z", "9.5Z", **agent),
+            _span("B", "b1", "5Z", "5.5Z", **agent),
+        ]
+    )
+    try:
+        r = OpenSearchTraceRetriever(host=OPENSEARCH_URL, index=index, query_language=language)
+        roots = r.list_root_spans(from_time=_at("0"), to_time=_at("6"))
+        assert [root.trace_id for root in roots] == ["B", "A"]
+        assert [root.trace_id for root in r.list_root_spans(**ALL)] == ["A", "B"]
+    finally:
+        requests.delete(f"{OPENSEARCH_URL}/{index}", timeout=30)
