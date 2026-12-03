@@ -657,3 +657,29 @@ def test_ut_ret_120_a_first_trace_still_growing_is_returned_truncated(monkeypatc
     assert [(t.trace_id, t.truncated) for t in page.traces] == [("t5", True)]
     nxt = r.page_traces(page_size=1, max_spans=10, cursor=page.next_cursor, **WINDOW)
     assert [t.trace_id for t in nxt.traces] == ["t4"]
+
+
+def test_ut_ret_116_ppl_without_a_matching_index_reads_nothing():
+    from opensearchpy.exceptions import TransportError
+
+    missing = {
+        "error": {
+            "reason": "no such index [nothing-*]",
+            "type": "IndexNotFoundException",
+            "code": "INDEX_NOT_FOUND",
+        },
+        "status": 404,
+    }
+
+    def answer(method, path, body=None, **_):
+        raise TransportError(404, "IndexNotFoundException", missing)
+
+    client = unittest.mock.MagicMock()
+    client.transport.perform_request.side_effect = answer
+    r = OpenSearchTraceRetriever(client=client, index="nothing-*", query_language="ppl")
+    assert r.page_traces(**WINDOW) == TracePage(traces=[], next_cursor=None)
+    assert r.page_sessions(**WINDOW).sessions == []
+    assert r.list_spans(**WINDOW) == []
+    assert r.list_root_spans(**WINDOW) == []
+    assert r.get_trace("t1") is None
+    assert r.get_session("s1") is None

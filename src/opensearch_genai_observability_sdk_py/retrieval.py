@@ -1392,8 +1392,9 @@ class OpenSearchTraceRetriever:
             having = _keyset_after(keys, {_PPL_KEY: literal, _TRACE_ID_FIELD: after[1]})
         # PPL returns at most plugins.query.size_limit rows: the paged read asks again
         # after the last row until the page is full or a request returns nothing.
+        # An index pattern that matches no index has no candidates.
         rows = self._ppl_paged_aggregates(
-            base, keys, limit, _sq.ppl_fields(q), set(), having=having
+            base, keys, limit, _sq.ppl_fields(q), set(), having=having, missing_index_ok=True
         )
         out = []
         for row in rows:
@@ -1592,7 +1593,10 @@ class OpenSearchTraceRetriever:
             )
         max_spans = _limit("max_spans", max_spans)
         max_traces = _limit("max_traces", max_traces)
-        trace_ids, more_traces = self._conversation_trace_ids(identifier, max_traces)
+        # Deprecated, unchanged: a missing span index raises, as it did.
+        trace_ids, more_traces = self._conversation_trace_ids(
+            identifier, max_traces, missing_index_ok=False
+        )
         docs = self._span_docs(SpanQuery(trace_ids=trace_ids or [identifier]), max_spans)
         if not docs:
             return SessionRecord(session_id=identifier)
@@ -1797,7 +1801,12 @@ class OpenSearchTraceRetriever:
                     )
 
                 rows = self._ppl_paged_aggregates(
-                    base, [(_TRACE_ID_FIELD, False)], size, _sq.ppl_fields(query), set()
+                    base,
+                    [(_TRACE_ID_FIELD, False)],
+                    size,
+                    _sq.ppl_fields(query),
+                    set(),
+                    missing_index_ok=True,
                 )
                 found.update(str(r.get(_TRACE_ID_FIELD) or "") for r in rows)
         found.discard("")
@@ -1889,6 +1898,7 @@ class OpenSearchTraceRetriever:
                         len(todo) * _MAX_SESSIONS_PER_TRACE,
                         (field_name,),
                         set(),
+                        missing_index_ok=True,
                         unique=(_TRACE_ID_FIELD, _PPL_SESSION),
                     )
                     for row in rows:
@@ -1991,7 +2001,9 @@ class OpenSearchTraceRetriever:
         # one at that millisecond is fetched too, ordered to the nanosecond
         # below, and the page is cut to `limit` again.
         keys = [("latest", True), (_TRACE_ID_FIELD, True)]
-        rows = self._ppl_paged_aggregates(traces_base, keys, limit, optional, learned)
+        rows = self._ppl_paged_aggregates(
+            traces_base, keys, limit, optional, learned, missing_index_ok=True
+        )
         if len(rows) >= limit and rows[-1].get("latest"):
             cutoff = str(rows[-1]["latest"])
             ties = self._ppl_paged_aggregates(
@@ -2170,7 +2182,7 @@ class OpenSearchTraceRetriever:
     # --- queries ---
 
     def _conversation_trace_ids(
-        self, conversation_id: str, max_traces: int
+        self, conversation_id: str, max_traces: int, missing_index_ok: bool = True
     ) -> tuple[list[str], bool]:
         """Trace ids with a span carrying the conversation id, earliest first.
 
@@ -2192,7 +2204,9 @@ class OpenSearchTraceRetriever:
 
             keys = [("first_start", False), (_TRACE_ID_FIELD, False)]
             wanted = min(max_traces, _MAX_ROWS - 1) + 1
-            rows = self._ppl_paged_aggregates(base, keys, wanted, _CONVERSATION_FIELDS, set())
+            rows = self._ppl_paged_aggregates(
+                base, keys, wanted, _CONVERSATION_FIELDS, set(), missing_index_ok=missing_index_ok
+            )
             ids = [r[_TRACE_ID_FIELD] for r in rows if r.get(_TRACE_ID_FIELD)]
             return ids[:max_traces], len(ids) > max_traces
         body = {
@@ -2366,7 +2380,8 @@ class OpenSearchTraceRetriever:
                 where = f" | where {' and '.join(parts)}" if parts else ""
                 return f"{_ppl.source(self._index)}{where} | sort {order} | head {head}"
 
-            rows = self._ppl_rows(query, optional, learned=learned)
+            # An index pattern that matches no index has no spans.
+            rows = self._ppl_rows(query, optional, learned=learned, missing_index_ok=True)
             before = len(docs)
             page: list[dict] = []
             for row in rows:
