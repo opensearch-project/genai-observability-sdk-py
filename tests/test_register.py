@@ -1675,6 +1675,10 @@ class TestSecondRegister:
             ({"sigv4": {"bogus": "x"}}, "sigv4"),
             ({"endpoint": "grpc://h:4317", "protocol": "http"}, "onflicting protocol"),
             ({"endpoint": "grpc://h:4317", "sigv4": True}, "sigv4= signs HTTP requests only"),
+            (
+                {"exporter": MagicMock(), "endpoint": "grpc://h:4317", "sigv4": True},
+                "sigv4= signs HTTP requests only, but the logs endpoint",
+            ),
         ],
     )
     def test_ut_reg_044_a_second_global_register_with_invalid_options_raises(
