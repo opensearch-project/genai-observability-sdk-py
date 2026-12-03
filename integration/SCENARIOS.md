@@ -316,3 +316,9 @@ Against the security-enabled OpenSearch (`opensearch-secure`), over real TLS, in
 |---|---|
 | IT-EVL-024 | evaluate and Benchmark.case on a global tracer provider without a way to add span processors warn once per process, with the shared text |
 | IT-CFG-015 | a second global register keeps the first setup (no new exporters, instrumentations or defaults), warns once and returns the first provider; after the globals are reset, register starts over |
+
+## Python only (integrations with other Python libraries)
+
+| ID | Scenario |
+|---|---|
+| IT-EXT-001 | Strands Evals' OpenSearchProvider maps a session read through this SDK, with basic auth and with the default PPL |

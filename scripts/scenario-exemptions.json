@@ -36,6 +36,10 @@
     "languages": ["ts"],
     "reason": "Protobuf integer encoding: Python has no score re-encoding step."
   },
+  "IT-EXT-001": {
+    "languages": ["py"],
+    "reason": "A Python library: Strands Evals' OpenSearchProvider wraps the Python retriever."
+  },
   "IT-RET-037": {
     "languages": ["ts"],
     "reason": "An implementation detail of the TypeScript PPL reader (UT-RET-063)."
