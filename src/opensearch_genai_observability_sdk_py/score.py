@@ -55,6 +55,8 @@ from opentelemetry.trace import INVALID_SPAN_ID, NonRecordingSpan, SpanContext, 
 from opensearch_genai_observability_sdk_py._internal import (
     AGENT_NAME_KEY,
     AGENT_VERSION_KEY,
+    SPAN_ID_DIGITS,
+    TRACE_ID_DIGITS,
     drop_reserved_keys,
     first_warnings,
     get_event_logger,
@@ -627,8 +629,8 @@ def span_context_for(trace_id: str, span_id: str) -> Context | None:
 
     Returns ``None`` if either id fails to parse.
     """
-    trace_id_int = parse_hex(trace_id)
-    span_id_int = parse_hex(span_id)
+    trace_id_int = parse_hex(trace_id, TRACE_ID_DIGITS)
+    span_id_int = parse_hex(span_id, SPAN_ID_DIGITS)
     if not trace_id_int or not span_id_int:
         return None
     sc = SpanContext(

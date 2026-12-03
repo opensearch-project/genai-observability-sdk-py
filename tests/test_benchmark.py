@@ -2712,3 +2712,27 @@ class TestScoredStatus:
         s = BenchmarkSummary("n", "r", 1, 1, 0, 0, 1.0, {})
         assert s.scored_count == 0
         assert s.pass_rate == 1.0
+
+
+class TestBenchmarkLogIdLength:
+    """Trace ids are 1 to 32 hex digits, span ids 1 to 16; a real 0x prefix is allowed."""
+
+    def test_ut_ben_057_ids_longer_than_otel_ids_give_no_trace_context_and_warn_once(
+        self, events, caplog
+    ):
+        from opensearch_genai_observability_sdk_py._internal import parse_hex
+
+        caplog.set_level("WARNING")
+        with Benchmark(name="ids") as bench:
+            bench.log(input="q", scores={"too_long": 1.0}, trace_id="a" * 33)
+            bench.log(input="q", scores={"x_prefix": 1.0}, trace_id="x" + "a" * 31)
+            bench.log(input="q", scores={"long_span": 1.0}, trace_id="a" * 32, span_id="b" * 17)
+            bench.log(input="q", scores={"prefixed": 1.0}, trace_id="0x" + "c" * 32)
+        records = {r.log_record.attributes["gen_ai.evaluation.name"]: r for r in events(EVALUATION)}
+        for name in ("too_long", "x_prefix", "long_span"):
+            assert not records[name].log_record.trace_id, name
+        assert format(records["prefixed"].log_record.trace_id, "032x") == "c" * 32
+        assert caplog.text.count("Benchmark.log(): invalid trace_id") == 1
+        assert parse_hex("0x00ff") == 255 and parse_hex("00ff") == 255
+        assert parse_hex("x00ff") is None and parse_hex("0") is None and parse_hex(5) is None
+        assert parse_hex("f" * 17, 16) is None and parse_hex("f" * 16, 16) == 2**64 - 1

@@ -1952,3 +1952,12 @@ class TestDisabledInstrumentations:
                 exporter=InMemorySpanExporter(), set_global=False, auto_instrument=False
             ).shutdown()
         instrument.assert_not_called()
+
+
+def test_ut_reg_044_headers_that_differ_only_in_case_merge_into_one_later_wins(monkeypatch):
+    from opensearch_genai_observability_sdk_py._internal import merged_otlp_headers
+
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "x-tenant=general,x-env=1")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "X-TENANT=traces")
+    assert merged_otlp_headers("traces", {"X-Tenant": "code"}) == {"X-Tenant": "code", "x-env": "1"}
+    assert merged_otlp_headers("logs", None) == {"x-tenant": "general", "x-env": "1"}

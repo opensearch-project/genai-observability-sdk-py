@@ -645,3 +645,24 @@ class TestSignedExportPolicy:
         signed = headers["Authorization"].split("SignedHeaders=")[1].split(",")[0].split(";")
         assert "x-tenant" in signed
         assert "user-agent" not in signed and "accept-encoding" not in signed
+
+
+def test_ut_reg_044_a_sigv4_export_sends_one_signed_header_per_name(monkeypatch):
+    """A header in the env and in code, spelled differently, is sent and signed once."""
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "x-tenant=env")
+    with TestAWSSigV4OTLPExporterInit._mock_botocore(None):
+        exporter = AWSSigV4OTLPExporter(
+            endpoint=ENDPOINT, region=REGION, headers={"X-Tenant": "code"}
+        )
+    sent: list[dict] = []
+
+    def send(self, method, url, *args, **kwargs):
+        sent.append(kwargs["headers"])
+        return _response(200)
+
+    with patch("requests.Session.request", send):
+        assert _export_span(exporter)
+    values = [v for k, v in sent[0].items() if k.lower() == "x-tenant"]
+    assert values == ["code"]
+    signed = sent[0]["Authorization"].split("SignedHeaders=")[1].split(",")[0].split(";")
+    assert signed.count("x-tenant") == 1

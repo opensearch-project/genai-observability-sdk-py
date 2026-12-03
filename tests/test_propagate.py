@@ -170,3 +170,76 @@ def test_ut_prp_006_the_attributes_cross_services_in_the_w3c_baggage_header(span
         "u-x",
     )
     assert trace.get_current_span(incoming).get_span_context().is_remote
+
+
+def test_a_decorated_generator_stamps_spans_its_body_starts_not_the_consumers(spans):
+    provider, start_end, attrs = spans
+
+    @propagate_attributes(session_id="gen-1")
+    def stream():
+        start_end("first")
+        sent = yield 1
+        start_end(f"second-{sent}")
+        yield 2
+
+    gen = stream()
+    assert next(gen) == 1
+    start_end("consumer")  # between items: outside the scope
+    assert gen.send("x") == 2
+    gen.close()
+    assert attrs("first")["gen_ai.conversation.id"] == "gen-1"
+    assert attrs("second-x")["gen_ai.conversation.id"] == "gen-1"
+    assert "gen_ai.conversation.id" not in attrs("consumer")
+
+
+def test_a_decorated_generator_passes_exceptions_and_return_values(spans):
+    @propagate_attributes(session_id="gen-2")
+    def counter():
+        try:
+            yield 1
+        except ValueError:
+            yield "caught"
+        return "done"
+
+    gen = counter()
+    assert next(gen) == 1
+    assert gen.throw(ValueError("x")) == "caught"
+    with pytest.raises(StopIteration) as stop:
+        next(gen)
+    assert stop.value.value == "done"
+
+
+def test_a_decorated_async_generator_stamps_spans_its_body_starts(spans):
+    provider, start_end, attrs = spans
+
+    @propagate_attributes(user_id="agen-user")
+    async def stream():
+        start_end("a-first")
+        await asyncio.sleep(0)
+        try:
+            yield 1
+        except KeyError:
+            start_end("a-caught")
+            yield "caught"
+        start_end("a-second")
+        yield 2
+
+    async def consume():
+        gen = stream()
+        assert await gen.__anext__() == 1
+        start_end("a-consumer")
+        assert await gen.athrow(KeyError("k")) == "caught"
+        assert [i async for i in gen] == [2]
+        early = stream()
+        assert await early.__anext__() == 1
+        await early.aclose()
+
+    asyncio.run(consume())
+    exporter_spans = provider._active_span_processor._span_processors[0].span_exporter
+    by_name: dict[str, list] = {}
+    for span in exporter_spans.get_finished_spans():
+        by_name.setdefault(span.name, []).append(dict(span.attributes or {}))
+    assert len(by_name["a-first"]) == 2  # the early-closed one too
+    for name in ("a-first", "a-caught", "a-second"):
+        assert all(a.get("user.id") == "agen-user" for a in by_name[name]), name
+    assert "user.id" not in attrs("a-consumer")

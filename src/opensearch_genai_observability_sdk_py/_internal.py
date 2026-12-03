@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import string
 import threading
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from importlib.metadata import PackageNotFoundError, version
@@ -237,15 +238,24 @@ _RESERVED_KEYS = frozenset(
 )
 
 
-def parse_hex(value: str) -> int | None:
-    """Parse a hex string (with or without 0x prefix) to int.
+#: Hex digits of an OTel trace id and span id.
+TRACE_ID_DIGITS = 32
+SPAN_ID_DIGITS = 16
 
-    Returns ``None`` on failure.
+
+def parse_hex(value: Any, max_digits: int = TRACE_ID_DIGITS) -> int | None:
+    """An OTel id from hex text: 1 to *max_digits* hex digits, an optional ``0x`` prefix.
+
+    ``None`` for anything else, and for zero (an invalid OTel id).
     """
-    try:
-        return int(value.lstrip("0x").lstrip("0X") or "0", 16)
-    except ValueError:
+    if not isinstance(value, str):
         return None
+    text = value.strip()
+    if text[:2] in ("0x", "0X"):
+        text = text[2:]
+    if not 1 <= len(text) <= max_digits or any(c not in string.hexdigits for c in text):
+        return None
+    return int(text, 16) or None
 
 
 # Evaluation fields the SDK writes on every ``gen_ai.evaluation.result``: user
@@ -338,11 +348,20 @@ def merged_otlp_headers(signal: str, headers: Mapping[str, str] | None) -> dict[
 
     from opentelemetry.util.re import parse_env_headers
 
-    merged: dict[str, str] = {}
+    # Header names are case-insensitive: one entry per name, the later source wins
+    # (and its spelling). Two spellings of one header would both be sent, and a
+    # SigV4 signature over them does not match what the server reads.
+    merged: dict[str, tuple[str, str]] = {}
+
+    def add(items: Mapping[str, str]) -> None:
+        for key, value in items.items():
+            name = str(key)
+            if name.strip():
+                merged[name.lower()] = (name, value)
+
     for var in ("OTEL_EXPORTER_OTLP_HEADERS", f"OTEL_EXPORTER_OTLP_{signal.upper()}_HEADERS"):
         raw = os.environ.get(var)
         if raw:
-            merged.update(parse_env_headers(raw, liberal=True))
-    merged.update({str(k): v for k, v in (headers or {}).items()})
-    merged = {k: v for k, v in merged.items() if k.strip()}
-    return merged or None
+            add(parse_env_headers(raw, liberal=True))
+    add(headers or {})
+    return {name: value for name, value in merged.values()} or None

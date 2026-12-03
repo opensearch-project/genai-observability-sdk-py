@@ -475,8 +475,9 @@ class TestParseHex:
     def test_invalid_returns_none(self):
         assert _parse_hex("not-hex!") is None
 
-    def test_empty_string_returns_zero(self):
-        assert _parse_hex("") == 0
+    def test_empty_or_zero_is_not_an_id(self):
+        assert _parse_hex("") is None
+        assert _parse_hex("0x0") is None
 
 
 class TestExpectedNotOnline:

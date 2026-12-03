@@ -166,6 +166,10 @@ class propagate_attributes:  # noqa: N801 - used like a function, as Langfuse's
     def __call__(self, fn: F) -> F:
         if not callable(fn):
             raise TypeError("propagate_attributes(): fn must be a function")
+        if inspect.isgeneratorfunction(fn):
+            return self._wrap_generator(fn)  # type: ignore[return-value]
+        if inspect.isasyncgenfunction(fn):
+            return self._wrap_async_generator(fn)  # type: ignore[return-value]
         if inspect.iscoroutinefunction(fn):
 
             @functools.wraps(fn)
@@ -181,6 +185,71 @@ class propagate_attributes:  # noqa: N801 - used like a function, as Langfuse's
                 return fn(*args, **kwargs)
 
         return run  # type: ignore[return-value]
+
+    def _wrap_generator(self, fn: Callable[..., Any]) -> Callable[..., Any]:
+        """A generator whose body runs in the scope at every step (not the consumer)."""
+
+        @functools.wraps(fn)
+        def run(*args: Any, **kwargs: Any) -> Any:
+            scope = propagate_attributes(**self._kwargs())._context()
+            inner = fn(*args, **kwargs)
+            sent: Any = None
+            thrown: BaseException | None = None
+            while True:
+                token = context.attach(scope)
+                try:
+                    item = inner.throw(thrown) if thrown is not None else inner.send(sent)
+                except StopIteration as done:
+                    return done.value
+                finally:
+                    context.detach(token)
+                sent, thrown = None, None
+                try:
+                    sent = yield item
+                except GeneratorExit:
+                    token = context.attach(scope)
+                    try:
+                        inner.close()
+                    finally:
+                        context.detach(token)
+                    raise
+                except BaseException as exc:  # thrown into the generator: pass it on
+                    thrown = exc
+
+        return run
+
+    def _wrap_async_generator(self, fn: Callable[..., Any]) -> Callable[..., Any]:
+        """An async generator whose body runs in the scope at every step."""
+
+        @functools.wraps(fn)
+        async def run(*args: Any, **kwargs: Any) -> Any:
+            scope = propagate_attributes(**self._kwargs())._context()
+            inner = fn(*args, **kwargs)
+            sent: Any = None
+            thrown: BaseException | None = None
+            while True:
+                token = context.attach(scope)
+                try:
+                    step = inner.athrow(thrown) if thrown is not None else inner.asend(sent)
+                    item = await step
+                except StopAsyncIteration:
+                    return
+                finally:
+                    context.detach(token)
+                sent, thrown = None, None
+                try:
+                    sent = yield item
+                except GeneratorExit:
+                    token = context.attach(scope)
+                    try:
+                        await inner.aclose()
+                    finally:
+                        context.detach(token)
+                    raise
+                except BaseException as exc:
+                    thrown = exc
+
+        return run
 
     def _kwargs(self) -> dict[str, Any]:
         session_id, user_id, version, metadata = self._options
