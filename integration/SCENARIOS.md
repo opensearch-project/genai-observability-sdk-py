@@ -182,7 +182,7 @@ TypeScript integration scenarios without an id until now. Same rules as above.
 | IT-AUTO-008 | a non-global pipeline with auto-instrumentation that registers first instruments with its own provider; a later one leaves the instrumentations on the live pipeline |
 | IT-AUTO-009 | each auto-instrumentation setting turns on the documented instrumentations: OpenAI by default, the AWS SDK on request, none when off |
 | IT-AUTO-010 | an instrumentation that failed to load logs one error per process, also when loaded again or by two setups at once |
-| IT-AUTO-011 | an installed instrumentation with a missing dependency is a broken install and logs an error, unlike one that is not installed |
+| IT-AUTO-011 | an installed instrumentation with a missing dependency is skipped with a debug message, like one that is not installed |
 
 ### IT-CFG
 

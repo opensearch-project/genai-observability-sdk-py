@@ -291,7 +291,7 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | UT-AUTO-010 | an instrumentation the application registered first keeps its patch, with one warning naming the option that turns the SDK's off |
 | UT-AUTO-011 | an instrumentation the application sets up after register is not doubled: each call is traced once |
 | UT-AUTO-012 | the auto-instrument option: unset or true is the default set, other falsy values turn all off, an object picks per library |
-| UT-AUTO-013 | a module-not-found error means not installed only when it names the instrumentation package itself |
+| UT-AUTO-013 | a module that is not found, the instrumentation package or a module it imports, means not installed (a debug message); other load errors are errors |
 
 ### UT-CI
 

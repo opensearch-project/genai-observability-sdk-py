@@ -279,6 +279,7 @@ sdkpy_it_broken_constructor = sdkpy_it_instrumentors:broken_constructor
 sdkpy_it_any_missing = sdkpy_it_instrumentors:AnyMissing
 sdkpy_it_any_too_old = sdkpy_it_instrumentors:AnyTooOld
 sdkpy_it_not_importable = sdkpy_it_module_that_does_not_exist:Instrumentor
+sdkpy_it_missing_dependency = sdkpy_it_needs_a_dependency:Instrumentor
 """
 
 
@@ -291,6 +292,11 @@ def fake_instrumentors(tmp_path, monkeypatch):
         "def complete(prompt):\n    return 'fake answer to ' + prompt\n"
     )
     (tmp_path / "sdkpy_it_instrumentors.py").write_text(_INSTRUMENTORS)
+    # An installed instrumentation whose library imports a module that is missing.
+    (tmp_path / "sdkpy_it_needs_a_dependency.py").write_text(
+        "import sdkpy_it_dependency_that_is_not_installed  # noqa: F401\n"
+        "class Instrumentor:\n    pass\n"
+    )
     dist = tmp_path / "sdkpy_it_instrumentors-0.1.dist-info"
     dist.mkdir()
     (dist / "METADATA").write_text(
@@ -300,7 +306,7 @@ def fake_instrumentors(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(tmp_path))
     importlib.invalidate_caches()
     yield
-    for name in ("sdkpy_it_instrumentors", "sdkpy_it_fake_llm"):
+    for name in ("sdkpy_it_instrumentors", "sdkpy_it_fake_llm", "sdkpy_it_needs_a_dependency"):
         sys.modules.pop(name, None)
 
 
@@ -416,3 +422,30 @@ def test_it_auto_008_the_first_non_global_pipeline_instruments_with_its_own_prov
         sdkpy_it_instrumentors.Working().uninstrument()
         provider.shutdown()
         later.shutdown()
+
+
+def test_it_auto_011_a_missing_dependency_is_skipped_with_a_debug_message(
+    sdk, fake_instrumentors, caplog
+):
+    from opensearch_genai_observability_sdk_py._internal import reset_warnings
+
+    reset_warnings()
+    caplog.set_level(logging.DEBUG, logger="opensearch_genai_observability_sdk_py.register")
+    sdk(endpoint=OTLP_HTTP_URL, auto_instrument=True, batch=False)
+    try:
+        mine = [r for r in caplog.records if "sdkpy_it_missing_dependency" in r.getMessage()]
+        assert [r.levelname for r in mine if not r.getMessage().startswith("No instrumented")] == [
+            "DEBUG"
+        ]
+        assert (
+            mine[0]
+            .getMessage()
+            .startswith(
+                "Skipping instrumentation sdkpy_it_missing_dependency: No module named "
+                "'sdkpy_it_dependency_that_is_not_installed'"
+            )
+        )
+    finally:
+        import sdkpy_it_instrumentors
+
+        sdkpy_it_instrumentors.Working().uninstrument()

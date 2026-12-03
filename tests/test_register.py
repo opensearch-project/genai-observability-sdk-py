@@ -1887,3 +1887,39 @@ class TestSidePipelineLogs:
             provider.shutdown()
         errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
         assert errors == ["Instrumenting of broken_twice failed"]
+
+
+def test_ut_auto_013_a_module_not_found_is_not_installed_other_load_errors_are_errors(caplog):
+    def missing_package():
+        exc = ModuleNotFoundError("No module named 'opentelemetry.instrumentation.foo'")
+        exc.name = "opentelemetry.instrumentation.foo"
+        raise exc
+
+    def missing_dependency():
+        exc = ModuleNotFoundError("No module named 'foo_sdk'")  # a module it imports
+        exc.name = "foo_sdk"
+        raise exc
+
+    def broken_import():
+        raise ImportError("cannot import name 'Client' from 'bar_sdk'")
+
+    def broken_load():
+        raise RuntimeError("bad entry point")
+
+    eps = [
+        _FakeEntryPoint("pkg_missing", missing_package),
+        _FakeEntryPoint("dep_missing", missing_dependency),
+        _FakeEntryPoint("broken_import", broken_import),
+        _FakeEntryPoint("broken_load", broken_load),
+    ]
+    caplog.set_level("DEBUG")
+    with patch.object(_register_mod, "entry_points", return_value=eps):
+        _register_mod._auto_instrument(MagicMock())
+    debug = [r.getMessage() for r in caplog.records if r.levelname == "DEBUG"]
+    errors = sorted(r.getMessage() for r in caplog.records if r.levelname == "ERROR")
+    assert any(m.startswith("Skipping instrumentation pkg_missing: No module named") for m in debug)
+    assert any(m.startswith("Skipping instrumentation dep_missing: No module named") for m in debug)
+    assert errors == [
+        "Importing of broken_import failed, skipping it",
+        "Instrumenting of broken_load failed",
+    ]

@@ -16,10 +16,6 @@
     "languages": ["ts"],
     "reason": "TypeScript option shape only: Python's auto_instrument is a boolean (IT-AUTO-004)."
   },
-  "IT-AUTO-011": {
-    "languages": ["ts"],
-    "reason": "Python follows opentelemetry-instrumentation's loader: a missing module is a library that is not installed (DEBUG); other import failures are errors (IT-AUTO-003)."
-  },
   "IT-EVL-016": {
     "languages": ["ts"],
     "reason": "JavaScript only: a task that throws a value that is not an Error; Python raises exceptions only (invalid Benchmark log ids are UT-BEN-027)."
@@ -58,7 +54,7 @@
   },
   "UT-AUTO-005": {
     "languages": ["py"],
-    "reason": "The TypeScript SDK has no instrumentor discovery: a library that is not installed is skipped quietly (UT-AUTO-002), so there is nothing to warn about."
+    "reason": "The TypeScript SDK has no instrumentor discovery: a library that is not installed is skipped with a debug message (UT-AUTO-002), so there is nothing to warn about."
   },
   "UT-AUTO-007": {
     "languages": ["ts"],
@@ -71,10 +67,6 @@
   "UT-AUTO-012": {
     "languages": ["ts"],
     "reason": "TypeScript option shape only: Python's auto_instrument is a boolean."
-  },
-  "UT-AUTO-013": {
-    "languages": ["ts"],
-    "reason": "Python follows opentelemetry-instrumentation's loader: a missing module is a library that is not installed (DEBUG), whichever module it names."
   },
   "UT-BEN-056": {
     "languages": ["ts"],
