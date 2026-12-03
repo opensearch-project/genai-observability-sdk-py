@@ -11,6 +11,7 @@ runs through register() and Data Prepper.
 
 from __future__ import annotations
 
+import base64
 import json
 import time
 import uuid
@@ -251,7 +252,11 @@ def test_it_ret_039_time_bounds_cut_exactly_in_every_read(spans_index, language,
     assert r.get_trace("t1", from_time=_at("1.000001")) is None
     assert r.get_trace("t1", to_time=_at("5"), time_field="endTime") is None
     assert [s.span_id for s in r.get_trace("t1", to_time=_at("1.5")).spans] == ["a1", "b1"]
-    assert [t.trace_id for t in r.list_traces(from_time=_at("2"), to_time=_at("6"))] == ["t2"]
+    # t1 starts before 2 but has a span in [2, 6): it is selected by that span.
+    assert [t.trace_id for t in r.list_traces(from_time=_at("2"), to_time=_at("6"))] == [
+        "t2",
+        "t1",
+    ]
     by_end = r.list_traces(from_time=_at("4"), to_time=_at("7.5"), time_field="endTime")
     assert [t.trace_id for t in by_end] == ["t2", "t1"]
 
@@ -645,5 +650,20 @@ def test_it_ret_053_cursor_pages_of_traces_and_sessions(language):
             r.page_traces(**ALL, page_size=3, cursor=first.next_cursor, services="other")
         with pytest.raises(ValueError, match="not a valid page cursor"):
             r.page_traces(**ALL, cursor="not-a-cursor")
+        forged = json.loads(base64.urlsafe_b64decode(first.next_cursor + "=="))
+        forged["key"][0] = "yesterday"
+        text = base64.urlsafe_b64encode(json.dumps(forged).encode()).decode()
+        with pytest.raises(ValueError, match="not a valid page cursor"):
+            r.page_traces(**ALL, cursor=text)
+        # Pages of one through traces tied at the same millisecond (t00, t05, t10, ...
+        # share a start), and a span budget that cuts a trace and sends the next
+        # page on after it.
+        ones = _every_page(r.page_traces, "traces", **ALL, page_size=1)
+        assert sorted(ones) == sorted(d["traceId"] for d in docs)
+        cut = r.page_traces(**ALL, page_size=5, max_spans=1)
+        assert [(len(t.spans), t.truncated) for t in cut.traces] == [(1, False), (0, True)]
+        assert cut.next_cursor is not None
+        budget = r.page_sessions(**ALL, page_size=4, max_spans=1)
+        assert len(budget.sessions) == 1 and budget.next_cursor is not None
     finally:
         requests.delete(f"{OPENSEARCH_URL}/{index}", timeout=30)

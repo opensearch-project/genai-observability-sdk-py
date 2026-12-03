@@ -1078,7 +1078,7 @@ class OpenSearchTraceRetriever:
             TypeError: an unknown keyword argument.
         """
         return self.page_traces(
-            page_size=max_traces,
+            page_size=_limit("max_traces", max_traces),
             from_time=from_time,
             to_time=to_time,
             time_field=time_field,
@@ -1187,7 +1187,7 @@ class OpenSearchTraceRetriever:
             TypeError: an unknown keyword argument.
         """
         return self.page_sessions(
-            page_size=max_sessions,
+            page_size=_limit("max_sessions", max_sessions),
             from_time=from_time,
             to_time=to_time,
             time_field=time_field,
