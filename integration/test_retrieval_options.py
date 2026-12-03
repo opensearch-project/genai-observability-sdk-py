@@ -111,7 +111,7 @@ def snake_case_index() -> Iterator[str]:
 
 
 @pytest.mark.parametrize("language", ["ppl", "dsl"])
-def test_documents_with_snake_case_ids_are_not_read_as_spans(snake_case_index, language):
+def test_it_ret_029_documents_with_snake_case_ids_are_not_read_as_spans(snake_case_index, language):
     retriever = OpenSearchTraceRetriever(
         host=OPENSEARCH_URL, index=snake_case_index, query_language=language
     )
