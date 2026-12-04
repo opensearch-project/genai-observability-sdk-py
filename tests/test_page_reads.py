@@ -957,3 +957,45 @@ def test_ut_ret_123_start_keys_to_the_millisecond_ties_by_trace_id(make):
     session = make(spans).get_session("s", max_spans=10)
     assert session is not None
     assert [t.trace_id for t in session.traces] == ["ta", "tb"]
+
+
+def test_ut_ret_127_a_page_whose_candidates_are_all_gone_keeps_a_cursor(monkeypatch):
+    docs = [
+        *_three("c", 300, gen_ai__conversation__id="s-c"),
+        *_three("b", 200, gen_ai__conversation__id="s-b"),
+        *_three("a", 100, gen_ai__conversation__id="s-a"),
+    ]
+    r = OpenSearchTraceRetriever(client=dsl_fake.FakeDsl(list(docs)), query_language="dsl")
+    real = r._candidates
+
+    def candidates_then_delete(*args: Any, **kwargs: Any) -> Any:
+        found = real(*args, **kwargs)
+        # c and b are deleted after the candidate read (for example by ISM).
+        r._client.docs = [d for d in r._client.docs if d["traceId"] not in ("c", "b")]
+        return found
+
+    monkeypatch.setattr(r, "_candidates", candidates_then_delete)
+    page = r.page_traces(**WINDOW, page_size=2)
+    assert page.traces == [] and page.next_cursor is not None
+    nxt = r.page_traces(**WINDOW, page_size=2, cursor=page.next_cursor)
+    assert ([t.trace_id for t in nxt.traces], nxt.next_cursor) == (["a"], None)
+    # A session page skips its gone sessions and walks on to the next one.
+    r._client.docs = list(docs)
+    sessions = r.page_sessions(**WINDOW, page_size=1)
+    assert ([x.session_id for x in sessions.sessions], sessions.next_cursor) == (["s-a"], None)
+
+
+def test_ut_ret_128_a_dsl_session_lookup_without_aggregations_finds_no_session_ids():
+    fake = dsl_fake.FakeDsl(_three("a", 100, gen_ai__conversation__id="s-a"))
+    real = fake.search
+
+    def search(index: str | None = None, body: dict[str, Any] | None = None, **kw: Any) -> Any:
+        response = real(index=index, body=body, **kw)
+        if "session" in ((body or {}).get("aggs", {}).get("by_trace", {}).get("aggs", {})):
+            response = {k: v for k, v in response.items() if k != "aggregations"}
+        return response
+
+    fake.search = search  # type: ignore[method-assign]
+    r = OpenSearchTraceRetriever(client=fake, query_language="dsl")
+    page = r.page_sessions(**WINDOW)
+    assert (page.sessions, page.next_cursor) == ([], None)

@@ -220,6 +220,9 @@ def _duration_of(name: str, value: Any) -> int | None:
     return round(value * 1_000_000)
 
 
+_UNBALANCED_PARENS = "ppl_filter has unbalanced parentheses outside quotes"
+
+
 def ppl_filter_of(expression: Any) -> str:
     """A ``ppl_filter`` as one boolean expression: a leading ``where`` / ``| where`` dropped."""
     if not isinstance(expression, str):
@@ -233,9 +236,12 @@ def ppl_filter_of(expression: Any) -> str:
         raise ValueError("ppl_filter must be a boolean expression")
     # Quotes as PPL reads them: a backslash escapes the next character in a '...' or
     # "..." string (so \' does not end it), and a doubled quote is one quote
-    # character (the string closes and opens again).
+    # character (the string closes and opens again). Parentheses outside quotes must
+    # balance: the expression is wrapped as ``(...)`` and ANDed with the SDK's own
+    # conditions, which an early ``)`` would close.
     quote: str | None = None
     escaped = False
+    depth = 0
     for ch in body:
         if quote:
             if escaped:
@@ -251,8 +257,16 @@ def ppl_filter_of(expression: Any) -> str:
                 "ppl_filter must be one boolean expression: "
                 "a | outside quotes would start another command"
             )
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth < 0:
+                raise ValueError(_UNBALANCED_PARENS)
     if quote:
         raise ValueError(f"ppl_filter has an unterminated {quote} quote")
+    if depth:
+        raise ValueError(_UNBALANCED_PARENS)
     return body
 
 

@@ -687,9 +687,9 @@ The list reads take the same keyword filters (`SpanFilters`). Each is a plain ma
 | `model` | `gen_ai.request.model` |
 | `environment` | `deployment.environment.name` (a resource attribute) |
 | `user_id` | `user.id` |
-| `attributes` | A dict of span attribute names (dotted keys) to values (string, number or boolean), each equal |
+| `attributes` | A dict of span attribute names (dotted keys) to values (string, number or boolean), each equal. A blank name raises `ValueError` |
 | `exclude_test_runs` | Leave out offline runs (`test.suite.run.id`): for span reads the spans that carry it, for trace and session reads the traces with such a span |
-| `ppl_filter` | A PPL boolean expression, ANDed with the other filters, for example `` "`attributes.gen_ai.usage.input_tokens` > 1000" ``. A leading `where` or `\| where` is dropped; another `\|` outside quotes raises `ValueError`. PPL only: with `query_language="dsl"` it raises `ValueError` |
+| `ppl_filter` | A PPL boolean expression, ANDed with the other filters, for example `` "`attributes.gen_ai.usage.input_tokens` > 1000" ``. A leading `where` or `\| where` is dropped; another `\|` outside quotes, or parentheses that do not balance outside quotes, raise `ValueError`. PPL only: with `query_language="dsl"` it raises `ValueError` |
 
 ### Time ranges
 

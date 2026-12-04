@@ -127,9 +127,10 @@ class TestPplHelpers:
         assert _ppl.field("attributes.gen_ai.agent.name") == "`attributes.gen_ai.agent.name`"
         assert _ppl.field("a`b") == "`ab`"
 
-    def test_source_quotes_each_index(self):
+    def test_ut_ret_126_source_quotes_each_index(self):
         assert _ppl.source("otel-v1-apm-span-*") == "source=`otel-v1-apm-span-*`"
         assert _ppl.source("a-*, b-* ,") == "source=`a-*`,`b-*`"
+        assert _ppl.source(" spans-a*, spans`b ,, ") == "source=`spans-a*`,`spansb`"
 
     @pytest.mark.parametrize(
         ("error", "expected"),

@@ -824,6 +824,37 @@ def test_ut_ret_093_a_ppl_filter_honors_escaped_and_doubled_quotes():
         sq.ppl_filter_of("`name` = 'open")
 
 
+def test_ut_ret_124_a_ppl_filter_with_unbalanced_parentheses_is_rejected():
+    # An early ) would close the SDK's (...) and take an `or` out from under its AND.
+    for bad in ["1=1) or (1=1", "(a = 1", "a = 1)", ")a = 1("]:
+        with pytest.raises(
+            ValueError, match=r"^ppl_filter has unbalanced parentheses outside quotes$"
+        ):
+            sq.ppl_filter_of(bad)
+    quoted = "`name` = 'a)b' or (`name` = \"(\" and `x(` = 1)"
+    assert sq.ppl_filter_of(quoted) == quoted
+    client = _ppl_client([])
+    r = OpenSearchTraceRetriever(client=client, query_language="ppl")
+    r.list_spans(**ALL_TIME, ppl_filter=quoted)
+    assert f"({quoted}) and" in _queries(client)[-1]
+
+
+def test_ut_ret_125_a_backtick_in_an_attribute_name_cannot_end_the_field_name():
+    key = "derived.gen_ai.is_root` | eval z = `attributes.derived.gen_ai.is_root"
+    client = _ppl_client([])
+    r = OpenSearchTraceRetriever(client=client, query_language="ppl")
+    r.list_spans(**ALL_TIME, exclude_test_runs=True, attributes={key: True})
+    query = _queries(client)[-1]
+    # One field name: the conditions after it (test runs, the window) stay in the same where.
+    assert (
+        "where (`attributes.derived.gen_ai.is_root | eval z = attributes.derived.gen_ai.is_root`"
+        " in (true) and isnull(`attributes.test.suite.run.id`) and"
+    ) in query
+    for blank in ["", "  "]:
+        with pytest.raises(ValueError, match=f"^attributes: {blank!r} is not an attribute name$"):
+            r.list_spans(attributes={blank: "x"})
+
+
 class TestLargeWindows:
     """Windows with more traces or spans than one read returns (10000)."""
 

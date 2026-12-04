@@ -577,3 +577,13 @@ Removed in round 14 (the span walk they tested is gone): UT-RET-094, UT-RET-095,
 | UT-RET-121 | traces and sessions gone since they were found (before or after the count) are skipped and the walk goes on, also a first trace over the budget and a trace the overflow left unread; a count answered without aggregations finds no spans |
 | UT-RET-122 | more than 1000 trace ids are read in requests of 1000, one at a time, and a read whose budget is filled reads no more (also list root spans, within one budget); PPL with an unmapped startTime reads and counts nothing |
 | UT-RET-123 | get session, and a first session over the budget, fit their traces by start time (to the millisecond in both languages, ties by trace id) by span count: the first that does not fit gets what is left of the budget, truncated; the read of the fitted traces is limited to their count, and when spans arriving after it cut that read, the traces are kept up to the first unread one by start (the cut one truncated) and no more is read; an overflow inside the first fitted session re-reads it that way; a session over max traces is truncated; get session is undefined when none of its traces has spans |
+
+## Added in round 15 (review fixes, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| UT-RET-124 | a PPL filter whose parentheses do not balance outside quotes is rejected, so it cannot close the SDK's wrapper; a parenthesis inside quotes is allowed |
+| UT-RET-125 | a backtick in an attribute name is dropped from the PPL field name, so it cannot end the name; a blank attribute name is rejected |
+| UT-RET-126 | PPL reads name each index or pattern of the configured index list in backticks |
+| UT-RET-127 | a trace page whose candidates are all gone before the read is empty but still has a cursor past them when there are more candidates, so paging goes on; a session page skips gone sessions and walks on to the next one |
+| UT-RET-128 | a DSL session lookup answered without aggregations finds no session ids |
