@@ -1,0 +1,32 @@
+# TEST ONLY. opensearch.yml for the opensearch-secure integration test node (security plugin on,
+# real TLS on HTTP and transport). Certificates come from gen-certs.sh; never real credentials.
+cluster.name: sdkpy-it-secure
+node.name: sdkpy-it-secure-node
+network.host: 0.0.0.0
+discovery.type: single-node
+bootstrap.memory_lock: false
+# CI runners often have less free disk than the default watermarks expect.
+cluster.routing.allocation.disk.threshold_enabled: false
+
+plugins.security.ssl.transport.pemcert_filepath: certs/node.pem
+plugins.security.ssl.transport.pemkey_filepath: certs/node-key.pem
+plugins.security.ssl.transport.pemtrustedcas_filepath: certs/root-ca.pem
+plugins.security.ssl.transport.enforce_hostname_verification: false
+
+plugins.security.ssl.http.enabled: true
+plugins.security.ssl.http.pemcert_filepath: certs/node.pem
+plugins.security.ssl.http.pemkey_filepath: certs/node-key.pem
+plugins.security.ssl.http.pemtrustedcas_filepath: certs/root-ca.pem
+# Client certificates are requested but not required, so basic and JWT clients still connect.
+plugins.security.ssl.http.clientauth_mode: OPTIONAL
+
+plugins.security.authcz.admin_dn:
+  - "CN=sdkts-it-admin,O=sdkts-it TEST ONLY"
+plugins.security.nodes_dn:
+  - "CN=localhost,O=sdkts-it TEST ONLY"
+
+# Load config/opensearch-security/*.yml into the security index on first start (no securityadmin run).
+plugins.security.allow_default_init_securityindex: true
+plugins.security.allow_unsafe_democertificates: false
+plugins.security.audit.type: noop
+plugins.security.restapi.roles_enabled: ["all_access"]

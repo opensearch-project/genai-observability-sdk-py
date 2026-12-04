@@ -55,6 +55,8 @@ from opentelemetry.trace import INVALID_SPAN_ID, NonRecordingSpan, SpanContext, 
 from opensearch_genai_observability_sdk_py._internal import (
     AGENT_NAME_KEY,
     AGENT_VERSION_KEY,
+    SPAN_ID_DIGITS,
+    TRACE_ID_DIGITS,
     drop_reserved_keys,
     first_warnings,
     get_event_logger,
@@ -71,6 +73,8 @@ EVALUATION_EVENT_NAME = "gen_ai.evaluation.result"
 # whole up to this many characters; longer values are cut and end with
 # ``_TRUNCATION_MARKER``.
 EXPLANATION_MAX_CHARS = 8192
+# The evaluator description, from score() and from a scorer declaration.
+EVALUATOR_DESCRIPTION_MAX_CHARS = 1024
 _TRUNCATION_MARKER = "...[truncated]"
 
 # OpenSearch attributes for evaluation fields OTel does not define yet. They
@@ -342,16 +346,35 @@ def score(
         judge_model=judge_model,
         judge_prompt_name=judge_prompt_name,
         judge_prompt_version=judge_prompt_version,
-        extra=(
+        extra=_primitive_attributes(
             drop_reserved_keys(
                 attributes, reserved=_is_score_reserved_key, context=f"score({name!r})"
             )
             if attributes
-            else None
+            else {},
+            context=f"score({name!r})",
         ),
     )
     emit_evaluation_event(event_attrs, context=ctx)
     logger.debug("Score emitted: %s=%s (trace=%s)", name, value, trace_id)
+
+
+def _primitive_attributes(attributes: dict[str, Any], *, context: str) -> dict[str, Any] | None:
+    """Extra attributes with a string, number or boolean value; others are dropped.
+
+    Each dropped key warns once per process.
+    """
+    dropped = [k for k, v in attributes.items() if not isinstance(v, str | int | float | bool)]
+    if dropped:
+        first_time = first_warnings("non-scalar-attribute", dropped)
+        if first_time:
+            logger.warning(
+                "%s: attribute values must be a string, number or boolean; dropping %s",
+                context,
+                ", ".join(repr(k) for k in first_time),
+            )
+    kept = {k: v for k, v in attributes.items() if k not in dropped}
+    return kept or None
 
 
 # ---------------------------------------------------------------------------
@@ -470,7 +493,9 @@ def judge_context_attributes(
     """
     attrs: dict[str, Any] = {}
     if evaluator_description:
-        attrs[EVAL_EVALUATOR_DESCRIPTION_KEY] = evaluator_description
+        attrs[EVAL_EVALUATOR_DESCRIPTION_KEY] = _truncate(
+            str(evaluator_description), EVALUATOR_DESCRIPTION_MAX_CHARS
+        )
     if judge_model:
         attrs[JUDGE_MODEL_KEY] = judge_model
     if judge_prompt_name:
@@ -604,8 +629,8 @@ def span_context_for(trace_id: str, span_id: str) -> Context | None:
 
     Returns ``None`` if either id fails to parse.
     """
-    trace_id_int = parse_hex(trace_id)
-    span_id_int = parse_hex(span_id)
+    trace_id_int = parse_hex(trace_id, TRACE_ID_DIGITS)
+    span_id_int = parse_hex(span_id, SPAN_ID_DIGITS)
     if not trace_id_int or not span_id_int:
         return None
     sc = SpanContext(
@@ -639,14 +664,23 @@ def _resolve_target(
     """
     if not trace_id:
         if span_id:
-            logger.warning("score(): span_id given without trace_id; ignoring both ids")
+            if first_warnings("score-span-id-without-trace-id", ["score"]):
+                logger.warning(
+                    "score(): span_id given without trace_id; ignoring both ids "
+                    "(logged once per process)"
+                )
             return _no_span_context(), False, None
         active = trace.get_current_span().get_span_context()
         return None, active.is_valid, None
 
     trace_id_int = parse_hex(trace_id)
     if not trace_id_int:
-        logger.warning("score(): invalid trace_id '%s', emitting without trace context", trace_id)
+        if first_warnings("score-invalid-id", ["trace_id"]):
+            logger.warning(
+                "score(): invalid trace_id '%s' (1 to 32 hex digits), emitting without trace "
+                "context (logged once per process)",
+                trace_id,
+            )
         return _no_span_context(), False, None
     normalized_trace_id = format(trace_id_int, "032x")
 
@@ -654,9 +688,12 @@ def _resolve_target(
         ctx = span_context_for(trace_id, span_id)
         if ctx is not None:
             return ctx, True, None
-        logger.warning(
-            "score(): invalid span_id '%s', recording a trace-level result instead", span_id
-        )
+        if first_warnings("score-invalid-id", ["span_id"]):
+            logger.warning(
+                "score(): invalid span_id '%s' (1 to 16 hex digits), recording a trace-level "
+                "result instead (logged once per process)",
+                span_id,
+            )
 
     # Trace-level: never invent a span id. The record's own trace id is the
     # target trace and its span id stays empty.

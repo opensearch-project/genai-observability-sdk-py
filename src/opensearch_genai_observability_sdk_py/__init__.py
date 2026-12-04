@@ -15,12 +15,14 @@ emitted as ``gen_ai.evaluation.result`` OTel log events.
 
 from opensearch_genai_observability_sdk_py.benchmark import (
     Benchmark,
+    BenchmarkCase,
     BenchmarkResult,
     BenchmarkSummary,
     EvalScore,
     ScorerSpec,
     ScoreSummary,
     TestCaseResult,
+    aevaluate,
     evaluate,
     scorer,
 )
@@ -30,8 +32,14 @@ from opensearch_genai_observability_sdk_py.exporters import (
     AWSSigV4OTLPLogExporter,
 )
 from opensearch_genai_observability_sdk_py.observe import Op, observe
+from opensearch_genai_observability_sdk_py.propagate import propagate_attributes
 from opensearch_genai_observability_sdk_py.register import register
-from opensearch_genai_observability_sdk_py.retrieval import OpenSearchTraceRetriever
+from opensearch_genai_observability_sdk_py.retrieval import (
+    AwsSigV4Auth,
+    OpenSearchTraceRetriever,
+    SessionPage,
+    TracePage,
+)
 from opensearch_genai_observability_sdk_py.score import score
 
 __all__ = [
@@ -42,11 +50,14 @@ __all__ = [
     "Op",
     "enrich",
     "mark_agent_root",
+    "propagate_attributes",
     # Scoring
     "score",
     # Benchmarks
     "Benchmark",
+    "BenchmarkCase",
     "evaluate",
+    "aevaluate",
     "EvalScore",
     "scorer",
     "ScorerSpec",
@@ -56,6 +67,9 @@ __all__ = [
     "TestCaseResult",
     # Retrieval
     "OpenSearchTraceRetriever",
+    "AwsSigV4Auth",
+    "TracePage",
+    "SessionPage",
     # Exporters
     "AWSSigV4OTLPExporter",
     "AWSSigV4OTLPLogExporter",

@@ -35,7 +35,7 @@ class TestEnrichInDecorator:
         assert span.attributes["gen_ai.request.model"] == "gpt-4.1"
         assert span.attributes["gen_ai.provider.name"] == "openai"
 
-    def test_token_usage(self, exporter):
+    def test_ut_trc_012_token_usage(self, exporter):
         @observe(name="agent", op=Op.INVOKE_AGENT)
         def fn():
             enrich(input_tokens=1500, output_tokens=200, total_tokens=1700)
@@ -47,7 +47,7 @@ class TestEnrichInDecorator:
         assert span.attributes["gen_ai.usage.output_tokens"] == 200
         assert span.attributes["gen_ai.usage.total_tokens"] == 1700
 
-    def test_response_metadata(self, exporter):
+    def test_ut_trc_030_response_metadata(self, exporter):
         @observe(name="agent", op=Op.INVOKE_AGENT)
         def fn():
             enrich(response_id="chatcmpl-123", finish_reason="stop")
@@ -69,7 +69,7 @@ class TestEnrichInDecorator:
         assert span.attributes["gen_ai.request.temperature"] == 0.7
         assert span.attributes["gen_ai.request.max_tokens"] == 1024
 
-    def test_session_and_agent_id(self, exporter):
+    def test_ut_trc_031_session_and_agent_id(self, exporter):
         @observe(name="agent", op=Op.INVOKE_AGENT)
         def fn():
             enrich(session_id="conv-001", agent_id="agent-001", agent_description="A helpful agent")
@@ -81,7 +81,7 @@ class TestEnrichInDecorator:
         assert span.attributes["gen_ai.agent.id"] == "agent-001"
         assert span.attributes["gen_ai.agent.description"] == "A helpful agent"
 
-    def test_tool_definitions(self, exporter):
+    def test_ut_trc_032_tool_definitions(self, exporter):
         tools = [
             {"type": "function", "function": {"name": "search", "description": "Search the web"}}
         ]
@@ -120,7 +120,7 @@ class TestEnrichInDecorator:
         assert json.loads(span.attributes["gen_ai.input.messages"]) == input_msgs
         assert json.loads(span.attributes["gen_ai.output.messages"]) == output_msgs
 
-    def test_extra_kwargs(self, exporter):
+    def test_ut_trc_033_extra_kwargs(self, exporter):
         @observe(name="agent", op=Op.INVOKE_AGENT)
         def fn():
             enrich(model="gpt-4.1", destination="Paris", customer_tier="premium")
@@ -132,7 +132,7 @@ class TestEnrichInDecorator:
         assert span.attributes["destination"] == "Paris"
         assert span.attributes["customer_tier"] == "premium"
 
-    def test_none_values_are_skipped(self, exporter):
+    def test_ut_trc_013_none_values_are_skipped(self, exporter):
         @observe(name="agent", op=Op.INVOKE_AGENT)
         def fn():
             enrich(model="gpt-4.1", provider=None, input_tokens=None)
@@ -180,7 +180,7 @@ class TestEnrichInContextManager:
 
 
 class TestEnrichNoSpan:
-    def test_enrich_without_span_does_not_crash(self, exporter):
+    def test_ut_trc_014_enrich_without_span_does_not_crash(self, exporter):
         # No active span — enrich should silently no-op
         enrich(model="gpt-4.1", input_tokens=100)
         spans = exporter.get_finished_spans()
@@ -193,7 +193,7 @@ class TestEnrichNoSpan:
 
 
 class TestMarkAgentRoot:
-    def test_marks_the_current_span(self, exporter):
+    def test_ut_trc_015_marks_the_current_span(self, exporter):
         @observe(name="planner", op=Op.INVOKE_AGENT)
         def fn():
             mark_agent_root()
@@ -207,6 +207,27 @@ class TestMarkAgentRoot:
         assert spans["invoke_agent planner"].attributes[AGENT_ROOT_ATTRIBUTE] is True
         assert AGENT_ROOT_ATTRIBUTE not in spans["chat chat"].attributes
 
-    def test_without_span_does_not_crash(self, exporter):
+    def test_ut_trc_034_without_span_does_not_crash(self, exporter):
         mark_agent_root()
         assert exporter.get_finished_spans() == ()
+
+
+class TestEnrichUnserializable:
+    """Values json.dumps cannot encode are skipped, never raised."""
+
+    def test_circular_values_are_skipped(self, exporter):
+        loop: list = []
+        loop.append(loop)
+        with observe("llm", op=Op.CHAT):
+            enrich(tool_definitions=loop, input_messages=loop, output_messages=loop)
+        attrs = exporter.get_finished_spans()[0].attributes
+        assert "gen_ai.tool.definitions" not in attrs
+        assert "gen_ai.input.messages" not in attrs
+        assert "gen_ai.output.messages" not in attrs
+
+    def test_extra_none_is_not_set(self, exporter):
+        with observe("llm", op=Op.CHAT):
+            enrich(**{"custom.kept": "v", "custom.dropped": None})
+        attrs = exporter.get_finished_spans()[0].attributes
+        assert attrs["custom.kept"] == "v"
+        assert "custom.dropped" not in attrs

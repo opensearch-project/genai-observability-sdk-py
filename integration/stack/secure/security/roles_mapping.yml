@@ -1,0 +1,15 @@
+# TEST ONLY. Role mappings for the opensearch-secure integration test node.
+#   it-reader (basic), it-jwt or any JWT with roles ["sdkts-it-reader"], it-client (mTLS CN)
+_meta:
+  type: "rolesmapping"
+  config_version: 2
+
+all_access:
+  reserved: false
+  backend_roles: ["admin"]
+  users: ["admin"]
+
+sdkts_it_reader:
+  reserved: false
+  backend_roles: ["sdkts-it-reader"]
+  users: ["it-reader", "it-jwt", "it-client"]

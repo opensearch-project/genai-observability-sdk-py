@@ -1,0 +1,58 @@
+# TEST ONLY. Security plugin authc config for the opensearch-secure integration test node.
+# The JWT signing key below is a throwaway test value committed on purpose; never real credentials.
+#
+# Authc domains, tried in order:
+#   0 clientcert  TLS client certificate; username = cert CN (it-client)
+#   1 jwt         Authorization: Bearer <HS256 JWT>; username = "sub", backend roles = "roles"
+#   2 basic       HTTP basic against internal_users.yml
+_meta:
+  type: "config"
+  config_version: 2
+
+config:
+  dynamic:
+    http:
+      anonymous_auth_enabled: false
+      xff:
+        enabled: false
+    authc:
+      clientcert_auth_domain:
+        description: "TEST ONLY: authenticate via TLS client certificate CN"
+        http_enabled: true
+        transport_enabled: false
+        order: 0
+        http_authenticator:
+          type: clientcert
+          challenge: false
+          config:
+            username_attribute: cn
+        authentication_backend:
+          type: noop
+      jwt_auth_domain:
+        description: "TEST ONLY: authenticate via HS256 JWT bearer token"
+        http_enabled: true
+        transport_enabled: false
+        order: 1
+        http_authenticator:
+          type: jwt
+          challenge: false
+          config:
+            # base64 of the UTF-8 HMAC secret "sdkts-it-TEST-ONLY-hs256-signing-key-not-a-secret-0001"
+            signing_key: "c2RrdHMtaXQtVEVTVC1PTkxZLWhzMjU2LXNpZ25pbmcta2V5LW5vdC1hLXNlY3JldC0wMDAx"
+            jwt_header: "Authorization"
+            subject_key: sub
+            roles_key: roles
+            # exp/nbf are always enforced; no extra skew so an expired token fails right away.
+            jwt_clock_skew_tolerance_seconds: 0
+        authentication_backend:
+          type: noop
+      basic_internal_auth_domain:
+        description: "TEST ONLY: authenticate via HTTP basic against the internal user database"
+        http_enabled: true
+        transport_enabled: true
+        order: 2
+        http_authenticator:
+          type: basic
+          challenge: true
+        authentication_backend:
+          type: intern

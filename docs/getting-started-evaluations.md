@@ -213,15 +213,14 @@ retriever = OpenSearchTraceRetriever(
 )
 
 since = datetime.now(timezone.utc) - timedelta(minutes=60)  # time window
+# This agent's online runs only: offline eval cases (test.suite.run.id) and the judge's
+# own chat traces are left out on the server, before max_results
 roots = retriever.list_root_spans(
-    services=["observability-assistant-py"], since=since, max_results=500
+    services=["observability-assistant-py"],
+    agent_name=AGENT_NAME,
+    from_time=since,
+    max_results=50,
 )
-# This agent's online runs only: not the judge's chat traces, not offline eval cases
-roots = [
-    r
-    for r in roots
-    if r.agent_name == AGENT_NAME and "test.suite.run.id" not in r.raw.get("attributes", {})
-]
 done = retriever.find_evaluated_trace_ids(
     [r.trace_id for r in roots],
     evaluator="answer_quality_judge",  # this job's own results
@@ -253,7 +252,7 @@ for root in roots:
     )
 ```
 
-- `list_root_spans()` returns one agent root per trace: the trace root when it is an agent span (`invoke_agent` or `create_agent`), else the earliest span marked `derived.gen_ai.is_root`, for example the agent span below an HTTP handler. A judge's own `chat` trace is not listed, so the job never judges its own judge calls. If it returns nothing, mark the agent's span with `mark_agent_root()` or trace it with `@observe(op=Op.INVOKE_AGENT)`. Its `agent_name` and `agent_version` come from the span; pass both to `score()`, or the results are grouped under "(no version)" on the agent page.
+- `list_root_spans()` returns one agent root per trace: the trace root when it is an agent span (`invoke_agent`, `invoke_workflow` or `create_agent`), else the earliest span marked `derived.gen_ai.is_root` that is an agent operation or has none, for example the agent span below an HTTP handler. A judge's own `chat` trace is not listed, even though Data Prepper marks it, so the job never judges its own judge calls. `agent_name=` keeps one agent's roots and `exclude_test_runs=True` (the default) leaves out the agent runs of `evaluate()` and `Benchmark.case()`; both run on the server, so offline runs in the same service never push real traffic out of the page. The retriever reads with PPL (`POST /_plugins/_ppl`) by default, like the Evaluations pages; on a cluster without the SQL plugin, create it with `query_language="dsl"`. If it returns nothing, mark the agent's span with `mark_agent_root()` or trace it with `@observe(op=Op.INVOKE_AGENT)`. Its `agent_name` and `agent_version` come from the span; pass both to `score()`, or the results are grouped under "(no version)" on the agent page.
 
 - Run it on a schedule: cron, a loop (the example's `online_eval.py --interval 300`), or a scheduled function.
 - Pair the judge with a cheap deterministic check, for example "every service the answer names exists". It costs nothing and catches what the judge misses.
@@ -380,7 +379,8 @@ def _fetch_spans(trace_id, timeout_s):
     trace.get_tracer_provider().force_flush()  # export the agent's spans now
     spans, seen, deadline = [], -1, time.monotonic() + timeout_s
     while time.monotonic() < deadline:
-        spans = [s for t in retriever.get_traces(trace_id).traces for s in t.spans]
+        found = retriever.get_trace(trace_id)
+        spans = found.spans if found else []
         if spans and len(spans) == seen:
             break
         seen = len(spans)

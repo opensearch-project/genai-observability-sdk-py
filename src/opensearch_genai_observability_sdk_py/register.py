@@ -120,11 +120,15 @@ otherwise a warning is logged and evaluation events are not exported.
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
-from dataclasses import dataclass
+import threading
+import weakref
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from importlib.metadata import entry_points
-from typing import Any, Literal
+from typing import Any, Literal, ParamSpec, TypeVar
 from urllib.parse import urlparse
 
 from opentelemetry import _logs, trace
@@ -139,12 +143,83 @@ from opentelemetry.sdk.trace.export import (
     SpanProcessor,
 )
 
-from opensearch_genai_observability_sdk_py._internal import set_agent_defaults
+from opensearch_genai_observability_sdk_py._internal import (
+    first_warnings,
+    merged_otlp_headers,
+    set_agent_defaults,
+)
+from opensearch_genai_observability_sdk_py.propagate import propagation_processor
 
 logger = logging.getLogger(__name__)
 
+#: Logged once per process when register() is called again for the globals.
+SECOND_REGISTER_MESSAGE = (
+    "register() was already called; the first setup stays active. Python cannot replace the "
+    "global provider; use set_global=False for a new pipeline or restart the process."
+)
+
+
+#: Logged on every global register() after the first provider was shut down.
+SHUT_DOWN_REGISTER_MESSAGE = (
+    "register() was already called and its provider was shut down: the returned provider "
+    "exports nothing. Python cannot replace the global provider; use set_global=False for a "
+    "new pipeline or restart the process."
+)
+
+
+@dataclass
+class _FirstSetup:
+    """The global setup of the first global register()."""
+
+    provider: weakref.ref[TracerProvider]
+    shut_down: bool = False
+
+
+class _FirstSetupLifecycle(SpanProcessor):
+    """Records that the first global provider was shut down."""
+
+    def __init__(self, setup: _FirstSetup) -> None:
+        self._setup = setup
+
+    def shutdown(self) -> None:
+        self._setup.shut_down = True
+
+    def force_flush(self, timeout_millis: int = 30000) -> bool:
+        return True
+
+
+#: Logged once per process for a set_global=False register() given its own logs destination.
+SIDE_LOGS_UNUSED_MESSAGE = (
+    "register(set_global=False): log_exporter / logs_endpoint are not used while another "
+    "register() pipeline is set up: score() and evaluate() results go to that pipeline's logs."
+)
+#: The same, when there is no global LoggerProvider: the results are not exported.
+SIDE_LOGS_NOWHERE_MESSAGE = (
+    "register(set_global=False): log_exporter / logs_endpoint are not used: score() and "
+    "evaluate() results go to the global LoggerProvider, and none is set up. Call register() "
+    "with set_global=True (once) to export them."
+)
+
+# The first global register()'s setup. Its provider is a weak reference,
+# compared with the live global: once the globals are reset (or the provider
+# is gone), the next register() is a first one again.
+_first_global: _FirstSetup | None = None
+
+
+def _active_first_global() -> TracerProvider | None:
+    """The first global register()'s provider, while it is the global one (also after its
+    shutdown(): OpenTelemetry Python cannot replace a global provider)."""
+    setup = _first_global
+    if setup is None:
+        return None
+    first = setup.provider()
+    return first if first is not None and trace.get_tracer_provider() is first else None
+
+
 # OTel standard OTLP/HTTP base (a local OTel Collector): /v1/traces, /v1/logs.
 DEFAULT_BASE_ENDPOINT = "http://localhost:4318"
+# The OTel default for OTLP/gRPC.
+DEFAULT_GRPC_ENDPOINT = "http://localhost:4317"
 DEFAULT_ENDPOINT = DEFAULT_BASE_ENDPOINT + "/v1/traces"
 DEFAULT_LOGS_ENDPOINT = DEFAULT_BASE_ENDPOINT + "/v1/logs"
 
@@ -171,8 +246,31 @@ class _SignalTarget:
     # False if it is the default base.
     configured: bool
     compression: str = "none"  # "none" or "gzip"
+    # Seconds per export; None leaves it to the exporter (the OTel env vars, else 10).
+    timeout: float | None = None
+
+    def exporter_options(self) -> dict[str, Any]:
+        return {} if self.timeout is None else {"timeout": self.timeout}
 
 
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+# register() runs one call at a time: two threads setting up at once would both
+# pass the first-setup check, and both activate the same instrumentors.
+_register_lock = threading.RLock()
+
+
+def _serialized(fn: Callable[_P, _R]) -> Callable[_P, _R]:
+    @functools.wraps(fn)
+    def run(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with _register_lock:
+            return fn(*args, **kwargs)
+
+    return run
+
+
+@_serialized
 def register(
     *,
     endpoint: str | None = None,
@@ -180,6 +278,7 @@ def register(
     logs_endpoint: str | None = None,
     protocol: Literal["http", "grpc"] | None = None,
     compression: Literal["none", "gzip"] | None = None,
+    timeout: float | None = None,
     project_name: str | None = None,
     service_name: str | None = None,
     service_version: str | None = None,
@@ -193,6 +292,7 @@ def register(
     log_exporter: Any | None = None,
     agent_name: str | None = None,
     agent_version: str | None = None,
+    baggage_key_predicate: Callable[[str], bool] | None = None,
 ) -> TracerProvider:
     """Configure the OTel tracing and evaluation-logs pipeline for OpenSearch.
 
@@ -248,8 +348,8 @@ def register(
             ``ValueError``. With SigV4 the signature covers the compressed
             body.
         project_name: Project/service name attached to all spans.
-            Defaults to ``OTEL_SERVICE_NAME`` or ``OPENSEARCH_PROJECT``
-            env var, or ``"default"``.
+            Defaults to ``OTEL_SERVICE_NAME``, then ``OPENSEARCH_PROJECT``,
+            then the OTel default ``"unknown_service"``.
         service_name: Alias for ``project_name``.
         service_version: Version string for the service (e.g. ``"1.0.0"``).
             Sets the ``service.version`` resource attribute. When omitted,
@@ -263,10 +363,30 @@ def register(
         exporter: Custom traces ``SpanExporter``, used as-is. The traces
             endpoint, protocol, headers and ``sigv4`` do not apply to it.
         set_global: Set as the global ``TracerProvider`` (default: ``True``).
+            A second global register(), while the first one's provider is
+            the global one (also after its ``shutdown()``: OpenTelemetry
+            Python cannot replace a global provider), builds nothing: it logs
+            one warning per process and returns that first provider
+            unchanged. Pass ``set_global=False`` for a new pipeline, or
+            restart the process.
+        timeout: Seconds per export for the exporters register() builds.
+            When omitted, the exporters read ``OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT``,
+            then ``OTEL_EXPORTER_OTLP_TIMEOUT``, else use 10 seconds.
+        baggage_key_predicate: Copy incoming W3C baggage entries onto every
+            span, for the keys this accepts (OTel's BaggageSpanProcessor
+            predicate, Strands Agents' ``baggage_key_predicate``). Off by
+            default: any caller can set baggage, so trust only keys you
+            expect from your own services, for example the ones a caller's
+            ``propagate_attributes(..., as_baggage=True)`` writes:
+            ``lambda key: key in (SESSION_ID_KEY, USER_ID_KEY,
+            "gen_ai.agent.version")``. The attributes of a
+            ``propagate_attributes()`` scope in this process are always
+            stamped. A key a span already has keeps its value.
         headers: Additional headers for the OTLP exporters register() builds
             (both signals). Over gRPC they are sent as metadata with the names
-            lowercased. When omitted, the exporters read
-            ``OTEL_EXPORTER_OTLP_HEADERS``.
+            lowercased. Merged per key over ``OTEL_EXPORTER_OTLP_HEADERS``,
+            then ``OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS``: code wins, a blank key
+            is skipped.
         sigv4: Sign the exporters register() builds with AWS SigV4.
             ``True`` uses service ``"osis"`` and the botocore region; a dict
             may set ``"service"`` (``"osis"`` or ``"es"``) and ``"region"``.
@@ -288,7 +408,8 @@ def register(
             version.
 
     Returns:
-        The configured ``TracerProvider``. Its ``force_flush()`` and
+        The configured ``TracerProvider`` (on a second global call, the first
+        one's). Its ``force_flush()`` and
         ``shutdown()`` also flush and shut down the logs pipeline that
         ``register()`` created.
 
@@ -319,7 +440,11 @@ def register(
             sigv4={"service": "osis", "region": "us-east-1"},
         )
     """
-    set_agent_defaults(agent_name, agent_version)
+    global _first_global
+    if timeout is not None and (
+        isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout <= 0
+    ):
+        raise ValueError(f"timeout must be a number of seconds greater than 0; got {timeout!r}")
     if endpoint:
         _check_base(endpoint, "endpoint=")
     _check_signal_pair(
@@ -332,11 +457,35 @@ def register(
     if compression is not None:
         _normalize_compression(compression, "compression=")
 
+    if set_global:
+        first = _active_first_global()
+        if first is not None:
+            # A second call is checked like a first one: a configuration error raises.
+            if exporter is None:
+                target = _resolve_signal("traces", traces_endpoint, endpoint, protocol, compression)
+                if sigv4_opts is not None:
+                    _require_http_for_sigv4(target, "traces")
+            if enable_logs and log_exporter is None:
+                target = _resolve_signal("logs", logs_endpoint, endpoint, protocol, compression)
+                if sigv4_opts is not None:
+                    _require_http_for_sigv4(target, "logs")
+            # The first setup stays: nothing new is built, exported or instrumented.
+            if _first_global is not None and _first_global.shut_down:
+                # A shut-down provider exports nothing: say so every time.
+                logger.warning(SHUT_DOWN_REGISTER_MESSAGE)
+            elif first_warnings("register", ["second-global-register"]):
+                logger.warning(SECOND_REGISTER_MESSAGE)
+            return first
+        # A side pipeline (set_global=False) leaves the process defaults alone.
+        set_agent_defaults(agent_name, agent_version)
+
     name = (
         service_name
         or project_name
         or os.environ.get("OTEL_SERVICE_NAME")
-        or os.environ.get("OPENSEARCH_PROJECT", "default")
+        or os.environ.get("OPENSEARCH_PROJECT")
+        # The OTel default service name.
+        or "unknown_service"
     )
 
     # Step 1: Create Resource (identity tag for all spans)
@@ -354,8 +503,9 @@ def register(
     traces_url = "custom exporter"
     if exporter is None:
         target = _resolve_signal("traces", traces_endpoint, endpoint, protocol, compression)
+        target = replace(target, timeout=timeout)
         traces_url = target.url
-        exporter = _create_exporter(target, headers, sigv4_opts)
+        exporter = _create_exporter(target, _signal_headers("traces", headers), sigv4_opts)
 
     # Step 4: Create Processor and wire up
     processor: SpanProcessor
@@ -364,10 +514,27 @@ def register(
     else:
         processor = SimpleSpanProcessor(exporter)
     provider.add_span_processor(processor)
+    # Copies the propagate_attributes() scope (and accepted baggage, opt-in) onto spans.
+    provider.add_span_processor(propagation_processor(baggage_key_predicate))
 
     # Step 5: Set as global provider
+    setup: _FirstSetup | None = None
     if set_global:
         trace.set_tracer_provider(provider)
+        if trace.get_tracer_provider() is provider:
+            setup = _FirstSetup(provider=weakref.ref(provider))
+            provider.add_span_processor(_FirstSetupLifecycle(setup))
+            _first_global = setup
+
+    # A side pipeline builds no logs pipeline: score() and evaluate() emit through
+    # the global LoggerProvider, so a log destination given to it is not used.
+    if not set_global and (log_exporter is not None or logs_endpoint):
+        if first_warnings("register", ["side-logs-unused"]):
+            logger.warning(
+                SIDE_LOGS_UNUSED_MESSAGE
+                if _global_logger_provider_is_set()
+                else SIDE_LOGS_NOWHERE_MESSAGE
+            )
 
     # Step 6: Logs pipeline for evaluation events (score(), Benchmark, evaluate())
     if enable_logs and set_global:
@@ -380,6 +547,7 @@ def register(
             logs_endpoint=logs_endpoint,
             protocol=protocol,
             compression=compression,
+            timeout=timeout,
             headers=headers,
             sigv4=sigv4_opts,
             log_exporter=log_exporter,
@@ -477,7 +645,9 @@ def _resolve_compression(signal: Signal, compression: str | None) -> str:
     ):
         value = os.environ.get(var)
         if value:
-            return _normalize_compression(value, var)
+            if value.strip().lower() in _COMPRESSIONS:
+                return value.strip().lower()
+            _warn_bad_env(var, value, "'none', 'gzip'")
     return "none"
 
 
@@ -493,11 +663,31 @@ def _grpc_compression(compression: str) -> Any:
     return grpc.Compression.Gzip if compression == "gzip" else grpc.Compression.NoCompression
 
 
+def _warn_bad_env(var: str, value: str, supported: str) -> None:
+    """An invalid OTel env value is ignored, with one warning per variable and value."""
+    if first_warnings("bad-otel-env", [(var, value)]):
+        logger.warning("Ignoring %s=%r: supported values are %s.", var, value, supported)
+
+
 def _env_protocol(signal: Signal) -> str | None:
-    """The protocol env var for one signal, if set."""
-    return os.environ.get(f"OTEL_EXPORTER_OTLP_{signal.upper()}_PROTOCOL") or os.environ.get(
-        "OTEL_EXPORTER_OTLP_PROTOCOL"
-    )
+    """The protocol env var for one signal, if set to a supported value.
+
+    An unsupported value warns once and is ignored (the next variable, then
+    the default, applies), as in the TypeScript SDK.
+    """
+    for var in (f"OTEL_EXPORTER_OTLP_{signal.upper()}_PROTOCOL", "OTEL_EXPORTER_OTLP_PROTOCOL"):
+        value = os.environ.get(var)
+        if not value:
+            continue
+        if value.strip().lower() in ("grpc", "http", "http/protobuf"):
+            return value
+        _warn_bad_env(var, value, "'http/protobuf', 'grpc'")
+    return None
+
+
+def _signal_headers(signal: Signal, headers: dict | None) -> dict | None:
+    """Headers for one signal (see ``merged_otlp_headers``)."""
+    return merged_otlp_headers(signal, headers)
 
 
 def _resolve_protocol(signal: Signal, url: str, protocol: str | None, from_code: bool) -> str:
@@ -548,6 +738,8 @@ def _resolve_signal(
         _check_base(base, "endpoint=" if from_code else "OTEL_EXPORTER_OTLP_ENDPOINT")
     resolved_base = base or DEFAULT_BASE_ENDPOINT
     resolved_protocol = _resolve_protocol(signal, resolved_base, protocol, from_code)
+    if not base and resolved_protocol == "grpc":
+        resolved_base = DEFAULT_GRPC_ENDPOINT
     if resolved_protocol == "grpc":
         url = resolved_base
     else:
@@ -596,6 +788,7 @@ def _setup_logs(
     headers: dict | None,
     sigv4: dict[str, str] | None,
     log_exporter: Any | None,
+    timeout: float | None = None,
 ) -> LoggerProvider | None:
     """Create and install the global LoggerProvider used for evaluation events."""
     if _global_logger_provider_is_set():
@@ -613,7 +806,8 @@ def _setup_logs(
                 "logs_endpoint= or endpoint=, or set OTEL_EXPORTER_OTLP_LOGS_ENDPOINT."
             )
             return None
-        log_exporter = _create_log_exporter(target, headers, sigv4)
+        target = replace(target, timeout=timeout)
+        log_exporter = _create_log_exporter(target, _signal_headers("logs", headers), sigv4)
         logger.info(
             "OpenSearch AI evaluation events: logs endpoint=%s%s",
             target.url,
@@ -665,6 +859,7 @@ def _create_log_exporter(
             endpoint=target.url,
             headers=headers,
             compression=_http_compression(target.compression),
+            **target.exporter_options(),
             **sigv4,
         )
 
@@ -679,12 +874,16 @@ def _create_log_exporter(
             insecure=insecure,
             headers=_grpc_headers(headers),
             compression=_grpc_compression(target.compression),
+            **target.exporter_options(),
         )
 
     from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
 
     return OTLPLogExporter(
-        endpoint=target.url, headers=headers, compression=_http_compression(target.compression)
+        endpoint=target.url,
+        headers=headers,
+        compression=_http_compression(target.compression),
+        **target.exporter_options(),
     )
 
 
@@ -758,26 +957,32 @@ def _create_exporter(
             endpoint=target.url,
             headers=headers,
             compression=_http_compression(target.compression),
+            **target.exporter_options(),
             **sigv4,
         )
         return signed
 
     if target.protocol == "grpc":
-        return _create_grpc_exporter(target.url, headers, target.compression)
+        return _create_grpc_exporter(
+            target.url, headers, target.compression, **target.exporter_options()
+        )
 
-    return _create_http_exporter(target.url, headers, target.compression)
+    return _create_http_exporter(
+        target.url, headers, target.compression, **target.exporter_options()
+    )
 
 
 def _create_http_exporter(
     endpoint: str,
     headers: dict | None,
     compression: str = "none",
+    **options: Any,
 ) -> SpanExporter:
     """Create a plain HTTP OTLP exporter."""
     from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 
     exporter: SpanExporter = OTLPSpanExporter(
-        endpoint=endpoint, headers=headers, compression=_http_compression(compression)
+        endpoint=endpoint, headers=headers, compression=_http_compression(compression), **options
     )
     return exporter
 
@@ -786,6 +991,7 @@ def _create_grpc_exporter(
     endpoint: str,
     headers: dict | None,
     compression: str = "none",
+    **options: Any,
 ) -> SpanExporter:
     """Create a gRPC OTLP exporter."""
     from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import (
@@ -801,6 +1007,7 @@ def _create_grpc_exporter(
         insecure=insecure,
         headers=_grpc_headers(headers),
         compression=_grpc_compression(compression),
+        **options,
     )
     return exporter
 
@@ -875,6 +1082,18 @@ def _instrument_one(instrumentor: Any, provider: TracerProvider) -> Any:
     return None
 
 
+def _disabled_instrumentations() -> list[str]:
+    """``OTEL_PYTHON_DISABLED_INSTRUMENTATIONS``, parsed as opentelemetry-instrumentation does.
+
+    Comma-separated entry-point names, each stripped of whitespace; ``*``
+    disables every instrumentor (``auto_instrumentation/_load.py:29, 71-85``,
+    variable defined in ``environment_variables.py:4``). OTel Python has no
+    enabled-list variable.
+    """
+    raw = os.environ.get("OTEL_PYTHON_DISABLED_INSTRUMENTATIONS", "")
+    return [name.strip() for name in raw.split(",")] if raw else []
+
+
 def _auto_instrument(provider: TracerProvider) -> None:
     """Discover and activate installed instrumentor packages.
 
@@ -882,11 +1101,16 @@ def _auto_instrument(provider: TracerProvider) -> None:
     from the OTel ecosystem are discovered automatically. An instrumentor is
     activated only when the library it instruments is installed: it is
     skipped when it cannot be imported (instrumentors import their library),
-    or when its own dependency check (``BaseInstrumentor``) fails. A library
-    that is not installed is skipped quietly (DEBUG); a library installed at
-    a version the instrumentor does not support is a WARNING naming the
-    library and the required version. Only instrumentors that really
-    activated are counted.
+    or when its own dependency check (``BaseInstrumentor``) fails. The log
+    levels follow opentelemetry-instrumentation's loader: a library that is
+    not installed is skipped at DEBUG; a library installed at a version the
+    instrumentor does not support is an ERROR naming the instrumentor, the
+    required version and the installed one; an instrumentor that fails to
+    import (other than a missing module) or to instrument is an ERROR with
+    the traceback, and is skipped: register() never raises for it (OTel's
+    loader re-raises an instrument() failure). Each error is logged once per
+    instrumentor per process. Only instrumentors that really activated are
+    counted.
 
     The instrumentor distribution's ``instruments`` extra is deliberately not
     used: it can name an umbrella package the instrumentor does not need
@@ -894,8 +1118,13 @@ def _auto_instrument(provider: TracerProvider) -> None:
     ``llama-index`` for one that patches ``llama-index-core``), which would
     skip it in normal LangGraph and LlamaIndex installs.
     """
+    disabled = _disabled_instrumentations()
+    if "*" in disabled:
+        logger.debug("OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=*: no library is instrumented")
+        return
     activated: list[str] = []
     skipped: list[str] = []
+    turned_off: list[str] = []  # by OTEL_PYTHON_DISABLED_INSTRUMENTATIONS
     seen_names = set()
 
     for group in _INSTRUMENTOR_GROUPS:
@@ -906,36 +1135,49 @@ def _auto_instrument(provider: TracerProvider) -> None:
             if ep.name in seen_names:
                 continue
             seen_names.add(ep.name)
+            if ep.name in disabled:
+                turned_off.append(ep.name)
+                logger.debug("Instrumentation skipped for library %s", ep.name)
+                continue
 
             try:
                 instrumentor = ep.load()()
-            except ImportError as exc:
-                # The instrumentor imports its library at load time.
+            except ModuleNotFoundError as exc:
+                # The instrumentor imports its library at load time: not installed.
                 skipped.append(ep.name)
-                logger.debug("Skipped instrumentor %s: library not importable (%s)", ep.name, exc)
+                logger.debug("Skipping instrumentation %s: %s", ep.name, exc.msg)
                 continue
-            except Exception as exc:
+            except ImportError:
                 skipped.append(ep.name)
-                logger.debug("Skipped instrumentor %s: %s", ep.name, exc)
+                if first_warnings("auto-instrument", [ep.name]):
+                    logger.exception("Importing of %s failed, skipping it", ep.name)
+                continue
+            except Exception:
+                skipped.append(ep.name)
+                if first_warnings("auto-instrument", [ep.name]):
+                    logger.exception("Instrumenting of %s failed", ep.name)
                 continue
 
             if getattr(instrumentor, "is_instrumented_by_opentelemetry", False) is True:
-                activated.append(ep.name)  # already active, e.g. register() called twice
+                # The first register() that instrumented it keeps it (or the app does).
+                activated.append(ep.name)
                 logger.debug("Already instrumented: %s", ep.name)
                 continue
             try:
                 conflict = _instrument_one(instrumentor, provider)
-            except Exception as exc:
+            except Exception:
+                # Logged, not raised: register() must not stop the application.
                 skipped.append(ep.name)
-                logger.debug("Skipped instrumentor %s: %s", ep.name, exc)
+                if first_warnings("auto-instrument", [ep.name]):
+                    logger.exception("Instrumenting of %s failed", ep.name)
                 continue
             if conflict:
                 skipped.append(ep.name)
                 version_conflict, reason = _describe_conflict(conflict)
-                if version_conflict:
-                    logger.warning("Skipped instrumentor %s: %s", ep.name, reason)
-                else:
+                if not version_conflict:
                     logger.debug("Skipped instrumentor %s: %s", ep.name, reason)
+                elif first_warnings("auto-instrument", [ep.name]):
+                    logger.error("Skipped instrumentor %s: %s", ep.name, reason)
                 continue
             # instrument() can return without activating (its own check said no).
             if getattr(instrumentor, "is_instrumented_by_opentelemetry", True) is False:
@@ -956,7 +1198,7 @@ def _auto_instrument(provider: TracerProvider) -> None:
             len(skipped),
             ", ".join(skipped),
         )
-    else:
+    elif not turned_off:
         logger.warning(
             "No instrumentor packages found. Install instrumentors to auto-trace "
             "LLM calls, e.g.: pip install opentelemetry-instrumentation-openai"

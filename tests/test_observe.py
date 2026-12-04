@@ -73,7 +73,7 @@ def kwargs_fn(*, key: str, value: int) -> dict:
 
 
 class TestDecoratorSync:
-    def test_invoke_agent_span(self, exporter):
+    def test_ut_trc_001_invoke_agent_span(self, exporter):
         result = sync_invoke_agent("test")
         assert result == "answer to test"
 
@@ -114,7 +114,7 @@ class TestDecoratorSync:
         assert span.name == "retrieval my_retrieval"
         assert span.attributes["gen_ai.operation.name"] == "retrieval"
 
-    def test_no_op_span(self, exporter):
+    def test_ut_trc_019_no_op_span(self, exporter):
         result = sync_no_op(5)
         assert result == 6
 
@@ -123,7 +123,7 @@ class TestDecoratorSync:
         assert span.name == "plain_fn"
         assert "gen_ai.operation.name" not in span.attributes
 
-    def test_bare_observe_without_parens(self, exporter):
+    def test_ut_trc_002_bare_observe_without_parens(self, exporter):
         result = bare_observe(5)
         assert result == 10
 
@@ -137,14 +137,14 @@ class TestDecoratorSync:
         spans = exporter.get_finished_spans()
         assert spans[0].name == "bare_observe"
 
-    def test_input_capture(self, exporter):
+    def test_ut_trc_003_input_capture(self, exporter):
         sync_invoke_agent("test query")
         spans = exporter.get_finished_spans()
         span = spans[0]
         captured = json.loads(span.attributes["gen_ai.input.messages"])
         assert captured == {"query": "test query"}
 
-    def test_tool_input_uses_call_arguments(self, exporter):
+    def test_ut_trc_020_tool_input_uses_call_arguments(self, exporter):
         sync_execute_tool(3, 4)
         spans = exporter.get_finished_spans()
         span = spans[0]
@@ -172,7 +172,7 @@ class TestDecoratorSync:
         captured = json.loads(span.attributes["gen_ai.input.messages"])
         assert captured == {"key": "x", "value": 99}
 
-    def test_error_sets_span_status(self, exporter):
+    def test_ut_trc_004_error_sets_span_status(self, exporter):
         with pytest.raises(ValueError, match="something went wrong"):
             sync_error_fn()
 
@@ -193,7 +193,7 @@ class TestDecoratorSync:
 
 
 class TestParentChild:
-    def test_nested_spans(self, exporter):
+    def test_ut_trc_025_nested_spans(self, exporter):
         result = parent_fn()
         assert result == "HELLO"
 
@@ -296,7 +296,7 @@ class TestGenerators:
         assert span.name == "execute_tool gen_tool"
         assert span.attributes["gen_ai.operation.name"] == "execute_tool"
 
-    def test_sync_generator_output(self, exporter):
+    def test_ut_trc_005_sync_generator_output(self, exporter):
         items = list(generator_fn(3))
         assert items == [0, 1, 2]
         span = exporter.get_finished_spans()[0]
@@ -313,7 +313,7 @@ class TestGenerators:
         span = spans[0]
         assert span.name == "execute_tool async_gen_tool"
 
-    def test_sync_generator_error(self, exporter):
+    def test_ut_trc_023_sync_generator_error(self, exporter):
         gen = generator_error_fn()
         assert next(gen) == 1
         with pytest.raises(ValueError, match="gen error"):
@@ -342,7 +342,7 @@ class TestGenerators:
 
 
 class TestContextManager:
-    def test_basic_context_manager(self, exporter):
+    def test_ut_trc_027_basic_context_manager(self, exporter):
         with observe("my_block", op=Op.INVOKE_AGENT) as span:
             span.set_attribute("custom", "value")
 
@@ -362,7 +362,7 @@ class TestContextManager:
         assert span.name == "plain_block"
         assert "gen_ai.operation.name" not in span.attributes
 
-    def test_context_manager_error(self, exporter):
+    def test_ut_trc_006_context_manager_error(self, exporter):
         with pytest.raises(ValueError, match="ctx error"):
             with observe("error_block", op=Op.CHAT):
                 raise ValueError("ctx error")
@@ -401,7 +401,7 @@ class TestContextManager:
 
 
 class TestOpConstants:
-    def test_well_known_values(self):
+    def test_ut_trc_016_well_known_values(self):
         assert Op.CHAT == "chat"
         assert Op.CREATE_AGENT == "create_agent"
         assert Op.INVOKE_AGENT == "invoke_agent"
@@ -437,7 +437,7 @@ class TestFunctoolsWraps:
 
 
 class TestEdgeCases:
-    def test_none_return_no_output_attribute(self, exporter):
+    def test_ut_trc_026_none_return_no_output_attribute(self, exporter):
         @observe(name="none_return", op=Op.INVOKE_AGENT)
         def returns_none():
             return None
@@ -469,7 +469,7 @@ class TestEdgeCases:
         assert len(captured) <= 10_100
         assert "truncated" in captured
 
-    def test_large_output_is_truncated(self, exporter):
+    def test_ut_trc_007_large_output_is_truncated(self, exporter):
         @observe(name="big_output", op=Op.INVOKE_AGENT)
         def big_output_fn() -> str:
             return "y" * 20_000
@@ -493,7 +493,7 @@ class TestEdgeCases:
         spans = exporter.get_finished_spans()
         assert len(spans) == 1
 
-    def test_non_serializable_output_does_not_crash(self, exporter):
+    def test_ut_trc_008_non_serializable_output_does_not_crash(self, exporter):
         @observe(name="non_serial_out", op=Op.INVOKE_AGENT)
         def returns_weird():
             class Weird:
@@ -505,7 +505,7 @@ class TestEdgeCases:
         spans = exporter.get_finished_spans()
         assert len(spans) == 1
 
-    def test_span_kind_override(self, exporter):
+    def test_ut_trc_021_span_kind_override(self, exporter):
         @observe(name="remote_agent", op=Op.INVOKE_AGENT, kind=SpanKind.CLIENT)
         def remote_call():
             return "ok"
@@ -522,7 +522,7 @@ class TestEdgeCases:
 
 
 class TestNameFrom:
-    def test_name_from_parameter(self, exporter):
+    def test_ut_trc_009_name_from_parameter(self, exporter):
         @observe(op=Op.EXECUTE_TOOL, name_from="tool_name")
         def run_tool(tool_name: str, args: dict) -> str:
             return "result"
@@ -551,7 +551,7 @@ class TestNameFrom:
         span = exporter.get_finished_spans()[0]
         assert span.name == "execute_tool dispatcher"
 
-    def test_name_from_none_value_uses_static_name(self, exporter):
+    def test_ut_trc_010_name_from_none_value_uses_static_name(self, exporter):
         @observe(name="dispatcher", op=Op.EXECUTE_TOOL, name_from="tool_name")
         def run_tool(tool_name: str = None) -> str:
             return "result"
@@ -609,7 +609,7 @@ class TestAgentNameOnlyForAgentOps:
         "op",
         [Op.CHAT, Op.RETRIEVAL, Op.EMBEDDINGS, Op.GENERATE_CONTENT, Op.TEXT_COMPLETION],
     )
-    def test_non_agent_ops_do_not(self, exporter, op):
+    def test_ut_trc_011_non_agent_ops_do_not(self, exporter, op):
         with observe("judge", op=op):
             pass
         attrs = exporter.get_finished_spans()[0].attributes
@@ -637,3 +637,89 @@ class TestAgentNameOnlyForAgentOps:
             enrich(**{"gen_ai.agent.name": "judge_agent"})
         attrs = exporter.get_finished_spans()[0].attributes
         assert attrs["gen_ai.agent.name"] == "judge_agent"
+
+
+class TestObserveEdges:
+    """Defensive paths in observe() that ordinary use does not reach."""
+
+    def test_exit_without_enter_is_a_no_op(self):
+        obs = observe("x")
+        obs.__exit__(None, None, None)
+
+    def test_exit_without_context_manager_still_ends_span(self, exporter):
+        obs = observe("x")
+        span = obs.__enter__()
+        obs._ctx_manager.__exit__(None, None, None)
+        obs._ctx_manager = None
+        obs.__exit__(None, None, None)
+        assert not span.is_recording()
+
+    def test_name_from_with_unbindable_args_keeps_static_name(self, exporter):
+        @observe("static", name_from="who")
+        def fn(who):
+            return who
+
+        with pytest.raises(TypeError):
+            fn(1, 2)
+        assert exporter.get_finished_spans()[0].name.endswith("static")
+
+    def test_ut_trc_029_unbindable_args_are_recorded_raw(self, exporter):
+        import inspect
+
+        from opensearch_genai_observability_sdk_py.observe import _set_input
+
+        class Span:
+            attrs: dict = {}
+
+            def set_attribute(self, k, v):
+                self.attrs[k] = v
+
+        span = Span()
+        _set_input(span, None, inspect.signature(lambda a: a), (1, 2), {})
+        assert json.loads(span.attrs["gen_ai.input.messages"]) == {"args": [1, 2], "kwargs": {}}
+
+    def test_input_and_output_errors_never_raise(self):
+        import inspect
+
+        from opensearch_genai_observability_sdk_py.observe import _set_input, _set_output
+
+        class Broken:
+            attributes = None
+
+            def set_attribute(self, k, v):
+                raise RuntimeError("span closed")
+
+        _set_input(Broken(), None, inspect.signature(lambda a: a), (1,), {})
+        _set_output(Broken(), None, {"x": 1})
+
+
+def test_ut_trc_036_a_function_without_a_name_or_an_empty_name_is_anonymous(exporter):
+    import functools
+
+    observe()(lambda: "inline")()
+    observe(name="")(lambda: "empty")()
+    observe(name="", op=Op.EXECUTE_TOOL)(lambda: "tool")()
+
+    def lookup() -> str:
+        return "named"
+
+    observe(name="")(lookup)()
+    observe()(functools.partial(lookup))()  # a partial takes its function's name
+
+    class Handler:
+        def __call__(self) -> str:
+            return "object"
+
+    observe()(Handler())()  # an instance has no name of its own
+    with observe():
+        pass
+    names = [s.name for s in exporter.get_finished_spans()]
+    assert names == [
+        "anonymous",
+        "anonymous",
+        "execute_tool anonymous",
+        "test_ut_trc_036_a_function_without_a_name_or_an_empty_name_is_anonymous.<locals>.lookup",
+        "test_ut_trc_036_a_function_without_a_name_or_an_empty_name_is_anonymous.<locals>.lookup",
+        "anonymous",
+        "anonymous",
+    ]

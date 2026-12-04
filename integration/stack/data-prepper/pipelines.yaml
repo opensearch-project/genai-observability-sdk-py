@@ -1,0 +1,86 @@
+# Data Prepper pipelines for the integration tests.
+#
+# The same routing as opensearch-project/observability-stack
+# (docker-compose/data-prepper/pipelines.template.yaml), without the service
+# map and metrics branches: gen_ai.evaluation.result log events go only to
+# the evaluation alias, other logs to logs-otel-v1*, and spans to
+# otel-v1-apm-span-* through otel_traces (which marks agent roots with
+# derived.gen_ai.is_root).
+
+otlp-pipeline:
+  delay: 10
+  source:
+    otlp:
+      port: 21890
+      ssl: false
+  route:
+    - logs: "getEventType() == \"LOG\" and /eventName != \"gen_ai.evaluation.result\""
+    - evaluations: "getEventType() == \"LOG\" and /eventName == \"gen_ai.evaluation.result\""
+    - traces: "getEventType() == \"TRACE\""
+  sink:
+    - pipeline:
+        name: "otel-logs-pipeline"
+        routes: ["logs"]
+    - pipeline:
+        name: "otel-evaluations-pipeline"
+        routes: ["evaluations"]
+    - pipeline:
+        name: "traces-raw-pipeline"
+        routes: ["traces"]
+
+otel-logs-pipeline:
+  delay: 10
+  source:
+    pipeline:
+      name: "otlp-pipeline"
+  processor:
+    - copy_values:
+        entries:
+          - from_key: "time"
+            to_key: "@timestamp"
+  sink:
+    - opensearch:
+        hosts: ["http://opensearch:9200"]
+        insecure: true
+        # Flush each batch at once instead of packing bulk requests for up to 60 s.
+        flush_timeout: -1
+        index_type: log-analytics-plain
+
+# The index template, ISM policy and first index are created by the
+# evaluation-index-init service before Data Prepper starts.
+otel-evaluations-pipeline:
+  delay: 10
+  source:
+    pipeline:
+      name: "otlp-pipeline"
+  processor:
+    - copy_values:
+        entries:
+          - from_key: "time"
+            to_key: "@timestamp"
+  sink:
+    - opensearch:
+        hosts: ["http://opensearch:9200"]
+        insecure: true
+        # Flush each batch at once instead of packing bulk requests for up to 60 s.
+        flush_timeout: -1
+        index_type: custom
+        index: otel-v1-genai-evaluation
+
+traces-raw-pipeline:
+  delay: 10
+  source:
+    pipeline:
+      name: "otlp-pipeline"
+  processor:
+    # Child spans wait for their trace's root (for traceGroup) at most this
+    # many seconds; the default, 180, would slow the tests down.
+    - otel_traces:
+        trace_flush_interval: 5
+  sink:
+    - opensearch:
+        hosts: ["http://opensearch:9200"]
+        insecure: true
+        # Flush each batch at once instead of packing bulk requests for up to 60 s.
+        flush_timeout: -1
+        index_type: trace-analytics-plain-raw

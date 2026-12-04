@@ -1,0 +1,30 @@
+# OTel Collector in front of Data Prepper, as in the observability stack:
+# receives OTLP over HTTP and gRPC and forwards it to Data Prepper over gRPC.
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch:
+    timeout: 1s
+
+exporters:
+  otlp/data-prepper:
+    endpoint: data-prepper:21890
+    tls:
+      insecure: true
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlp/data-prepper]
+    logs:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlp/data-prepper]

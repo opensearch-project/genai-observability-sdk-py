@@ -43,14 +43,75 @@ The client compression must match the pipeline's ``compression`` setting.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
+import math
+import random
+import time
 from typing import Any
 
 import requests  # type: ignore[import-untyped]
 from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk._logs import export as _logs_export
+from opentelemetry.sdk.trace.export import SpanExportResult
+
+from opensearch_genai_observability_sdk_py._internal import config_region, merged_otlp_headers
+
+# Renamed LogRecordExportResult in OTel 1.45; LogExportResult before.
+_LogResult: Any = getattr(
+    _logs_export, "LogRecordExportResult", getattr(_logs_export, "LogExportResult", None)
+)
 
 logger = logging.getLogger(__name__)
+
+
+#: At most this many attempts per export (the first try plus two retries).
+MAX_EXPORT_ATTEMPTS = 3
+
+
+@dataclasses.dataclass
+class _Backoff:
+    """Backoff between attempts, in seconds. Mutable for tests only."""
+
+    initial_seconds: float = 1.0
+    max_seconds: float = 5.0
+
+
+RETRY_BACKOFF = _Backoff()
+
+# Headers the exporter sets or signing produces: a caller's value is ignored.
+_RESERVED_HEADERS = frozenset({"content-type", "host", "content-length", "authorization"})
+_PROTOBUF = "application/x-protobuf"
+# Headers requests adds to every session: sent, never signed.
+_REQUESTS_DEFAULT_HEADERS = frozenset(k.lower() for k in requests.utils.default_headers())
+
+
+class SigV4ExportError(Exception):
+    """A signed export failed for good: retries used up, or a network error.
+
+    Raised from the signing session, so the OTel exporter reports the export
+    as failed without retrying it again.
+    """
+
+
+def _is_retryable_status(status: int) -> bool:
+    """Transient statuses (the OTLP/HTTP ones, plus 500 and the rest of 5xx)."""
+    return status in (408, 429) or 500 <= status <= 599
+
+
+def _backoff_seconds(attempt: int, retry_after: str | None) -> float:
+    """A valid ``Retry-After`` (seconds), else jittered exponential backoff; capped."""
+    if retry_after is not None:
+        try:
+            seconds = float(retry_after)
+        except ValueError:
+            seconds = math.nan
+        if math.isfinite(seconds) and seconds >= 0:
+            return min(seconds, RETRY_BACKOFF.max_seconds)
+    base = RETRY_BACKOFF.initial_seconds * float(2 ** (attempt - 1))
+    # +/-20% jitter so that shards do not retry in lockstep.
+    return min(base * random.uniform(0.8, 1.2), RETRY_BACKOFF.max_seconds)  # noqa: S311
 
 
 class _SigV4AuthSession(requests.Session):
@@ -60,6 +121,19 @@ class _SigV4AuthSession(requests.Session):
     serialized body (protobuf bytes) is available as ``data=``.  This
     ensures the body hash in the Authorization header always matches
     the payload that AWS actually receives.
+
+    Every header sent is signed: the content type and encoding, the host,
+    and the caller's headers (``headers=``, merged over the OTel headers env
+    vars by the exporter). A caller's ``Content-Type``, ``Host``,
+    ``Content-Length``, ``Authorization`` and ``X-Amz-*`` headers are ignored.
+
+    The session also owns the retries, as the TypeScript SDK's exporters: 408,
+    429 and 5xx, network errors and timeouts are retried with backoff (a valid
+    ``Retry-After`` in seconds is waited for, capped at the maximum backoff),
+    up to ``MAX_EXPORT_ATTEMPTS`` attempts, each signed again and given the
+    full timeout. Any other status is final; a 413 warns about the batch
+    size. When the retries are used up it raises ``SigV4ExportError``, so the
+    OTel exporter fails the export without retrying it again.
     """
 
     def __init__(self, credentials: Any, service: str, region: str) -> None:
@@ -75,37 +149,65 @@ class _SigV4AuthSession(requests.Session):
         *args: Any,
         **kwargs: Any,
     ) -> requests.Response:
+        data = kwargs.get("data")
+        # Older OTel exporters (before 1.45) keep the headers on the session.
+        given = {
+            **{k: v for k, v in self.headers.items() if k.lower() not in _REQUESTS_DEFAULT_HEADERS},
+            **(kwargs.get("headers") or {}),
+        }
+        headers = {
+            key: value
+            for key, value in given.items()
+            if key.lower() not in _RESERVED_HEADERS and not key.lower().startswith("x-amz-")
+        }
+        headers["Content-Type"] = _PROTOBUF
+        attempt = 0
+        while True:
+            attempt += 1
+            # Sign each attempt: the signature carries the request time.
+            kwargs["headers"] = self._signed(method, url, data, headers)
+            try:
+                response = super().request(method, url, *args, **kwargs)
+            except requests.RequestException as error:
+                if attempt < MAX_EXPORT_ATTEMPTS:
+                    time.sleep(_backoff_seconds(attempt, None))
+                    continue
+                raise SigV4ExportError(f"Export failed: {error}") from error
+            status = response.status_code
+            if not _is_retryable_status(status):
+                if status == 413:
+                    logger.warning(
+                        "Export to %s was rejected as too large (413). Raise the pipeline "
+                        "source's max_request_length, or lower the batch size "
+                        "(OTEL_BSP_MAX_EXPORT_BATCH_SIZE for spans).",
+                        url,
+                    )
+                return response
+            if attempt == MAX_EXPORT_ATTEMPTS:
+                raise SigV4ExportError(f"Export failed: {status} {response.reason}")
+            time.sleep(_backoff_seconds(attempt, response.headers.get("Retry-After")))
+
+    def _signed(
+        self, method: str, url: str | bytes, data: Any, headers: dict[str, str]
+    ) -> dict[str, str]:
+        """``headers`` plus the SigV4 headers, signed over ``headers`` and the body."""
         import botocore.auth
         from botocore.awsrequest import AWSRequest
 
         frozen = self._credentials.get_frozen_credentials()
         signer = botocore.auth.SigV4Auth(frozen, self._service, self._region)
-
-        # Sign over the real body so the SHA256 payload hash is correct.
-        data = kwargs.get("data")
+        # Sign over the real body so the SHA256 payload hash is correct: the
+        # gzip bytes when the exporter compresses. botocore signs every header
+        # given (and the host from the URL), adds Authorization and X-Amz-Date,
+        # plus X-Amz-Security-Token for temporary credentials.
         aws_request = AWSRequest(
             method=method,
             url=url,
             data=data if data is not None else b"",
-            headers={"Content-Type": "application/x-protobuf"},
+            headers=dict(headers),
         )
         signer.add_auth(aws_request)
-
-        # Merge the SigV4 headers into the headers that will be sent: botocore's
-        # SigV4Auth adds Authorization and X-Amz-Date, plus X-Amz-Security-Token
-        # for temporary credentials. The signed headers are content-type, host,
-        # x-amz-date (and x-amz-security-token). SigV4Auth does not add an
-        # X-Amz-Content-SHA256 header: the SHA-256 of the body is part of the
-        # canonical request only, so the signature covers the exact bytes in
-        # data=, which are the gzip bytes when the exporter compresses.
-        # Content-Encoding is set by the OTLP exporter and is not signed.
-        headers = kwargs.get("headers") or {}
-        for key, value in aws_request.headers.items():
-            if key.lower() != "content-type":  # already set by the OTLP exporter
-                headers[key] = value
-        kwargs["headers"] = headers
-
-        return super().request(method, url, *args, **kwargs)
+        return {**headers, **dict(aws_request.headers.items())}
 
 
 class AWSSigV4OTLPExporter(OTLPSpanExporter):
@@ -146,13 +248,24 @@ class AWSSigV4OTLPExporter(OTLPSpanExporter):
         self.service = service
         self.region = self.signing_session._region
         kwargs["session"] = self.signing_session
+        kwargs["headers"] = merged_otlp_headers("traces", kwargs.get("headers"))
         super().__init__(*args, **kwargs)
 
+        self.endpoint = kwargs.get("endpoint") or (args[0] if args else None)
         logger.info(
             "AWSSigV4OTLPExporter initialized for service=%s region=%s",
             service,
             self.region,
         )
+
+    def export(self, spans: Any) -> SpanExportResult:
+        # OTel 1.45+ turns a session error into a failed export; older
+        # versions let it propagate, so fail the export here as well.
+        try:
+            return super().export(spans)
+        except SigV4ExportError as error:
+            logger.error("%s", error)
+            return SpanExportResult.FAILURE
 
 
 class AWSSigV4OTLPLogExporter(OTLPLogExporter):
@@ -186,22 +299,42 @@ class AWSSigV4OTLPLogExporter(OTLPLogExporter):
         self.service = service
         self.region = self.signing_session._region
         kwargs["session"] = self.signing_session
+        kwargs["headers"] = merged_otlp_headers("logs", kwargs.get("headers"))
         super().__init__(*args, **kwargs)
 
+        self.endpoint = kwargs.get("endpoint") or (args[0] if args else None)
         logger.info(
             "AWSSigV4OTLPLogExporter initialized for service=%s region=%s",
             service,
             self.region,
         )
 
+    def export(self, batch: Any) -> Any:
+        # OTel 1.45+ turns a session error into a failed export; older
+        # versions let it propagate, so fail the export here as well.
+        try:
+            return super().export(batch)
+        except SigV4ExportError as error:
+            logger.error("%s", error)
+            return _LogResult.FAILURE
+
 
 def _make_signing_session(service: str, region: str | None) -> _SigV4AuthSession:
     """Resolve AWS credentials/region via botocore and build a signing session."""
+    import os
+
     import botocore.session
 
     botocore_session = botocore.session.get_session()
     credentials = botocore_session.get_credentials()
-    resolved_region = region or botocore_session.get_config_variable("region")
+    # The option, else AWS_DEFAULT_REGION, else AWS_REGION (as the TypeScript
+    # SDK), else the botocore config (~/.aws/config).
+    resolved_region = (
+        region
+        or os.environ.get("AWS_DEFAULT_REGION")
+        or os.environ.get("AWS_REGION")
+        or config_region(botocore_session)
+    )
 
     if not credentials:
         raise RuntimeError(
@@ -212,7 +345,7 @@ def _make_signing_session(service: str, region: str | None) -> _SigV4AuthSession
     if not resolved_region:
         raise RuntimeError(
             "No AWS region found. Set the region via the 'region' parameter, "
-            "AWS_DEFAULT_REGION environment variable, or ~/.aws/config."
+            "AWS_DEFAULT_REGION or AWS_REGION environment variable, or ~/.aws/config."
         )
 
     return _SigV4AuthSession(

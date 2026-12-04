@@ -1,0 +1,19 @@
+# TEST ONLY. Roles for the opensearch-secure integration test node.
+_meta:
+  type: "roles"
+  config_version: 2
+
+# Read every index with _search and PPL (POST /_plugins/_ppl), nothing else.
+sdkts_it_reader:
+  reserved: false
+  cluster_permissions:
+    - "cluster_composite_ops_ro"
+    - "cluster:admin/opensearch/ppl"
+  index_permissions:
+    - index_patterns: ["*"]
+      allowed_actions:
+        - "read"
+        - "indices_monitor"
+        - "indices:admin/mappings/get"
+        - "indices:admin/get"
+        - "indices:admin/resolve/index"
