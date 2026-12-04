@@ -4,8 +4,9 @@ This document contains a list of maintainers in this repo. See [opensearch-proje
 
 ## Current Maintainers
 
-| Maintainer            | GitHub ID                                                     | Affiliation |
-| --------------------- | ------------------------------------------------------------- | ----------- |
-| Vamsi Manohar         | [vamsimanohar](https://github.com/vamsimanohar)               | Amazon      |
-| Kyle Hounslow         | [kylehounslow](https://github.com/kylehounslow)               | Amazon      |
-| Joshua Li             | [joshuali925](https://github.com/joshuali925)                 | Amazon      |
+| Maintainer             | GitHub ID                                       | Affiliation |
+| ---------------------- | ----------------------------------------------- | ----------- |
+| Vamsi Manohar          | [vamsimanohar](https://github.com/vamsimanohar) | Amazon      |
+| Kyle Hounslow          | [kylehounslow](https://github.com/kylehounslow) | Amazon      |
+| Joshua Li              | [joshuali925](https://github.com/joshuali925)   | Amazon      |
+| Shenoy Pratik Gurudatt | [ps48](https://github.com/ps48)                 | Amazon      |
