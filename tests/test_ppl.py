@@ -116,12 +116,14 @@ def _queries(retriever) -> list[str]:
 
 class TestPplHelpers:
     def test_ut_ret_039_quote_escapes_backslash_and_quote(self):
-        assert _ppl.quote("it's") == "'it''s'"
-        assert _ppl.quote("a\\b") == "'a\\\\b'"
+        # One escape character, as in the TypeScript SDK: a quote is \' and a backslash is \\.
+        assert _ppl.quote("it's") == r"'it\'s'"
+        assert _ppl.quote("a\\b") == r"'a\\b'"
+        assert _ppl.quote("a\\'b") == r"'a\\\'b'"
         assert _ppl.quote(3) == "'3'"
 
     def test_quote_list(self):
-        assert _ppl.quote_list(["a", "b'"]) == "('a', 'b''')"
+        assert _ppl.quote_list(["a", "b'"]) == r"('a', 'b\'')"
 
     def test_field_backticks_and_drops_backticks(self):
         assert _ppl.field("attributes.gen_ai.agent.name") == "`attributes.gen_ai.agent.name`"
@@ -311,9 +313,9 @@ class TestGetTracesPpl:
         assert span.input_messages[0].content == "hi"
         assert span.start_time == "2026-12-02T00:35:01.490194281Z"
         assert fake.queries[0] == (
-            "source=`otel-v1-apm-span-*` | where `attributes.gen_ai.conversation.id` = 'conv''1'"
-            " or `attributes.conversation_id` = 'conv''1'"
-            " or `attributes.gen_ai.conversation_id` = 'conv''1'"
+            "source=`otel-v1-apm-span-*` | where `attributes.gen_ai.conversation.id` = 'conv\\'1'"
+            " or `attributes.conversation_id` = 'conv\\'1'"
+            " or `attributes.gen_ai.conversation_id` = 'conv\\'1'"
             " | stats min(`startTime`) as first_start by traceId"
             " | sort first_start, traceId | head 1000"  # page_size
         )
@@ -515,7 +517,7 @@ class TestListRootSpansPpl:
         )
         (query,) = _queries(retriever)
         assert "`serviceName` in ('a', 'b')" in query
-        assert "`attributes.gen_ai.agent.name` in ('travel''planner')" in query
+        assert "`attributes.gen_ai.agent.name` in ('travel\\'planner')" in query
         assert "test.suite.run.id" not in query
 
     def test_ut_ret_028_unmapped_fields_are_dropped_one_by_one(self, retriever):
