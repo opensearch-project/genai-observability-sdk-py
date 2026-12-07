@@ -22,9 +22,9 @@ def test_it_cfg_016_a_side_pipeline_sends_its_results_to_the_main_logs_pipeline(
     reset_warnings()
     caplog.set_level(logging.WARNING)
     sdk(batch=False)
-    from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter
+    from opensearch_genai_observability_sdk_py._otel_logs import logs_sdk_export
 
-    side_logs = InMemoryLogRecordExporter()
+    side_logs = logs_sdk_export.InMemoryLogRecordExporter()
     side = register(
         exporter=InMemorySpanExporter(),
         log_exporter=side_logs,

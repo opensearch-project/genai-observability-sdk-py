@@ -12,8 +12,11 @@ from typing import Any, TypeVar
 
 import pytest
 import requests
-from opentelemetry import _logs, trace
+from opentelemetry import trace
 from opentelemetry.util._once import Once
+
+from opensearch_genai_observability_sdk_py._otel_logs import logs_api as _logs
+from opensearch_genai_observability_sdk_py._otel_logs import logs_api_internal
 
 OPENSEARCH_URL = os.environ.get("SDKPY_IT_OPENSEARCH_URL", "http://localhost:19400")
 OTLP_HTTP_URL = os.environ.get("SDKPY_IT_OTLP_HTTP_URL", "http://localhost:19318")
@@ -37,10 +40,8 @@ def reset_otel() -> None:
     """
     trace._TRACER_PROVIDER_SET_ONCE = Once()  # type: ignore[attr-defined]
     trace._TRACER_PROVIDER = None  # type: ignore[attr-defined]
-    from opentelemetry._logs import _internal as logs_internal
-
-    logs_internal._LOGGER_PROVIDER_SET_ONCE = Once()  # type: ignore[attr-defined]
-    logs_internal._LOGGER_PROVIDER = None  # type: ignore[attr-defined]
+    logs_api_internal._LOGGER_PROVIDER_SET_ONCE = Once()  # type: ignore[attr-defined]
+    logs_api_internal._LOGGER_PROVIDER = None  # type: ignore[attr-defined]
     assert _logs.get_logger_provider() is not None
 
 

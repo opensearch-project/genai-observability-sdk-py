@@ -48,7 +48,6 @@ import time
 from typing import Any
 
 from opentelemetry import trace
-from opentelemetry._logs import SeverityNumber
 from opentelemetry.context import Context
 from opentelemetry.trace import INVALID_SPAN_ID, NonRecordingSpan, SpanContext, TraceFlags
 
@@ -64,6 +63,7 @@ from opensearch_genai_observability_sdk_py._internal import (
     parse_hex,
     resolve_agent,
 )
+from opensearch_genai_observability_sdk_py._otel_logs import SeverityNumber
 
 logger = logging.getLogger(__name__)
 

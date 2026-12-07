@@ -88,8 +88,8 @@ def test_it_cfg_004_custom_exporter_without_a_logs_destination_warns(caplog):
 
 
 def test_it_cfg_005_existing_logger_provider_is_reused(caplog):
-    from opentelemetry import _logs
-    from opentelemetry.sdk._logs import LoggerProvider
+    from opensearch_genai_observability_sdk_py._otel_logs import LoggerProvider
+    from opensearch_genai_observability_sdk_py._otel_logs import logs_api as _logs
 
     existing = LoggerProvider()
     _logs.set_logger_provider(existing)

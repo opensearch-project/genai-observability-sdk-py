@@ -51,12 +51,12 @@ import time
 from typing import Any
 
 import requests  # type: ignore[import-untyped]
-from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
-from opentelemetry.sdk._logs import export as _logs_export
 from opentelemetry.sdk.trace.export import SpanExportResult
 
 from opensearch_genai_observability_sdk_py._internal import config_region, merged_otlp_headers
+from opensearch_genai_observability_sdk_py._otel_logs import HTTPLogExporter as OTLPLogExporter
+from opensearch_genai_observability_sdk_py._otel_logs import logs_sdk_export as _logs_export
 
 # Renamed LogRecordExportResult in OTel 1.45; LogExportResult before.
 _LogResult: Any = getattr(

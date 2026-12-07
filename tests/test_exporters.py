@@ -22,6 +22,7 @@ import pytest
 from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
 
+from opensearch_genai_observability_sdk_py._otel_logs import HTTPLogExporter
 from opensearch_genai_observability_sdk_py.exporters import (
     AWSSigV4OTLPExporter,
     AWSSigV4OTLPLogExporter,
@@ -310,8 +311,10 @@ class TestAWSSigV4OTLPLogExporter:
                 AWSSigV4OTLPLogExporter(endpoint=ENDPOINT, region=REGION)
 
     def test_ut_exp_006_exports_logs_through_the_signing_session(self):
-        from opentelemetry.sdk._logs import LoggerProvider
-        from opentelemetry.sdk._logs.export import SimpleLogRecordProcessor
+        from opensearch_genai_observability_sdk_py._otel_logs import (
+            LoggerProvider,
+            SimpleLogRecordProcessor,
+        )
 
         with self._mock_botocore():
             exporter = AWSSigV4OTLPLogExporter(
@@ -396,8 +399,10 @@ class TestSigV4Gzip:
             provider.add_span_processor(SimpleSpanProcessor(exporter))
             provider.get_tracer("test").start_span("span").end()
         else:
-            from opentelemetry.sdk._logs import LoggerProvider
-            from opentelemetry.sdk._logs.export import SimpleLogRecordProcessor
+            from opensearch_genai_observability_sdk_py._otel_logs import (
+                LoggerProvider,
+                SimpleLogRecordProcessor,
+            )
 
             provider = LoggerProvider()
             provider.add_log_record_processor(SimpleLogRecordProcessor(exporter))
@@ -618,7 +623,6 @@ class TestSignedExportPolicy:
     @pytest.mark.parametrize("kind", ["traces", "logs"])
     def test_ut_exp_012_a_raised_export_error_is_a_failed_export(self, kind, caplog):
         """OTel before 1.45 lets a session error propagate; the exporter fails the export."""
-        from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
         from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 
         from opensearch_genai_observability_sdk_py.exporters import SigV4ExportError
@@ -627,7 +631,7 @@ class TestSignedExportPolicy:
             if kind == "traces":
                 exporter, parent = AWSSigV4OTLPExporter(endpoint=ENDPOINT), OTLPSpanExporter
             else:
-                exporter, parent = AWSSigV4OTLPLogExporter(endpoint=ENDPOINT), OTLPLogExporter
+                exporter, parent = AWSSigV4OTLPLogExporter(endpoint=ENDPOINT), HTTPLogExporter
         error = SigV4ExportError("Export failed: 503 Service Unavailable")
         with patch.object(parent, "export", side_effect=error):
             result = exporter.export([])

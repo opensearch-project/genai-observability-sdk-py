@@ -18,12 +18,19 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from opensearch_genai_observability_sdk_py._otel_logs import (
+    HTTPLogExporter,
+    grpc_log_exporter,
+    logs_api_internal,
+    logs_sdk_export,
+)
 from opensearch_genai_observability_sdk_py.register import _infer_protocol
 
 # importlib.import_module is needed because opensearch_genai_observability_sdk_py.__init__ imports
 # `register` (the function) into the package namespace, shadowing the submodule name.
 # Using importlib bypasses that and returns the actual module object.
 _register_mod = importlib.import_module("opensearch_genai_observability_sdk_py.register")
+GRPCLogExporter = grpc_log_exporter()
 
 
 # ---------------------------------------------------------------------------
@@ -513,11 +520,9 @@ class TestRegister:
 
 
 def _in_memory_log_exporter():
-    try:
-        from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter as InMemoryLogs
-    except ImportError:  # pragma: no cover
-        from opentelemetry.sdk._logs.export import InMemoryLogExporter as InMemoryLogs
-    return InMemoryLogs()
+    # Renamed InMemoryLogRecordExporter in opentelemetry-sdk 1.39; InMemoryLogExporter before.
+    in_memory = getattr(logs_sdk_export, "InMemoryLogRecordExporter", None)
+    return (in_memory or logs_sdk_export.InMemoryLogExporter)()
 
 
 class _Spy:
@@ -616,12 +621,11 @@ class TestCompression:
     @pytest.mark.parametrize("value", ["gzip", "none"])
     def test_http_exporters_get_it(self, value):
         from opentelemetry.exporter.otlp.proto.http import Compression
-        from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
         from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 
         expected = Compression.Gzip if value == "gzip" else Compression.NoCompression
         target = _register_mod._SignalTarget("http://h:4318/v1/logs", "http", True, value)
-        with patch.object(OTLPLogExporter, "__init__", return_value=None) as init:
+        with patch.object(HTTPLogExporter, "__init__", return_value=None) as init:
             _register_mod._create_log_exporter(target, None)
         assert init.call_args.kwargs["compression"] == expected
         with patch.object(OTLPSpanExporter, "__init__", return_value=None) as init:
@@ -631,12 +635,11 @@ class TestCompression:
     @pytest.mark.parametrize("value", ["gzip", "none"])
     def test_grpc_exporters_get_it(self, value):
         import grpc
-        from opentelemetry.exporter.otlp.proto.grpc._log_exporter import OTLPLogExporter
         from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 
         expected = grpc.Compression.Gzip if value == "gzip" else grpc.Compression.NoCompression
         target = _register_mod._SignalTarget("grpc://h:4317", "grpc", True, value)
-        with patch.object(OTLPLogExporter, "__init__", return_value=None) as init:
+        with patch.object(GRPCLogExporter, "__init__", return_value=None) as init:
             _register_mod._create_log_exporter(target, None)
         assert init.call_args.kwargs["compression"] == expected
         with patch.object(OTLPSpanExporter, "__init__", return_value=None) as init:
@@ -663,19 +666,15 @@ class TestCompression:
 
 class TestCreateLogExporter:
     def test_http(self):
-        from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
-
         target = _register_mod._SignalTarget("http://localhost:4318/v1/logs", "http", True)
         exp = _register_mod._create_log_exporter(target, None)
-        assert isinstance(exp, OTLPLogExporter)
+        assert isinstance(exp, HTTPLogExporter)
         assert exp._endpoint == "http://localhost:4318/v1/logs"
 
     def test_grpc(self):
-        from opentelemetry.exporter.otlp.proto.grpc._log_exporter import OTLPLogExporter
-
         target = _register_mod._SignalTarget("grpc://localhost:4317", "grpc", True)
         exp = _register_mod._create_log_exporter(target, None)
-        assert isinstance(exp, OTLPLogExporter)
+        assert isinstance(exp, GRPCLogExporter)
         exp.shutdown()
 
     def test_ut_reg_015_grpc_headers_lowercased(self):
@@ -688,10 +687,8 @@ class TestCreateLogExporter:
         assert _register_mod._grpc_headers({}) is None
 
     def test_grpc_exporters_get_lowercase_headers(self):
-        from opentelemetry.exporter.otlp.proto.grpc._log_exporter import OTLPLogExporter
-
         target = _register_mod._SignalTarget("grpc://localhost:4317", "grpc", True)
-        with patch.object(OTLPLogExporter, "__init__", return_value=None) as init:
+        with patch.object(GRPCLogExporter, "__init__", return_value=None) as init:
             _register_mod._create_log_exporter(target, {"Authorization": "x"})
         assert init.call_args.kwargs["headers"] == {"authorization": "x"}
         with patch(
@@ -722,8 +719,7 @@ class TestRegisterLogs:
     @patch.object(_register_mod, "_create_log_exporter")
     @patch.object(_register_mod, "_create_http_exporter")
     def test_one_base_for_traces_and_logs(self, mock_http, mock_log, fresh_globals, clean_otlp_env):
-        from opentelemetry.sdk._logs import LoggerProvider
-
+        from opensearch_genai_observability_sdk_py._otel_logs import LoggerProvider
         from opensearch_genai_observability_sdk_py.register import register
 
         mock_http.return_value = MagicMock()
@@ -765,10 +761,6 @@ class TestRegisterLogs:
     )
     def test_grpc_logs_use_the_traces_host_port(self, kwargs, fresh_globals, clean_otlp_env):
         """gRPC has no per-signal path: logs go to the same host:port as traces."""
-        from opentelemetry.exporter.otlp.proto.grpc._log_exporter import (
-            OTLPLogExporter as GRPCLogExporter,
-        )
-
         from opensearch_genai_observability_sdk_py.register import register
 
         spy = _Spy(_register_mod._create_log_exporter)
@@ -963,7 +955,7 @@ class TestRegisterLogs:
     def test_global_logger_provider_detection(self):
         # The test session has an SDK LoggerProvider installed (conftest).
         assert _register_mod._global_logger_provider_is_set() is True
-        from opentelemetry._logs._internal import ProxyLoggerProvider
+        from opensearch_genai_observability_sdk_py._otel_logs import ProxyLoggerProvider
 
         with patch.object(
             _register_mod._logs, "get_logger_provider", return_value=ProxyLoggerProvider()
@@ -1617,15 +1609,14 @@ class TestSecondRegister:
     def test_ut_reg_041_a_second_global_register_keeps_the_logs_pipeline_of_the_first(
         self, monkeypatch
     ):
-        from opentelemetry._logs import _internal as logs_internal
         from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
         from opentelemetry.util._once import Once
 
         def reset() -> None:
             monkeypatch.setattr(_register_mod.trace, "_TRACER_PROVIDER", None)
             monkeypatch.setattr(_register_mod.trace, "_TRACER_PROVIDER_SET_ONCE", Once())
-            monkeypatch.setattr(logs_internal, "_LOGGER_PROVIDER", None)
-            monkeypatch.setattr(logs_internal, "_LOGGER_PROVIDER_SET_ONCE", Once())
+            monkeypatch.setattr(logs_api_internal, "_LOGGER_PROVIDER", None)
+            monkeypatch.setattr(logs_api_internal, "_LOGGER_PROVIDER_SET_ONCE", Once())
 
         reset()
         monkeypatch.setattr(_register_mod, "_first_global", None)

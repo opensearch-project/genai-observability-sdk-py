@@ -131,9 +131,7 @@ from importlib.metadata import entry_points
 from typing import Any, Literal, ParamSpec, TypeVar
 from urllib.parse import urlparse
 
-from opentelemetry import _logs, trace
-from opentelemetry.sdk._logs import LoggerProvider
-from opentelemetry.sdk._logs.export import BatchLogRecordProcessor, SimpleLogRecordProcessor
+from opentelemetry import trace
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import (
@@ -148,6 +146,15 @@ from opensearch_genai_observability_sdk_py._internal import (
     merged_otlp_headers,
     set_agent_defaults,
 )
+from opensearch_genai_observability_sdk_py._otel_logs import (
+    BatchLogRecordProcessor,
+    HTTPLogExporter,
+    LoggerProvider,
+    ProxyLoggerProvider,
+    SimpleLogRecordProcessor,
+    grpc_log_exporter,
+)
+from opensearch_genai_observability_sdk_py._otel_logs import logs_api as _logs
 from opensearch_genai_observability_sdk_py.propagate import propagation_processor
 
 logger = logging.getLogger(__name__)
@@ -749,12 +756,7 @@ def _resolve_signal(
 
 def _global_logger_provider_is_set() -> bool:
     """Return ``True`` if a global LoggerProvider has already been configured."""
-    current = _logs.get_logger_provider()
-    try:
-        from opentelemetry._logs._internal import ProxyLoggerProvider
-    except ImportError:  # pragma: no cover - layout of older/newer OTel APIs
-        return isinstance(current, LoggerProvider)
-    return not isinstance(current, ProxyLoggerProvider)
+    return not isinstance(_logs.get_logger_provider(), ProxyLoggerProvider)
 
 
 class _LoggerProviderLifecycle(SpanProcessor):
@@ -772,7 +774,7 @@ class _LoggerProviderLifecycle(SpanProcessor):
         self._logger_provider.shutdown()
 
     def force_flush(self, timeout_millis: int = 30000) -> bool:
-        return self._logger_provider.force_flush(timeout_millis)
+        return bool(self._logger_provider.force_flush(timeout_millis))
 
 
 def _setup_logs(
@@ -864,12 +866,8 @@ def _create_log_exporter(
         )
 
     if target.protocol == "grpc":
-        from opentelemetry.exporter.otlp.proto.grpc._log_exporter import (
-            OTLPLogExporter as GRPCLogExporter,
-        )
-
         grpc_endpoint, insecure = _grpc_target(target.url)
-        return GRPCLogExporter(
+        return grpc_log_exporter()(
             endpoint=grpc_endpoint,
             insecure=insecure,
             headers=_grpc_headers(headers),
@@ -877,9 +875,7 @@ def _create_log_exporter(
             **target.exporter_options(),
         )
 
-    from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
-
-    return OTLPLogExporter(
+    return HTTPLogExporter(
         endpoint=target.url,
         headers=headers,
         compression=_http_compression(target.compression),

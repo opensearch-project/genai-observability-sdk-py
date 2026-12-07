@@ -18,9 +18,7 @@ import unittest.mock
 from typing import Any
 
 import pytest
-from opentelemetry import _logs, trace
-from opentelemetry.sdk._logs import LoggerProvider
-from opentelemetry.sdk._logs.export import SimpleLogRecordProcessor
+from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -39,6 +37,12 @@ from opensearch_genai_observability_sdk_py import (
     scorer,
 )
 from opensearch_genai_observability_sdk_py import benchmark as benchmark_mod
+from opensearch_genai_observability_sdk_py._otel_logs import (
+    LoggerProvider,
+    SimpleLogRecordProcessor,
+    logs_sdk_export,
+)
+from opensearch_genai_observability_sdk_py._otel_logs import logs_api as _logs
 from opensearch_genai_observability_sdk_py.retrieval import _parse_messages, map_span_doc
 
 register_mod = importlib.import_module("opensearch_genai_observability_sdk_py.register")
@@ -46,10 +50,11 @@ EVALUATION = "gen_ai.evaluation.result"
 TRACE_ID = "0af7651916cd43dd8448eb211c80319c"
 SPAN_ID = "b7ad6b7169203331"
 
-try:  # renamed in opentelemetry-sdk 1.39; the old name is a deprecated alias
-    from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter as _InMemoryLogs
-except ImportError:  # pragma: no cover - older opentelemetry-sdk
-    from opentelemetry.sdk._logs.export import InMemoryLogExporter as _InMemoryLogs
+# Renamed InMemoryLogRecordExporter in opentelemetry-sdk 1.39; InMemoryLogExporter before.
+_InMemoryLogs = (
+    getattr(logs_sdk_export, "InMemoryLogRecordExporter", None)
+    or logs_sdk_export.InMemoryLogExporter
+)
 
 
 @pytest.fixture()
@@ -460,7 +465,7 @@ class TestRegisterShared:
         previous = _internal.agent_defaults()
         try:
             _internal.set_agent_defaults("main_agent", "1")
-            from opentelemetry import _logs
+            from opensearch_genai_observability_sdk_py._otel_logs import logs_api as _logs
 
             main_logs = _logs.get_logger_provider()
             register(set_global=False, auto_instrument=False, agent_name="side_agent")

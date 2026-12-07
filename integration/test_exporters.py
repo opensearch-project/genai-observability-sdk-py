@@ -24,10 +24,10 @@ from it_helpers import (
     wait_for_spans,
 )
 from opentelemetry import trace
-from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 
 from opensearch_genai_observability_sdk_py import Op, observe, score
+from opensearch_genai_observability_sdk_py._otel_logs import HTTPLogExporter as OTLPLogExporter
 
 _GRPC_HOST = OTLP_GRPC_URL.split("://", 1)[1]
 _DP_GRPC_HOST = DATA_PREPPER_GRPC_URL.split("://", 1)[1]

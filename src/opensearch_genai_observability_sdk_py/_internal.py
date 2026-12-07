@@ -24,7 +24,7 @@ from collections.abc import Callable, Hashable, Iterable, Mapping
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
-from opentelemetry import _logs
+from opensearch_genai_observability_sdk_py._otel_logs import Logger, logs_api
 
 logger = logging.getLogger(__name__)
 
@@ -153,10 +153,11 @@ def event_scope() -> tuple[str, str]:
     return SDK_SCOPE_NAME, SDK_VERSION
 
 
-def get_event_logger() -> _logs.Logger:
+def get_event_logger() -> Logger:
     """OTel Logger for SDK events, with the SDK as the instrumentation scope."""
     name, scope_version = event_scope()
-    return _logs.get_logger(name, scope_version)
+    event_logger: Logger = logs_api.get_logger(name, scope_version)
+    return event_logger
 
 
 # ---------------------------------------------------------------------------

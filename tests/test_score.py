@@ -11,10 +11,10 @@
 
 import pytest
 from opentelemetry import trace
-from opentelemetry._logs import SeverityNumber
 
 from opensearch_genai_observability_sdk_py._internal import SDK_SCOPE_NAME, SDK_VERSION
 from opensearch_genai_observability_sdk_py._internal import parse_hex as _parse_hex
+from opensearch_genai_observability_sdk_py._otel_logs import SeverityNumber
 from opensearch_genai_observability_sdk_py.score import (
     EXPLANATION_MAX_CHARS,
     score,
