@@ -46,7 +46,7 @@ class TestMakeCaseId:
     def test_different_inputs_different_ids(self):
         assert _make_case_id("hello") != _make_case_id("world")
 
-    def test_length_is_16(self):
+    def test_ut_ben_039_length_is_16(self):
         assert len(_make_case_id("test")) == 16
 
     def test_dict_input(self):
@@ -65,7 +65,7 @@ class TestMakeCaseId:
 
 
 class TestEvalScore:
-    def test_minimal(self):
+    def test_ut_ben_055_minimal(self):
         s = EvalScore(name="accuracy", value=0.95)
         assert s.name == "accuracy"
         assert s.value == 0.95
@@ -118,7 +118,7 @@ def _assert_only_evaluation_events(log_exporter):
 
 
 class TestBenchmarkRun:
-    def test_no_run_event(self, log_exporter):
+    def test_ut_ben_040_no_run_event(self, log_exporter):
         with Benchmark(name="my-bench") as b:
             pass
         assert b.run_id.startswith("run_")
@@ -131,7 +131,7 @@ class TestBenchmarkRun:
         assert len(recs) == 2
         assert all(r.log_record.attributes["model"] == "gpt-4" for r in recs)
 
-    def test_reserved_metadata_filtered(self, events):
+    def test_ut_ben_018_reserved_metadata_filtered(self, events):
         with Benchmark(name="reserved-bench", metadata={"test.suite.name": "oops", "m": "x"}) as b:
             b.log(input="q1", scores={"a": 1.0})
         a = events(EVALUATION)[0].log_record.attributes
@@ -197,13 +197,13 @@ class TestRunId:
         assert _spans_named(exporter, "agent")[0].attributes["test.suite.run.id"] == "ci-456"
 
     @pytest.mark.parametrize("bad", ["", "   ", "\t\n"])
-    def test_empty_run_id_raises(self, bad):
+    def test_ut_ben_012_empty_run_id_raises(self, bad):
         with pytest.raises(ValueError, match="run_id"):
             Benchmark(name="b", run_id=bad)
         with pytest.raises(ValueError, match="run_id"):
             evaluate(name="e", task=lambda x: x, data=[{"input": "q"}], scores=[], run_id=bad)
 
-    def test_generated_when_none(self):
+    def test_ut_ben_034_generated_when_none(self):
         first = Benchmark(name="gen", run_id=None)
         second = Benchmark(name="gen")
         assert first.run_id.startswith("run_")
@@ -255,7 +255,7 @@ class TestBenchmarkLog:
         assert a["model"] == "gpt-4"
         assert a["split"] == "dev"
 
-    def test_metadata_precedence(self, events):
+    def test_ut_ben_041_metadata_precedence(self, events):
         with Benchmark(
             name="prec", agent_name="real_agent", metadata={"k": "run", "gen_ai.agent.name": "x"}
         ) as b:
@@ -286,43 +286,49 @@ class TestBenchmarkLog:
             with pytest.raises(TypeError):
                 b.log(input="q1", duration_ms=1.0)
 
-    def test_log_after_close_raises(self):
+    def test_ut_ben_014_log_after_close_raises(self):
         b = Benchmark(name="closed")
         b.close()
         with pytest.raises(RuntimeError, match="already closed"):
             b.log(input="q1")
 
-    def test_close_is_idempotent(self, capsys):
+    def test_ut_ben_015_close_is_idempotent(self, capsys):
         b = Benchmark(name="double")
         first = b.close()
         second = b.close()
         assert second is first
         assert capsys.readouterr().out.count("BENCHMARK: double") == 1
 
-    def test_close_inside_with_prints_summary_once(self, capsys):
+    def test_ut_ben_038_close_inside_with_prints_summary_once(self, capsys):
         with Benchmark(name="inside-with") as b:
             b.log(input="q1", scores={"accuracy": 1.0})
             summary = b.close()
         assert summary.total_cases == 1
         assert capsys.readouterr().out.count("BENCHMARK: inside-with") == 1
 
-    def test_trace_id_without_span_id_raises(self):
-        with Benchmark(name="link-no-span") as b:
-            with pytest.raises(ValueError, match="Both trace_id and span_id"):
-                b.log(input="q1", trace_id=TRACE_ID)
-
-    def test_span_id_without_trace_id_raises(self):
+    def test_ut_ben_013_span_id_needs_a_trace_id(self):
         with Benchmark(name="link-no-trace") as b:
-            with pytest.raises(ValueError, match="Both trace_id and span_id"):
+            with pytest.raises(ValueError, match="span_id needs a trace_id"):
                 b.log(input="q1", span_id=SPAN_ID)
 
-    def test_invalid_ids_emit_without_trace_context(self, events):
+    def test_ut_ben_025_trace_id_alone_gives_a_trace_level_result(self, events):
+        with Benchmark(name="trace-only") as b:
+            b.log(input="q1", scores={"a": 1.0}, trace_id=TRACE_ID)
+            b.log(input="q2", scores={"a": 1.0}, trace_id="not-hex!")
+        first, second = (r.log_record for r in events(EVALUATION))
+        assert format(first.trace_id, "032x") == TRACE_ID
+        assert not first.span_id
+        assert first.attributes["opensearch.gen_ai.evaluation.level"] == "trace"
+        assert (b._cases[0].trace_id, b._cases[0].span_id) == (TRACE_ID, None)
+        assert not second.trace_id
+
+    def test_ut_ben_027_invalid_ids_emit_without_trace_context(self, events):
         with Benchmark(name="bad-link") as b:
             b.log(input="q1", scores={"a": 1.0}, trace_id="not-hex!", span_id=SPAN_ID)
         lr = events(EVALUATION)[0].log_record
         assert lr.trace_id == 0 and lr.span_id == 0
 
-    def test_error_type_makes_error_results(self, events):
+    def test_ut_ben_016_error_type_makes_error_results(self, events):
         b = Benchmark(name="err-type")
         b.log(
             input="q1",
@@ -353,7 +359,7 @@ class TestBenchmarkLog:
 
 
 class TestBenchmarkScoreEvents:
-    def test_one_log_event_per_score(self, exporter, eval_events):
+    def test_ut_ben_035_one_log_event_per_score(self, exporter, eval_events):
         with Benchmark(name="evt-test") as b:
             b.log(input="q1", scores={"accuracy": 0.9, "relevance": 0.8})
         names = sorted(r.log_record.attributes["gen_ai.evaluation.name"] for r in eval_events())
@@ -370,7 +376,7 @@ class TestBenchmarkScoreEvents:
         assert a["test.case.name"] == "greeting"
         assert not [k for k in a if k.startswith("opensearch.test_case.")]
 
-    def test_event_parented_to_linked_agent_span(self, eval_events):
+    def test_ut_ben_017_event_parented_to_linked_agent_span(self, eval_events):
         with Benchmark(name="evt-link") as b:
             b.log(input="q1", scores={"accuracy": 1.0}, trace_id=TRACE_ID, span_id=SPAN_ID)
         lr = eval_events()[0].log_record
@@ -378,7 +384,7 @@ class TestBenchmarkScoreEvents:
         assert format(lr.span_id, "016x") == SPAN_ID
         assert lr.attributes["opensearch.gen_ai.evaluation.level"] == "span"
 
-    def test_no_scores_no_events(self, log_exporter):
+    def test_ut_ben_042_no_scores_no_events(self, log_exporter):
         with Benchmark(name="no-score") as b:
             b.log(input="q1")
         assert log_exporter.get_finished_logs() == ()
@@ -392,7 +398,7 @@ class TestBenchmarkScoreEvents:
 
 
 class TestBenchmarkSummary:
-    def test_close_returns_summary(self):
+    def test_ut_ben_002_close_returns_summary(self):
         b = Benchmark(name="sum-test")
         b.log(input="q1", scores={"accuracy": 1.0, "relevance": 0.8})
         b.log(input="q2", scores={"accuracy": 0.5, "relevance": 0.9})
@@ -401,7 +407,9 @@ class TestBenchmarkSummary:
         assert isinstance(summary, BenchmarkSummary)
         assert summary.benchmark_name == "sum-test"
         assert summary.total_cases == 2
-        assert summary.pass_count == 2
+        # Plain numbers have no verdict: the cases are scored, not passed.
+        assert (summary.pass_count, summary.scored_count) == (0, 2)
+        assert summary.pass_rate is None
         assert summary.error_count == 0
         assert summary.scores["accuracy"].avg == 0.75
         assert summary.scores["accuracy"].min == 0.5
@@ -417,14 +425,15 @@ class TestBenchmarkSummary:
         b.log(input="q4", error_type="TimeoutError")
         summary = b.close()
         assert summary.total_cases == 4
-        assert (summary.pass_count, summary.fail_count, summary.error_count) == (1, 1, 2)
+        assert (summary.pass_count, summary.fail_count, summary.error_count) == (0, 1, 2)
+        assert summary.scored_count == 1
 
     def test_summary_str_format(self):
         b = Benchmark(name="fmt-test")
         b.log(input="q1", scores={"accuracy": 0.9})
         text = str(b.close())
         assert "BENCHMARK: fmt-test" in text
-        assert "Pass: 1 | Fail: 0 | Errors: 0" in text
+        assert "Pass: 0 | Fail: 0 | Errors: 0 | Scored: 1" in text
         assert "accuracy" in text
         assert "avg=0.90" in text
 
@@ -461,7 +470,7 @@ class TestEventScope:
         assert rec.instrumentation_scope.name == SDK_SCOPE
         assert rec.instrumentation_scope.version == SDK_VERSION
 
-    def test_benchmark_events_use_sdk_scope(self, events):
+    def test_ut_ben_036_benchmark_events_use_sdk_scope(self, events):
         with Benchmark(name="b-scope") as b:
             b.log(input="q1", scores={"a": 1.0})
         rec = events(EVALUATION)[0]
@@ -475,7 +484,7 @@ class TestEventScope:
 
 
 class TestEvaluate:
-    def test_basic_evaluate(self):
+    def test_ut_evl_001_basic_evaluate(self):
         def my_task(input_val):
             return f"answer to {input_val}"
 
@@ -494,7 +503,7 @@ class TestEvaluate:
         assert result.summary.scores["accuracy"].avg == 1.0
         assert len(result.cases) == 2
 
-    def test_evaluate_task_error(self):
+    def test_ut_evl_002_evaluate_task_error(self):
         def failing_task(x):
             raise ValueError("boom")
 
@@ -503,7 +512,7 @@ class TestEvaluate:
         assert result.cases[0].status == "error"
         assert result.cases[0].error == "boom"
 
-    def test_evaluate_scorer_returns_float(self):
+    def test_ut_evl_021_evaluate_scorer_returns_float(self):
         def my_scorer(input_val, output, expected):
             return 0.75
 
@@ -534,7 +543,7 @@ class TestEvaluate:
         evaluate(name="print-eval", task=lambda x: x, data=[{"input": "q1"}], scores=[])
         assert "BENCHMARK: print-eval" in capsys.readouterr().out
 
-    def test_evaluate_scorer_error_surfaces(self):
+    def test_ut_evl_031_evaluate_scorer_error_surfaces(self):
         def bad_scorer(input_val, output, expected):
             raise RuntimeError("scorer broke")
 
@@ -545,7 +554,7 @@ class TestEvaluate:
         assert result.cases[0].scorer_errors is not None
         assert any("scorer broke" in e for e in result.cases[0].scorer_errors)
 
-    def test_evaluate_emits_events_with_label_and_explanation(self, eval_events):
+    def test_ut_evl_016_evaluate_emits_events_with_label_and_explanation(self, eval_events):
         def judge(input_val, output, expected):
             return EvalScore(name="relevance", value=0.7, label="relevant", explanation="ok")
 
@@ -566,7 +575,7 @@ class TestEvaluate:
         assert a["opensearch.gen_ai.evaluation.evaluator.name"] == "judge"
         assert rec.instrumentation_scope.name == SDK_SCOPE
 
-    def test_evaluate_scorer_error_emits_error_event(self, eval_events):
+    def test_ut_evl_022_evaluate_scorer_error_emits_error_event(self, eval_events):
         def bad_scorer(input_val, output, expected):
             raise RuntimeError("scorer broke")
 
@@ -584,7 +593,7 @@ class TestEvaluate:
         result = evaluate(name="gen-eval", task=lambda x: x, data=gen(), scores=[])
         assert result.summary.total_cases == 2
 
-    def test_evaluate_metadata_on_score_events(self, events):
+    def test_ut_evl_017_evaluate_metadata_on_score_events(self, events):
         evaluate(
             name="res-meta-eval",
             task=lambda x: x,
@@ -643,7 +652,7 @@ def _spans_named(exporter, name):
 
 
 class TestEvaluateEvents:
-    def test_no_harness_spans(self, exporter):
+    def test_ut_evl_015_no_harness_spans(self, exporter):
         evaluate(
             name="no-harness",
             task=_traced_agent(),
@@ -657,7 +666,7 @@ class TestEvaluateEvents:
         # Each case's agent run is its own trace
         assert agents[0].context.trace_id != agents[1].context.trace_id
 
-    def test_root_span_stamped_children_not(self, exporter):
+    def test_ut_evl_003_root_span_stamped_children_not(self, exporter):
         result = evaluate(
             name="stamp",
             task=_traced_agent(),
@@ -684,7 +693,7 @@ class TestEvaluateEvents:
         assert "test.case.name" not in root.attributes
         assert "test.case.name" not in events(EVALUATION)[0].log_record.attributes
 
-    def test_events_parented_to_agent_root(self, exporter, events):
+    def test_ut_evl_004_events_parented_to_agent_root(self, exporter, events):
         def judge(i, o, e):
             return EvalScore(name="relevance", value=0.7, label="relevant", explanation="ok")
 
@@ -729,7 +738,7 @@ class TestEvaluateEvents:
         assert lr.severity_number.value == 9
         assert rec.instrumentation_scope.name == "opensearch-genai-observability-sdk-py"
 
-    def test_crashed_case_emits_error_result_per_scorer(self, exporter, events):
+    def test_ut_evl_023_crashed_case_emits_error_result_per_scorer(self, exporter, events):
         @scorer(name="answer_quality", threshold=4, evaluator="judge", evaluator_type="llm_judge")
         def quality(i, o, e):
             return 5.0
@@ -761,9 +770,9 @@ class TestEvaluateEvents:
             if r.log_record.attributes["test.case.id"] == "bad"
         ]
         assert sorted(lr.attributes["gen_ai.evaluation.name"] for lr in bad) == [
-            "<lambda>",
             "answer_quality",
             "exact",
+            "score",
         ]
         for lr in bad:
             a = lr.attributes
@@ -783,7 +792,7 @@ class TestEvaluateEvents:
         )
         assert by_name["answer_quality"][THRESHOLD] == 4.0
         assert by_name["exact"]["opensearch.gen_ai.evaluation.evaluator.name"] == "exact"
-        assert "opensearch.gen_ai.evaluation.evaluator.name" not in by_name["<lambda>"]
+        assert "opensearch.gen_ai.evaluation.evaluator.name" not in by_name["score"]
         good = [r for r in events(EVALUATION) if r.log_record.attributes["test.case.id"] == "good"]
         assert len(good) == 3
         assert all("error.type" not in r.log_record.attributes for r in good)
@@ -822,7 +831,7 @@ class TestEvaluateEvents:
         assert any("scorer broke" in e for e in result.cases[0].scorer_errors)
         assert result.summary.error_count == 1
 
-    def test_untraced_task_events_without_trace_context(self, exporter, events):
+    def test_ut_evl_024_untraced_task_events_without_trace_context(self, exporter, events):
         result = evaluate(
             name="untraced",
             task=lambda x: x,
@@ -846,7 +855,7 @@ class TestEvaluateEvents:
         lr = events(EVALUATION)[0].log_record
         assert lr.trace_id == 0 and lr.span_id == 0
 
-    def test_agent_run_is_own_trace_inside_active_span(self, exporter):
+    def test_ut_evl_005_agent_run_is_own_trace_inside_active_span(self, exporter):
         tracer = trace.get_tracer("test")
         with tracer.start_as_current_span("outer") as outer:
             evaluate(name="nested", task=_traced_agent(), data=[{"input": "q1"}], scores=[])
@@ -868,13 +877,14 @@ class TestEvaluateEvents:
             scores=[scorer_fn],
         )
         s = result.summary
-        assert (s.total_cases, s.pass_count, s.fail_count, s.error_count) == (4, 2, 0, 2)
-        assert [c.status for c in result.cases] == ["pass", "error", "error", "pass"]
+        assert (s.total_cases, s.pass_count, s.fail_count, s.error_count) == (4, 0, 0, 2)
+        assert s.scored_count == 2
+        assert [c.status for c in result.cases] == ["scored", "error", "error", "scored"]
         # One evaluation result per case (the scorer), nothing else.
         assert len(log_exporter.get_finished_logs()) == 4
         _assert_only_evaluation_events(log_exporter)
 
-    def test_spans_outside_evaluate_not_stamped(self, exporter):
+    def test_ut_evl_025_spans_outside_evaluate_not_stamped(self, exporter):
         evaluate(name="before", task=_traced_agent(), data=[{"input": "q1"}], scores=[])
         exporter.clear()
         _traced_agent()("q2")
@@ -898,12 +908,12 @@ class TestEvaluateEvents:
 
 
 class TestBenchmarkEvents:
-    def test_no_spans(self, exporter):
+    def test_ut_ben_033_no_spans(self, exporter):
         with Benchmark(name="b-no-spans") as b:
             b.log(input="q1", scores={"a": 1.0})
         assert exporter.get_finished_spans() == ()
 
-    def test_score_events_without_link(self, events, log_exporter):
+    def test_ut_ben_032_score_events_without_link(self, events, log_exporter):
         with Benchmark(name="b-evt", metadata={"model": "gpt-4"}) as b:
             b.log(
                 input="q1",
@@ -937,12 +947,13 @@ class TestBenchmarkEvents:
         b.log(input="q2", status="fail")
         b.log(input="q3", error="boom", error_type="TimeoutError")
         summary = b.close()
-        assert [c.status for c in b._cases] == ["pass", "fail", "error"]
+        assert [c.status for c in b._cases] == ["scored", "fail", "error"]
         assert b._cases[2].error_type == "TimeoutError"
-        assert (summary.pass_count, summary.fail_count, summary.error_count) == (1, 1, 1)
+        assert (summary.pass_count, summary.fail_count, summary.error_count) == (0, 1, 1)
+        assert summary.scored_count == 1
         _assert_only_evaluation_events(log_exporter)
 
-    def test_invalid_status_raises(self):
+    def test_ut_ben_003_invalid_status_raises(self):
         with Benchmark(name="b-bad-status") as b:
             with pytest.raises(ValueError, match="status must be one of"):
                 b.log(input="q1", status="skipped")
@@ -970,7 +981,7 @@ class TestScorerDecorator:
         assert exact("q", "a", None) == 1.0
         assert exact.scorer_spec.name is None
 
-    def test_threshold_defaults_direction_maximize(self):
+    def test_ut_evl_026_threshold_defaults_direction_maximize(self):
         @scorer(threshold=4)
         def q(i, o, e):
             return 4.0
@@ -989,7 +1000,7 @@ class TestScorerDecorator:
         with pytest.raises(TypeError):
             scorer(threshold="4")
 
-    def test_float_result_uses_declared_name_and_rule(self, events):
+    def test_ut_evl_006_float_result_uses_declared_name_and_rule(self, events):
         @scorer(
             name="answer_quality",
             threshold=4,
@@ -1016,7 +1027,7 @@ class TestScorerDecorator:
         assert result.cases[0].scores == {"answer_quality": 3.0}
         assert result.cases[0].verdicts == {"answer_quality": "fail"}
 
-    def test_eval_score_fields_override_declaration(self, events):
+    def test_ut_evl_038_eval_score_fields_override_declaration(self, events):
         @scorer(name="latency_budget", direction="minimize", threshold=12)
         def latency(i, o, e):
             return EvalScore(name="latency_budget", value=13.0, threshold=15)
@@ -1027,7 +1038,7 @@ class TestScorerDecorator:
         assert a["opensearch.gen_ai.evaluation.score.direction"] == "minimize"
         assert a[LABEL] == "pass"
 
-    def test_passed_and_label_propagate(self, events):
+    def test_ut_evl_027_passed_and_label_propagate(self, events):
         def checks(i, o, e):
             return [
                 EvalScore(name="a", value=0.5, passed=True),
@@ -1045,7 +1056,7 @@ class TestScorerDecorator:
         assert grades["d"].log_record.attributes[LABEL] == "pass"  # label wins
         assert result.cases[0].scores == {"a": 0.5, "b": 0.5, "d": 0.5}
 
-    def test_bool_result_is_a_verdict(self, events):
+    def test_ut_evl_007_bool_result_is_a_verdict(self, events):
         @scorer(name="tool_selection")
         def tools_ok(i, o, e):
             return False
@@ -1057,11 +1068,14 @@ class TestScorerDecorator:
 
 
 class TestCaseStatusFromVerdicts:
-    def test_no_rules_case_passes(self, events):
+    def test_ut_ben_002_no_rules_case_is_scored(self, events):
+        """No verdict: neither passed nor failed, as in OpenSearch Dashboards (#52)."""
         result = evaluate(
             name="no-rules", task=lambda x: x, data=[{"input": "q"}], scores=[lambda i, o, e: 0.0]
         )
-        assert result.cases[0].status == "pass"
+        assert result.cases[0].status == "scored"
+        assert result.summary.pass_count == 0
+        assert result.summary.scored_count == 1
         assert result.cases[0].verdicts is None
         assert LABEL not in events(EVALUATION)[0].log_record.attributes
 
@@ -1094,7 +1108,7 @@ class TestCaseStatusFromVerdicts:
 
 
 class TestScorerErrorGradeName:
-    def test_error_grade_uses_declared_name(self, events):
+    def test_ut_evl_028_error_grade_uses_declared_name(self, events):
         @scorer(name="answer_quality", threshold=4, score_min=1, score_max=5)
         def quality(i, o, e):
             raise RuntimeError("judge down")
@@ -1141,7 +1155,7 @@ class TestLabelVerdictRule:
         assert (a[LABEL], a[JUDGE_LABEL]) == ("fail", "partially_correct")
         assert case.status == "fail"
 
-    def test_uppercase_verdict_label_stored_lowercase(self, events):
+    def test_ut_evl_029_uppercase_verdict_label_stored_lowercase(self, events):
         case = self._log(EvalScore(name="ok", value=1.0, label="PASS"))
         a = _grades(events)["ok"].log_record.attributes
         assert a[LABEL] == "pass"
@@ -1167,7 +1181,7 @@ class TestLabelVerdictRule:
 
 
 class TestBenchmarkVerdicts:
-    def test_eval_score_list_with_verdicts(self, events):
+    def test_ut_ben_044_eval_score_list_with_verdicts(self, events):
         with Benchmark(name="bench-verdicts") as b:
             b.log(
                 input="q",
@@ -1186,10 +1200,10 @@ class TestBenchmarkVerdicts:
         assert grades["tool_selection"].log_record.attributes[LABEL] == "pass"
         assert b._cases[0].status == "fail"
 
-    def test_dict_scores_unchanged(self, events):
+    def test_ut_ben_045_dict_scores_unchanged(self, events):
         with Benchmark(name="bench-dict") as b:
             b.log(input="q", scores={"accuracy": 0.0})
-        assert b._cases[0].status == "pass"
+        assert b._cases[0].status == "scored"
         assert LABEL not in events(EVALUATION)[0].log_record.attributes
 
     def test_explicit_status_wins(self, events):
@@ -1207,7 +1221,7 @@ EXPECTED_TRUNCATED = "opensearch.test.case.expected_truncated"
 
 
 class TestExpectedOutput:
-    def test_string_on_every_result_of_the_case(self, events):
+    def test_ut_ben_046_string_on_every_result_of_the_case(self, events):
         with Benchmark(name="exp-str") as b:
             b.log(input="q", expected="Paris", scores={"a": 1.0, "b": 0.5})
         records = events(EVALUATION)
@@ -1230,7 +1244,7 @@ class TestExpectedOutput:
         assert a[EXPECTED] == '{"city":"Paris","n":1}'
         assert EXPECTED_TRUNCATED not in a
 
-    def test_truncated_at_8192(self, events):
+    def test_ut_ben_019_truncated_at_8192(self, events):
         with Benchmark(name="exp-long") as b:
             b.log(input="q", expected="x" * 40000, scores={"a": 1.0})
         a = events(EVALUATION)[0].log_record.attributes
@@ -1275,7 +1289,7 @@ class TestExpectedOutput:
         assert EXPECTED not in a
         assert EXPECTED_TRUNCATED not in a
 
-    def test_on_error_results_and_not_on_root_span(self, exporter, events):
+    def test_ut_ben_047_on_error_results_and_not_on_root_span(self, exporter, events):
         tracer = trace.get_tracer("test")
 
         def crashing(x):
@@ -1322,7 +1336,7 @@ class TestRecordExpected:
         assert records[0].log_record.attributes[EXPECTED_TRUNCATED] is True
         assert records[1].log_record.attributes[EXPECTED] == "Paris"
 
-    def test_benchmark_off_writes_neither(self, events):
+    def test_ut_ben_020_benchmark_off_writes_neither(self, events):
         with Benchmark(name="rec-off", record_expected=False) as b:
             b.log(input="q", expected="x" * 40000, scores={"a": 1.0, "b": 0.5})
             b.log(input="q2", expected="short", scores={"a": 1.0}, error_type="ValueError")
@@ -1369,7 +1383,7 @@ class TestJudgeTraceIdFromEvalScore:
             b.log(input="q", scores=[EvalScore(name="a", value=1.0, judge_trace_id="ab" * 16)])
         assert events(EVALUATION)[0].log_record.attributes[self.JUDGE] == "ab" * 16
 
-    def test_evaluate_scorer(self, events):
+    def test_ut_evl_032_evaluate_scorer(self, events):
         def judge(input_val, output, expected):
             return EvalScore(name="q", value=0.9, judge_trace_id="cd" * 16)
 
@@ -1415,7 +1429,7 @@ class TestScorerReturnTypes:
         a = _grades(events)["s"].log_record.attributes
         assert a["gen_ai.evaluation.score.value"] == float(value)
         assert type(result.cases[0].scores["s"]) is float
-        assert result.cases[0].status == "pass"
+        assert result.cases[0].status == "scored"
 
     def test_eval_score_value_converted_to_float(self, events):
         result = self._run(lambda i, o, e: EvalScore(name="x", value=_RealLike(2)))
@@ -1435,7 +1449,7 @@ class TestScorerReturnTypes:
         ],
         ids=["bool-like", "decimal", "none", "dict", "str", "mixed-list", "str-value"],
     )
-    def test_unsupported_returns_error_result(self, value, events, caplog):
+    def test_ut_evl_008_unsupported_returns_error_result(self, value, events, caplog):
         @scorer(name="s", threshold=0.5)
         def s(i, o, e):
             return value
@@ -1454,7 +1468,7 @@ class TestScorerReturnTypes:
         assert "Scorer s returned" in case.scorer_errors[0]
         assert "Scorer s returned" in caplog.text
 
-    def test_async_scorer_is_not_called(self, events, caplog, recwarn):
+    def test_ut_evl_034_an_async_scorer_is_awaited(self, events, recwarn):
         calls = []
 
         async def judge(i, o, e):
@@ -1462,35 +1476,32 @@ class TestScorerReturnTypes:
             return 1.0
 
         result = self._run(judge)
-        assert calls == []
-        assert _grades(events)["judge"].log_record.attributes["error.type"] == "TypeError"
-        assert result.cases[0].status == "error"
-        assert "is async" in caplog.text
+        assert calls == [1]
+        assert _grades(events)["judge"].log_record.attributes[
+            "gen_ai.evaluation.score.value"
+        ] == pytest.approx(1.0)
+        assert result.cases[0].scores == {"judge": 1.0}
         assert not [w for w in recwarn if "never awaited" in str(w.message)]
 
-    def test_async_scorer_behind_decorator(self, events):
+    def test_ut_evl_034_an_async_scorer_behind_the_decorator_is_awaited(self, events):
         @scorer(name="quality")
         async def judge(i, o, e):
             return 1.0
 
-        self._run(judge)
-        assert _grades(events)["quality"].log_record.attributes["error.type"] == "TypeError"
+        result = self._run(judge)
+        assert "error.type" not in _grades(events)["quality"].log_record.attributes
+        assert result.cases[0].scores == {"quality": 1.0}
 
-    def test_returned_coroutine_is_closed(self, events, recwarn):
+    def test_ut_evl_034_a_coroutine_a_plain_scorer_returns_is_awaited(self, events, recwarn):
         async def judge():
             return 1.0
 
-        coros = []
-
         def sync_wrapper(i, o, e):
-            coro = judge()
-            coros.append(coro)
-            return coro
+            return judge()
 
         result = self._run(sync_wrapper)
-        assert coros[0].cr_frame is None  # closed
-        assert result.cases[0].error_type == "TypeError"
-        assert "awaitable" in result.cases[0].scorer_errors[0]
+        assert result.cases[0].scores == {"sync_wrapper": 1.0}
+        assert result.cases[0].scorer_errors is None
         assert not [w for w in recwarn if "never awaited" in str(w.message)]
 
     def test_numpy_types(self, events):
@@ -1535,7 +1546,7 @@ class TestRunLabels:
             assert a[RUN_DESC_KEY] == "Shorter system prompt"
             assert a["test.suite.run.id"]
 
-    def test_run_labels_on_events_not_on_agent_root_spans(self, events, exporter):
+    def test_ut_evl_040_run_labels_on_events_not_on_agent_root_spans(self, events, exporter):
         evaluate(
             "suite",
             task=_traced_agent(),
@@ -1558,7 +1569,7 @@ class TestRunLabels:
         assert RUN_NAME_KEY not in a
         assert RUN_DESC_KEY not in a
 
-    def test_description_truncated_to_1024(self, events):
+    def test_ut_ben_021_description_truncated_to_1024(self, events):
         evaluate(
             "suite",
             task=lambda x: x,
@@ -1569,19 +1580,36 @@ class TestRunLabels:
         a = events(EVALUATION)[0].log_record.attributes
         assert len(a[RUN_DESC_KEY]) == 1024
 
-    def test_benchmark_run_name_and_description(self, events):
+    def test_ut_ben_048_benchmark_run_name_and_description(self, events):
         with Benchmark(name="b", run_name="nightly", run_description="desc") as b:
             b.log(input="q", scores={"acc": 1.0})
         a = events(EVALUATION)[0].log_record.attributes
         assert a[RUN_NAME_KEY] == "nightly"
         assert a[RUN_DESC_KEY] == "desc"
 
-    def test_metadata_cannot_set_run_labels(self, events):
+    def test_ut_ben_049_metadata_cannot_set_run_labels(self, events):
         with Benchmark(name="b", run_name="real", metadata={RUN_NAME_KEY: "spoofed"}) as b:
             b.log(input="q", scores={"acc": 1.0}, metadata={RUN_DESC_KEY: "spoofed"})
         a = events(EVALUATION)[0].log_record.attributes
         assert a[RUN_NAME_KEY] == "real"
         assert RUN_DESC_KEY not in a
+
+
+class TestRunLabelChecks:
+    def test_ut_ben_022_blank_run_labels_are_left_out(self, events):
+        with Benchmark(name="b", run_name="  ", run_description="\n") as b:
+            b.log(input="q", scores={"x": 1.0})
+        attrs = events("gen_ai.evaluation.result")[0].log_record.attributes
+        assert RUN_NAME_KEY not in attrs
+        assert "opensearch.test.suite.run.description" not in attrs
+
+    @pytest.mark.parametrize("kwargs", [{"run_name": 5}, {"run_description": ["x"]}])
+    def test_ut_ben_023_run_labels_must_be_strings(self, kwargs):
+        name = next(iter(kwargs))
+        with pytest.raises(ValueError, match=f"{name} must be a string"):
+            Benchmark(name="b", **kwargs)
+        with pytest.raises(ValueError, match=f"{name} must be a string"):
+            evaluate(name="e", task=lambda q: q, data=[{"input": "q"}], scores=[], **kwargs)
 
 
 class TestScorerJudgeContext:
@@ -1614,7 +1642,7 @@ class TestScorerJudgeContext:
         with pytest.raises(TypeError):
             self._judge(judge_system_instructions="s")
 
-    def test_judge_context_on_error_results(self, events):
+    def test_ut_evl_037_judge_context_on_error_results(self, events):
         @scorer(name="q", judge_model="m1", description="d")
         def broken(i, o, e):
             raise RuntimeError("boom")
@@ -1625,7 +1653,7 @@ class TestScorerJudgeContext:
         assert a["gen_ai.request.model"] == "m1"
         assert a["opensearch.gen_ai.evaluation.evaluator.description"] == "d"
 
-    def test_judge_context_only_on_the_scorers_own_evaluator(self, events):
+    def test_ut_evl_039_judge_context_only_on_the_scorers_own_evaluator(self, events):
         @scorer(name="mixed", evaluator="checks_x", description="checks X", judge_model="m1")
         def mixed(i, o, e):
             return [
@@ -1766,7 +1794,7 @@ class TestScorerJudgeContext:
         assert "opensearch.gen_ai.evaluation.score.threshold" not in attrs
         assert "gen_ai.evaluation.score.label" not in attrs
         assert attrs["opensearch.gen_ai.evaluation.evaluator.name"] == "my-judge"
-        assert result.cases[0].status == "pass"
+        assert result.cases[0].status == "scored"
 
     def test_non_string_description_is_text(self, events):
         @scorer(name="d", description=123)
@@ -1809,7 +1837,7 @@ class TestJudgeContextMetadata:
         "gen_ai.prompt.version": "v1",
     }
 
-    def test_benchmark_metadata_sets_judge_context(self, events, caplog):
+    def test_ut_ben_052_benchmark_metadata_sets_judge_context(self, events, caplog):
         with Benchmark(name="b", metadata=self.JUDGE) as b:
             b.log(input="q", scores={"faithfulness": 0.8})
         a = events(EVALUATION)[0].log_record.attributes
@@ -1864,7 +1892,8 @@ class TestJudgeContextMetadata:
                         EvalScore(name="b", value=1.0, metadata={"gen_ai.evaluation.name": "z"}),
                     ],
                 )
-        assert caplog.text.count("'error.type'") == 1
+        # Once per key and source: run metadata, then score metadata, over 3 cases.
+        assert caplog.text.count("'error.type'") == 2
         assert caplog.text.count("'gen_ai.evaluation.name'") == 1
         assert len(events(EVALUATION)) == 6
 
@@ -1912,7 +1941,7 @@ class TestEvalScoreEvaluator:
         assert c[self.NAME] == "ragas"
         assert self.TYPE not in c
 
-    def test_benchmark_error_results_keep_evaluator(self, events):
+    def test_ut_ben_050_benchmark_error_results_keep_evaluator(self, events):
         with Benchmark(name="b") as b:
             b.log(
                 input="q",
@@ -2009,7 +2038,7 @@ class TestScorerOwnership:
         result = self._run(unnamed)
         attrs = self._by_name(events)["score"]
         assert "opensearch.gen_ai.evaluation.score.threshold" not in attrs
-        assert result.cases[0].status == "pass"
+        assert result.cases[0].status == "scored"
 
     def test_score_named_like_the_scorer_gets_no_declared_identity(self, events):
         @scorer(
@@ -2082,14 +2111,14 @@ class TestScorerOwnership:
         assert self._by_name(events)["q2"]["gen_ai.evaluation.score.label"] == "fail"
         assert result.cases[0].status == "fail"
 
-    def test_warns_once_when_a_rule_reaches_no_result(self, events, caplog):
+    def test_ut_evl_010_warns_once_when_a_rule_reaches_no_result(self, events, caplog):
         @scorer(threshold=0.7)
         def deepeval_wrap(i, o, e):
             return [EvalScore(name="faithfulness", value=0.2, evaluator="deepeval.faithfulness")]
 
         result = self._run(deepeval_wrap, cases=2)
         self._run(deepeval_wrap)
-        assert [c.status for c in result.cases] == ["pass", "pass"]
+        assert [c.status for c in result.cases] == ["scored", "scored"]
         assert caplog.text.count("applied to no result") == 1
         assert "'deepeval_wrap'" in caplog.text
         assert "every result it returned names another evaluator" in caplog.text
@@ -2114,7 +2143,7 @@ class TestScorerOwnership:
             self._run(fn)
         assert "apply to no result" not in caplog.text
 
-    def test_benchmark_log_defaults_skip_a_score_with_another_evaluator(self, events):
+    def test_ut_ben_051_benchmark_log_defaults_skip_a_score_with_another_evaluator(self, events):
         with Benchmark(name="b") as b:
             b.log(
                 input="q",
@@ -2150,7 +2179,7 @@ class TestLocalResultsByEvaluator:
     ``"<name> (<evaluator>)"``. A case fails when any result fails.
     """
 
-    def test_foreign_pass_does_not_hide_an_own_fail(self, events):
+    def test_ut_evl_009_foreign_pass_does_not_hide_an_own_fail(self, events):
         # Review repro: the own 0.2 fail used to be overwritten by DeepEval's pass.
         @scorer(name="faithfulness", threshold=0.7)
         def faith(i, o, e):
@@ -2280,7 +2309,7 @@ class TestEvaluatorNormalization:
         result = evaluate(
             "s", task=lambda x: x, data=[{"input": f"q{i}"} for i in range(3)], scores=[q]
         )
-        assert [c.status for c in result.cases] == ["pass", "pass", "pass"]
+        assert [c.status for c in result.cases] == ["scored", "scored", "scored"]
         names = [a[self.NAME] for a in self._attrs(events)]
         assert names == ["123", "Plain.JUDGE", "deepeval.faithfulness"]
 
@@ -2291,7 +2320,7 @@ class TestEvaluatorNormalization:
         assert len(b._cases) == 2
         assert [a[self.NAME] for a in self._attrs(events)] == ["7", "8"]
 
-    def test_eval_score_evaluator_is_stripped_and_blank_is_none(self):
+    def test_ut_evl_041_eval_score_evaluator_is_stripped_and_blank_is_none(self):
         assert EvalScore(name="a", value=1.0, evaluator=" judge ").evaluator == "judge"
         assert EvalScore(name="a", value=1.0, evaluator="   ").evaluator is None
         assert EvalScore(name="a", value=1.0, evaluator=3).evaluator == "3"
@@ -2529,3 +2558,181 @@ class TestMetadataJudgeKeysAreRunLevel:
             for r in events(EVALUATION)
         }
         assert models == {"own": "own-model", "faith": "run-model"}
+
+
+# ---------------------------------------------------------------------------
+# Defensive paths
+# ---------------------------------------------------------------------------
+
+
+class TestBenchmarkEdges:
+    def test_evaluator_with_broken_str_is_unset(self, caplog):
+        from opensearch_genai_observability_sdk_py.benchmark import _evaluator_name
+
+        class Broken:
+            def __str__(self):
+                raise RuntimeError("no text")
+
+        assert _evaluator_name(Broken()) is None
+        assert "could not be converted to text" in caplog.text
+
+    def test_declared_fields_without_spec(self):
+        from opensearch_genai_observability_sdk_py.benchmark import _declared_fields
+
+        assert _declared_fields(None) == []
+
+    def test_log_type_warning_is_once_per_pair(self, caplog):
+        from opensearch_genai_observability_sdk_py.benchmark import (
+            _warn_log_type_reaches_no_score,
+        )
+
+        _warn_log_type_reaches_no_score("judge", "llm", set())
+        _warn_log_type_reaches_no_score("judge", "llm", set())
+        assert caplog.text.count("applied to no score of the run") == 1
+
+    def test_second_root_span_is_stamped_but_first_stays_root(self, exporter):
+        tracer = trace.get_tracer("t")
+
+        def task(x):
+            with tracer.start_as_current_span("first"):
+                pass
+            with tracer.start_as_current_span("second"):
+                pass
+            return x
+
+        evaluate(name="two-roots", task=task, data=[{"input": "q"}], scores=[])
+        spans = {s.name: s for s in exporter.get_finished_spans()}
+        assert spans["first"].attributes["test.suite.name"] == "two-roots"
+        assert spans["second"].attributes["test.suite.name"] == "two-roots"
+
+    def test_stamper_lifecycle_methods_are_no_ops(self):
+        from opensearch_genai_observability_sdk_py.benchmark import _CaseRootStamper
+
+        stamper = _CaseRootStamper()
+        assert stamper.on_end(None) is None
+        assert stamper.shutdown() is None
+        assert stamper.force_flush() is True
+
+    def test_ut_evl_043_a_provider_without_add_span_processor_warns_once_per_process(
+        self, monkeypatch, caplog
+    ):
+        import asyncio
+
+        from opensearch_genai_observability_sdk_py import Benchmark, aevaluate
+        from opensearch_genai_observability_sdk_py import benchmark as bm
+
+        monkeypatch.setattr(bm.trace, "get_tracer_provider", lambda: object())
+        evaluate("no-stamping", task=lambda q: q, data=[{"input": 1}], scores=[])
+        asyncio.run(aevaluate("no-stamping", task=lambda q: q, data=[], scores=[]))
+        with Benchmark(name="no-stamping") as bench, bench.case(case_id="c"):
+            pass
+        records = [r for r in caplog.records if r.getMessage() == bm.NO_SPAN_PROCESSOR_MESSAGE]
+        assert len(records) == 1 and records[0].levelname == "WARNING"
+        assert bm.NO_SPAN_PROCESSOR_MESSAGE == (
+            "evaluate(): the global TracerProvider has no add_span_processor; "
+            "agent spans will not be stamped with test.* attributes"
+        )
+
+    def test_non_coroutine_awaitable_scorer_result_is_unsupported(self):
+        from opensearch_genai_observability_sdk_py.benchmark import _scorer_results
+
+        class Awaitable:
+            def __await__(self):
+                yield None
+
+        scores, reason = _scorer_results(Awaitable(), "s")
+        assert scores is None
+        assert reason.startswith("an awaitable (Awaitable)")
+
+
+class TestScoredStatus:
+    """#52: error > fail > pass > scored, as OpenSearch Dashboards caseStatusOf."""
+
+    @pytest.mark.parametrize(
+        ("errored", "verdicts", "expected"),
+        [
+            (True, {"a": "fail"}, "error"),
+            (False, {"a": "fail", "b": "pass"}, "fail"),
+            (False, {"a": "pass"}, "pass"),
+            (False, {}, "scored"),
+        ],
+    )
+    def test_ut_ben_001_case_status_order(self, errored, verdicts, expected):
+        from opensearch_genai_observability_sdk_py.benchmark import _case_status
+
+        assert _case_status(errored=errored, verdicts=verdicts) == expected
+
+    def test_pass_with_unjudged_scores_passes(self, events):
+        with Benchmark(name="mixed") as b:
+            b.log(
+                input="q",
+                scores=[
+                    EvalScore(name="ok", value=1.0, label="pass"),
+                    EvalScore(name="n", value=3),
+                ],
+            )
+        assert b._cases[0].status == "pass"
+
+    def test_ut_ben_001_summary_counts_and_pass_rate(self, events):
+        with Benchmark(name="rate") as b:
+            b.log(input="p1", scores=[EvalScore(name="x", value=1.0, threshold=0.5)])
+            b.log(input="p2", scores=[EvalScore(name="x", value=0.9, threshold=0.5)])
+            b.log(input="p3", scores=[EvalScore(name="x", value=0.8, threshold=0.5)])
+            b.log(input="f1", scores=[EvalScore(name="x", value=0.1, threshold=0.5)])
+            b.log(input="s1", scores={"x": 0.42})
+            b.log(input="e1", error_type="TimeoutError", scores={"x": 0.0})
+        summary = b.close()
+        assert (
+            summary.pass_count,
+            summary.fail_count,
+            summary.error_count,
+            summary.scored_count,
+        ) == (3, 1, 1, 1)
+        assert summary.pass_rate == 0.75
+        # Averages are unchanged: every case with a value counts, scored ones too.
+        assert summary.scores["x"].count == 5
+        assert summary.scores["x"].avg == pytest.approx((1.0 + 0.9 + 0.8 + 0.1 + 0.42) / 5)
+
+    def test_ut_ben_003_explicit_scored_status(self, events):
+        with Benchmark(name="explicit") as b:
+            b.log(input="q", scores=[EvalScore(name="x", value=1.0, passed=True)], status="scored")
+        assert b._cases[0].status == "scored"
+        assert b.close().scored_count == 1
+
+    def test_issue_repro(self, events):
+        def relevance(input, output, expected):
+            return 0.42
+
+        result = evaluate(
+            name="no-verdict", task=lambda q: "answer", data=[{"input": "q"}], scores=[relevance]
+        )
+        assert (result.summary.pass_count, result.cases[0].status) == (0, "scored")
+
+    def test_summary_positional_construction_still_works(self):
+        s = BenchmarkSummary("n", "r", 1, 1, 0, 0, 1.0, {})
+        assert s.scored_count == 0
+        assert s.pass_rate == 1.0
+
+
+class TestBenchmarkLogIdLength:
+    """Trace ids are 1 to 32 hex digits, span ids 1 to 16; a real 0x prefix is allowed."""
+
+    def test_ut_ben_027_ids_longer_than_otel_ids_give_no_trace_context_and_warn_once(
+        self, events, caplog
+    ):
+        from opensearch_genai_observability_sdk_py._internal import parse_hex
+
+        caplog.set_level("WARNING")
+        with Benchmark(name="ids") as bench:
+            bench.log(input="q", scores={"too_long": 1.0}, trace_id="a" * 33)
+            bench.log(input="q", scores={"x_prefix": 1.0}, trace_id="x" + "a" * 31)
+            bench.log(input="q", scores={"long_span": 1.0}, trace_id="a" * 32, span_id="b" * 17)
+            bench.log(input="q", scores={"prefixed": 1.0}, trace_id="0x" + "c" * 32)
+        records = {r.log_record.attributes["gen_ai.evaluation.name"]: r for r in events(EVALUATION)}
+        for name in ("too_long", "x_prefix", "long_span"):
+            assert not records[name].log_record.trace_id, name
+        assert format(records["prefixed"].log_record.trace_id, "032x") == "c" * 32
+        assert caplog.text.count("Benchmark.log(): invalid trace_id") == 1
+        assert parse_hex("0x00ff") == 255 and parse_hex("00ff") == 255
+        assert parse_hex("x00ff") is None and parse_hex("0") is None and parse_hex(5) is None
+        assert parse_hex("f" * 17, 16) is None and parse_hex("f" * 16, 16) == 2**64 - 1

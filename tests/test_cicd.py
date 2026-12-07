@@ -16,11 +16,11 @@ GITHUB = {
 }
 
 
-def test_outside_ci_sets_nothing():
+def test_ut_ci_004_outside_ci_sets_nothing():
     assert ci_pipeline_attributes(environ={}) == {}
 
 
-def test_github_actions():
+def test_ut_ci_001_github_actions():
     assert ci_pipeline_attributes(environ=GITHUB) == {
         "cicd.pipeline.name": "agent-evals",
         "cicd.pipeline.run.id": "120912",
@@ -28,7 +28,7 @@ def test_github_actions():
     }
 
 
-def test_gitlab_ci():
+def test_ut_ci_002_gitlab_ci():
     env = {
         "GITLAB_CI": "true",
         "CI_PIPELINE_NAME": "evals",
@@ -42,7 +42,7 @@ def test_gitlab_ci():
     }
 
 
-def test_jenkins():
+def test_ut_ci_003_jenkins():
     env = {
         "JENKINS_URL": "https://ci",
         "BUILD_ID": "42",
@@ -52,7 +52,7 @@ def test_jenkins():
     assert ci_pipeline_attributes(environ=env)["cicd.pipeline.run.id"] == "42"
 
 
-def test_override_and_unknown_keys(caplog):
+def test_ut_ci_005_override_and_unknown_keys(caplog):
     out = ci_pipeline_attributes({"cicd.pipeline.run.id": "x1", "cicd.bogus": "y"}, environ={})
     assert out == {"cicd.pipeline.run.id": "x1"}
     assert "cicd.bogus" in caplog.text
@@ -73,7 +73,7 @@ def _ci_env(monkeypatch):
         monkeypatch.setenv(k, v)
 
 
-def test_evaluation_events_and_root_span_carry_cicd(monkeypatch, events, exporter):
+def test_ut_ci_006_evaluation_events_and_root_span_carry_cicd(monkeypatch, events, exporter):
     from opensearch_genai_observability_sdk_py import observe
 
     @observe(name="agent")
@@ -97,7 +97,7 @@ def test_outside_ci_events_have_no_cicd(monkeypatch, events):
     assert not any(k.startswith("cicd.") for k in attrs)
 
 
-def test_benchmark_score_events_carry_cicd(monkeypatch, events):
+def test_ut_ci_007_benchmark_score_events_carry_cicd(monkeypatch, events):
     from opensearch_genai_observability_sdk_py import Benchmark
 
     _ci_env(monkeypatch)
@@ -106,3 +106,15 @@ def test_benchmark_score_events_carry_cicd(monkeypatch, events):
     attrs = events("gen_ai.evaluation.result")[0].log_record.attributes
     assert attrs["cicd.pipeline.run.id"] == "120912"
     assert attrs["cicd.pipeline.run.url.full"].endswith("/actions/runs/120912")
+
+
+def test_github_without_server_or_repo_has_no_url():
+    env = {"GITHUB_ACTIONS": "true", "GITHUB_WORKFLOW": "ci", "GITHUB_RUN_ID": "7"}
+    attrs = ci_pipeline_attributes(environ=env)
+    assert attrs == {"cicd.pipeline.name": "ci", "cicd.pipeline.run.id": "7"}
+
+
+def test_empty_override_value_is_ignored():
+    env = {"GITHUB_ACTIONS": "true", "GITHUB_WORKFLOW": "ci", "GITHUB_RUN_ID": "7"}
+    attrs = ci_pipeline_attributes({"cicd.pipeline.name": ""}, environ=env)
+    assert attrs["cicd.pipeline.name"] == "ci"

@@ -123,8 +123,28 @@ Examples:
 
 - Write unit tests for new functionality
 - Use pytest with clear, descriptive test names
-- Mock external dependencies (AWS services, OTEL exporters)
-- Maintain or improve test coverage
+- Mock external dependencies (AWS services, OTEL exporters) in unit tests
+- The unit tests cover every line and branch of the package; CI fails below 100%:
+  ```bash
+  pytest tests/ --cov=opensearch_genai_observability_sdk_py --cov-branch
+  ```
+
+#### Integration tests
+
+`integration/` runs the SDK against a real OpenSearch 3.x, Data Prepper and OTel Collector (`integration/stack/docker-compose.yml`, the pipelines of the [observability stack](https://github.com/opensearch-project/observability-stack)): `register()` and `@observe` send spans and evaluation results over OTLP, Data Prepper writes them to `otel-v1-apm-span-*`, `otel-v1-genai-evaluation*` and `logs-otel-v1*`, and `OpenSearchTraceRetriever` reads them back with DSL and PPL. SigV4 signing is checked by a local proxy that verifies each signature with botocore, using fake credentials. The stack publishes its ports on 127.0.0.1 only (OpenSearch 19400, OTLP HTTP 19318, OTLP gRPC 19317, Data Prepper 19890) under the compose project `sdkpy-it`, so it runs next to another stack. A second OpenSearch, `opensearch-secure` (https on 19443, security plugin on), serves the retriever authentication tests: basic auth, JWT bearer tokens, client certificates and a private CA. Its users, JWT key and certificates are TEST ONLY: the certificates are generated at startup into `integration/stack/secure/certs/` (gitignored); delete that directory to get new ones.
+
+```bash
+pip install -e ".[dev,openai]" openai   # openai: the auto-instrumentation tests
+docker compose -p sdkpy-it -f integration/stack/docker-compose.yml up -d --wait
+pytest integration/ --cov=opensearch_genai_observability_sdk_py --cov-branch --cov-fail-under=95
+docker compose -p sdkpy-it -f integration/stack/docker-compose.yml down -v
+```
+
+Every scenario listed in `tests/SCENARIOS.md` and `integration/SCENARIOS.md` is tested in both SDKs (Python and TypeScript), with its id at the start of the test name: `IT-RET-013` is `test_it_ret_013_...`. Add a listed id to a new test that covers it; ask before adding an id, so both SDKs keep the same lists. `python scripts/check_scenarios.py` (run in the CI lint job) fails when a listed id has no test or a test names an unlisted id.
+
+The integration tests lower the cluster setting `plugins.query.size_limit` for the paging tests and restore it afterwards.
+
+CI runs them in the `integration` job and fails below 95% line and branch coverage of the package (integration tests alone). Override the stack URLs with `SDKPY_IT_OPENSEARCH_URL`, `SDKPY_IT_OTLP_HTTP_URL`, `SDKPY_IT_OTLP_GRPC_URL` and `SDKPY_IT_DATA_PREPPER_GRPC_URL`.
 
 ### Documentation
 

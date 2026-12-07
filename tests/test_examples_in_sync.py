@@ -20,7 +20,7 @@ EVAL_AGENTS = sorted(EXAMPLES.glob("evals/*/agent.py"))
 
 
 @pytest.mark.skipif(not EVAL_AGENTS, reason="examples not in this checkout")
-def test_eval_examples_share_one_travel_assistant():
+def test_ut_pkg_003_eval_examples_share_one_travel_assistant():
     first = EVAL_AGENTS[0].read_text()
     for path in EVAL_AGENTS[1:]:
         assert path.read_text() == first, (

@@ -22,6 +22,7 @@ import pytest
 from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
 
+from opensearch_genai_observability_sdk_py._otel_logs import HTTPLogExporter
 from opensearch_genai_observability_sdk_py.exporters import (
     AWSSigV4OTLPExporter,
     AWSSigV4OTLPLogExporter,
@@ -78,7 +79,7 @@ class TestSigV4AuthSessionHeaders:
         assert "X-Amz-Date" in headers
 
     @patch("requests.Session.request")
-    def test_security_token_injected_for_temp_credentials(self, mock_request):
+    def test_ut_exp_001_security_token_injected_for_temp_credentials(self, mock_request):
         """X-Amz-Security-Token must be present when using temporary credentials."""
         mock_request.return_value = MagicMock(status_code=200)
         _make_session(FAKE_CREDS).request("POST", ENDPOINT, data=b"payload")
@@ -118,7 +119,7 @@ class TestSigV4AuthSessionHeaders:
         assert "Authorization" in headers
 
     @patch("requests.Session.request")
-    def test_real_data_forwarded_to_parent(self, mock_request):
+    def test_ut_exp_002_real_data_forwarded_to_parent(self, mock_request):
         """The real payload must be forwarded to requests.Session.request unchanged."""
         mock_request.return_value = MagicMock(status_code=200)
         payload = b"this-is-real-protobuf"
@@ -206,10 +207,42 @@ class TestAWSSigV4OTLPExporterInit:
             with pytest.raises(RuntimeError, match="No AWS credentials found"):
                 AWSSigV4OTLPExporter(endpoint=ENDPOINT, region=REGION)
 
-    def test_raises_if_no_region(self):
+    def test_raises_if_no_region(self, monkeypatch):
+        monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
+        monkeypatch.delenv("AWS_REGION", raising=False)
         with self._mock_botocore(region=None):
             with pytest.raises(RuntimeError, match="No AWS region found"):
                 AWSSigV4OTLPExporter(endpoint=ENDPOINT)
+
+    @pytest.mark.parametrize(
+        ("env", "region"),
+        [
+            ({"AWS_DEFAULT_REGION": "eu-west-1", "AWS_REGION": "us-east-1"}, "eu-west-1"),
+            ({"AWS_REGION": "us-east-1"}, "us-east-1"),
+            ({}, "ap-south-1"),  # the botocore config
+        ],
+    )
+    def test_ut_exp_003_region_from_the_option_then_the_environment(self, monkeypatch, env, region):
+        monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
+        monkeypatch.delenv("AWS_REGION", raising=False)
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        with self._mock_botocore(region="ap-south-1"):
+            assert AWSSigV4OTLPLogExporter(endpoint=ENDPOINT).region == region
+            assert AWSSigV4OTLPExporter(endpoint=ENDPOINT, region="sa-east-1").region == (
+                "sa-east-1"
+            )
+
+    def test_ut_exp_004_service_default_and_exposed_fields(self):
+        with self._mock_botocore():
+            exporter = AWSSigV4OTLPExporter(endpoint=ENDPOINT, region=REGION)
+            assert (exporter.service, exporter.region, exporter.endpoint) == (
+                "osis",
+                REGION,
+                ENDPOINT,
+            )
+            log_exporter = AWSSigV4OTLPLogExporter(ENDPOINT, service="es", region=REGION)
+            assert (log_exporter.service, log_exporter.endpoint) == ("es", ENDPOINT)
 
     def test_explicit_region_overrides_botocore(self):
         """region= kwarg takes precedence over whatever botocore detects."""
@@ -277,9 +310,11 @@ class TestAWSSigV4OTLPLogExporter:
             with pytest.raises(RuntimeError, match="No AWS credentials found"):
                 AWSSigV4OTLPLogExporter(endpoint=ENDPOINT, region=REGION)
 
-    def test_exports_logs_through_the_signing_session(self):
-        from opentelemetry.sdk._logs import LoggerProvider
-        from opentelemetry.sdk._logs.export import SimpleLogRecordProcessor
+    def test_ut_exp_006_exports_logs_through_the_signing_session(self):
+        from opensearch_genai_observability_sdk_py._otel_logs import (
+            LoggerProvider,
+            SimpleLogRecordProcessor,
+        )
 
         with self._mock_botocore():
             exporter = AWSSigV4OTLPLogExporter(
@@ -315,7 +350,7 @@ class TestSigV4Gzip:
     _mock_botocore = TestAWSSigV4OTLPExporterInit._mock_botocore
 
     @pytest.mark.parametrize("kind", ["traces", "logs"])
-    def test_payload_hash_matches_compressed_body(self, kind):
+    def test_ut_exp_009_payload_hash_matches_compressed_body(self, kind):
         import gzip
         import hashlib
 
@@ -352,7 +387,7 @@ class TestSigV4Gzip:
         # botocore puts the hash in the canonical request only, not in a header.
         assert "x-amz-content-sha256" not in {k.lower() for k in headers}
         signed = headers["Authorization"].split("SignedHeaders=")[1].split(",")[0]
-        assert signed == "content-type;host;x-amz-date;x-amz-security-token"
+        assert signed == "content-encoding;content-type;host;x-amz-date;x-amz-security-token"
 
     @staticmethod
     def _export_one(exporter, kind):
@@ -364,8 +399,10 @@ class TestSigV4Gzip:
             provider.add_span_processor(SimpleSpanProcessor(exporter))
             provider.get_tracer("test").start_span("span").end()
         else:
-            from opentelemetry.sdk._logs import LoggerProvider
-            from opentelemetry.sdk._logs.export import SimpleLogRecordProcessor
+            from opensearch_genai_observability_sdk_py._otel_logs import (
+                LoggerProvider,
+                SimpleLogRecordProcessor,
+            )
 
             provider = LoggerProvider()
             provider.add_log_record_processor(SimpleLogRecordProcessor(exporter))
@@ -399,3 +436,287 @@ class TestSigV4CanonicalRequest:
 
         assert len(captured) == 1
         assert captured[0].body == payload
+
+
+# ---------------------------------------------------------------------------
+# Signed headers, timeouts and retries (the same policy as the TypeScript SDK)
+# ---------------------------------------------------------------------------
+
+
+def _export_span(exporter) -> bool:
+    """Export one finished span; ``True`` when the export succeeded."""
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SpanExportResult
+
+    span = TracerProvider().get_tracer("test").start_span("span")
+    span.end()
+    return exporter.export([span]) == SpanExportResult.SUCCESS
+
+
+def _response(status: int, headers: dict[str, str] | None = None, reason: str = ""):
+    import requests
+
+    response = requests.Response()
+    response.status_code = status
+    response.reason = reason
+    response.headers.update(headers or {})
+    response._content = b""
+    return response
+
+
+class TestSignedExportPolicy:
+    _mock_botocore = TestAWSSigV4OTLPExporterInit._mock_botocore
+
+    @pytest.fixture()
+    def delays(self, monkeypatch):
+        """Record each backoff instead of sleeping."""
+        recorded: list[float] = []
+        monkeypatch.setattr(
+            "opensearch_genai_observability_sdk_py.exporters.time.sleep", recorded.append
+        )
+        return recorded
+
+    def _exporter(self, **kwargs):
+        with self._mock_botocore():
+            return AWSSigV4OTLPExporter(endpoint=ENDPOINT, region=REGION, **kwargs)
+
+    def _export(self, exporter, outcomes):
+        """Export one span; each attempt gets the next outcome: a status, response or error."""
+        calls: list[dict] = []
+        pending = list(outcomes)
+
+        def send(self, method, url, *args, **kwargs):
+            calls.append(kwargs)
+            outcome = pending.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome if not isinstance(outcome, int) else _response(outcome)
+
+        with patch("requests.Session.request", send):
+            ok = _export_span(exporter)
+        return ok, calls
+
+    def test_ut_exp_010_headers_are_sent_and_signed_and_reserved_ones_are_ignored(
+        self, monkeypatch, delays
+    ):
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "x-tenant=env,x-env-only=1")
+        exporter = self._exporter(
+            headers={
+                "x-tenant": "code",
+                "Content-Type": "application/json",
+                "Authorization": "nope",
+                "Host": "elsewhere.example",
+                "X-Amz-Date": "19700101T000000Z",
+            }
+        )
+        _, (sent,) = self._export(exporter, [200])
+        headers = sent["headers"]
+        lowered = {k.lower(): v for k, v in headers.items()}
+        assert lowered["x-tenant"] == "code"
+        assert lowered["x-env-only"] == "1"
+        assert lowered["content-type"] == "application/x-protobuf"
+        assert "host" not in lowered  # requests sets it from the URL, as signed
+        assert lowered["authorization"].startswith("AWS4-HMAC-SHA256 ")
+        assert lowered["x-amz-date"] != "19700101T000000Z"
+        signed = lowered["authorization"].split("SignedHeaders=")[1].split(",")[0].split(";")
+        assert {"content-type", "host", "x-env-only", "x-tenant", "x-amz-date"} <= set(signed)
+        assert [k for k in headers if k.lower() == "content-type"] == ["Content-Type"]
+
+    def test_ut_exp_011_each_attempt_gets_the_timeout_and_a_timed_out_one_is_retried(self, delays):
+        import requests
+
+        exporter = self._exporter(timeout=0.25)
+        ok, calls = self._export(exporter, [requests.Timeout("read timed out")] * 3)
+        assert not ok
+        assert len(calls) == 3
+        assert all(c["timeout"] == pytest.approx(0.25, abs=0.05) for c in calls)
+
+    def test_ut_exp_011_the_timeout_defaults_to_the_otel_timeout_env_var(self, monkeypatch):
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_TIMEOUT", "3")
+        _, (sent,) = self._export(self._exporter(), [200])
+        assert sent["timeout"] == pytest.approx(3, abs=0.5)
+
+    def test_ut_exp_011_a_real_attempt_is_aborted_after_the_timeout(self, delays):
+        import socket
+        import time as _time
+
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(8)  # accepts connections, never answers
+        try:
+            with self._mock_botocore():
+                exporter = AWSSigV4OTLPExporter(
+                    endpoint=f"http://127.0.0.1:{listener.getsockname()[1]}/v1/traces",
+                    region=REGION,
+                    timeout=0.2,
+                )
+            started = _time.monotonic()
+            assert not _export_span(exporter)
+            assert _time.monotonic() - started < 3
+            assert len(delays) == 2
+        finally:
+            listener.close()
+
+    @pytest.mark.parametrize("status", [408, 429, 500, 502, 503, 507])
+    def test_ut_exp_012_a_retryable_status_is_retried_with_backoff(self, status, delays):
+        ok, calls = self._export(self._exporter(), [status, status, 200])
+        assert ok
+        assert len(calls) == 3
+        # Each attempt is signed again.
+        assert all(c["headers"]["Authorization"].startswith("AWS4-HMAC-SHA256") for c in calls)
+        # Jittered exponential backoff: 1 s, then 2 s, +/-20%.
+        assert 0.8 <= delays[0] <= 1.2
+        assert 1.6 <= delays[1] <= 2.4
+
+    def test_ut_exp_012_it_gives_up_after_3_attempts(self, delays, caplog):
+        ok, calls = self._export(
+            self._exporter(), [_response(503, reason="Service Unavailable")] * 3
+        )
+        assert not ok
+        assert len(calls) == 3
+        assert "Export failed: 503 Service Unavailable" in caplog.text
+
+    @pytest.mark.parametrize("status", [400, 401, 403, 413, 415])
+    def test_ut_exp_012_other_statuses_are_not_retried(self, status, delays, caplog):
+        ok, calls = self._export(self._exporter(), [status])
+        assert not ok
+        assert len(calls) == 1
+        assert delays == []
+        too_large = "rejected as too large (413)" in caplog.text
+        assert too_large == (status == 413)
+        if too_large:
+            assert "max_request_length" in caplog.text
+            assert "OTEL_BSP_MAX_EXPORT_BATCH_SIZE" in caplog.text
+
+    def test_ut_exp_012_a_network_error_is_retried(self, delays):
+        import requests
+
+        ok, calls = self._export(self._exporter(), [requests.ConnectionError("refused"), 200])
+        assert ok
+        assert len(calls) == 2
+
+    def test_ut_exp_012_network_errors_fail_after_3_attempts(self, delays, caplog):
+        import requests
+
+        ok, calls = self._export(self._exporter(), [requests.ConnectionError("refused")] * 3)
+        assert not ok
+        assert len(calls) == 3
+        assert "Export failed: refused" in caplog.text
+
+    def test_ut_exp_013_a_valid_retry_after_is_waited_for_capped_at_the_max(self, delays):
+        outcomes = [
+            _response(429, {"Retry-After": "0.01"}),
+            _response(503, {"Retry-After": "3600"}),
+            200,
+        ]
+        ok, _ = self._export(self._exporter(), outcomes)
+        assert ok
+        assert delays == [0.01, 5.0]
+
+    @pytest.mark.parametrize("value", ["Wed, 21 Oct 2015 07:28:00 GMT", "-1", "nan", "soon"])
+    def test_ut_exp_013_an_invalid_retry_after_is_ignored(self, value, delays):
+        ok, _ = self._export(self._exporter(), [_response(503, {"Retry-After": value}), 200])
+        assert ok
+        assert len(delays) == 1
+        assert 0.8 <= delays[0] <= 1.2
+
+    @pytest.mark.parametrize("kind", ["traces", "logs"])
+    def test_ut_exp_012_a_raised_export_error_is_a_failed_export(self, kind, caplog):
+        """OTel before 1.45 lets a session error propagate; the exporter fails the export."""
+        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+
+        from opensearch_genai_observability_sdk_py.exporters import SigV4ExportError
+
+        with self._mock_botocore():
+            if kind == "traces":
+                exporter, parent = AWSSigV4OTLPExporter(endpoint=ENDPOINT), OTLPSpanExporter
+            else:
+                exporter, parent = AWSSigV4OTLPLogExporter(endpoint=ENDPOINT), HTTPLogExporter
+        error = SigV4ExportError("Export failed: 503 Service Unavailable")
+        with patch.object(parent, "export", side_effect=error):
+            result = exporter.export([])
+        assert result.name == "FAILURE"
+        assert "Export failed: 503 Service Unavailable" in caplog.text
+
+    def test_ut_exp_010_headers_kept_on_the_session_are_signed_too(self):
+        """OTel before 1.45 sets the exporter headers on the session, not per request."""
+        session = _make_session()
+        session.headers.update({"x-tenant": "t1", "Content-Type": "application/x-protobuf"})
+        with patch("requests.Session.request", return_value=_response(200)) as sent:
+            session.request("POST", ENDPOINT, data=b"body")
+        headers = sent.call_args.kwargs["headers"]
+        assert headers["x-tenant"] == "t1"
+        signed = headers["Authorization"].split("SignedHeaders=")[1].split(",")[0].split(";")
+        assert "x-tenant" in signed
+        assert "user-agent" not in signed and "accept-encoding" not in signed
+
+
+def test_ut_exp_016_a_sigv4_export_sends_one_signed_header_per_name(monkeypatch):
+    """A header in the env and in code, spelled differently, is sent and signed once."""
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "x-tenant=env")
+    with TestAWSSigV4OTLPExporterInit._mock_botocore(None):
+        exporter = AWSSigV4OTLPExporter(
+            endpoint=ENDPOINT, region=REGION, headers={"X-Tenant": "code"}
+        )
+    sent: list[dict] = []
+
+    def send(self, method, url, *args, **kwargs):
+        sent.append(kwargs["headers"])
+        return _response(200)
+
+    with patch("requests.Session.request", send):
+        assert _export_span(exporter)
+    values = [v for k, v in sent[0].items() if k.lower() == "x-tenant"]
+    assert values == ["code"]
+    signed = sent[0]["Authorization"].split("SignedHeaders=")[1].split(",")[0].split(";")
+    assert signed.count("x-tenant") == 1
+
+
+def test_ut_exp_017_the_sigv4_exporters_take_the_region_of_the_shared_config_profile(
+    monkeypatch, tmp_path
+):
+    """After the option and the env vars: the AWS shared config, as botocore reads it."""
+    config = tmp_path / "config"
+    config.write_text("[default]\nregion = eu-north-1\n[profile other]\nregion = sa-east-1\n")
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(config))  # test-only
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIDUNITTEST")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "unit-test-secret")
+    for var in ("AWS_DEFAULT_REGION", "AWS_REGION", "AWS_PROFILE", "AWS_DEFAULT_PROFILE"):
+        monkeypatch.delenv(var, raising=False)
+    assert AWSSigV4OTLPExporter(endpoint=ENDPOINT).region == "eu-north-1"
+    monkeypatch.setenv("AWS_PROFILE", "other")
+    assert AWSSigV4OTLPLogExporter(endpoint=ENDPOINT).region == "sa-east-1"
+    monkeypatch.setenv("AWS_REGION", "us-west-1")
+    assert AWSSigV4OTLPExporter(endpoint=ENDPOINT).region == "us-west-1"
+    config.write_text("")
+    monkeypatch.delenv("AWS_REGION")
+    monkeypatch.delenv("AWS_PROFILE")
+    with pytest.raises(RuntimeError, match="No AWS region found"):
+        AWSSigV4OTLPExporter(endpoint=ENDPOINT)
+
+
+def test_ut_exp_017_the_shared_config_profile_order_home_path_and_comments(monkeypatch, tmp_path):
+    """AWS_DEFAULT_PROFILE before AWS_PROFILE; a leading ~/ in AWS_CONFIG_FILE is the home
+    directory; # and ; start a comment at the start of a value or after whitespace."""
+    (tmp_path / "config").write_text(
+        "[default]\nregion = eu-north-1 # the default\n"
+        "[profile first]\nregion = us-west-2 ;a note\n"
+        "[profile second]\nregion = sa-east-1\n"
+        "[profile inline]\nregion = ap-south-1#not-a-comment\n"
+        "[profile empty]\nregion = ; nothing\n"
+    )
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("AWS_CONFIG_FILE", "~/config")  # test-only
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIDUNITTEST")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "unit-test-secret")
+    for var in ("AWS_DEFAULT_REGION", "AWS_REGION", "AWS_PROFILE", "AWS_DEFAULT_PROFILE"):
+        monkeypatch.delenv(var, raising=False)
+    assert AWSSigV4OTLPExporter(endpoint=ENDPOINT).region == "eu-north-1"
+    monkeypatch.setenv("AWS_PROFILE", "second")
+    monkeypatch.setenv("AWS_DEFAULT_PROFILE", "first")
+    assert AWSSigV4OTLPExporter(endpoint=ENDPOINT).region == "us-west-2"
+    monkeypatch.setenv("AWS_DEFAULT_PROFILE", "inline")
+    assert AWSSigV4OTLPExporter(endpoint=ENDPOINT).region == "ap-south-1#not-a-comment"
+    monkeypatch.setenv("AWS_DEFAULT_PROFILE", "empty")
+    with pytest.raises(RuntimeError, match="No AWS region found"):
+        AWSSigV4OTLPExporter(endpoint=ENDPOINT)

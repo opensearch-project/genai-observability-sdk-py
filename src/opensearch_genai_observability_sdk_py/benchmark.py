@@ -69,6 +69,7 @@ registry.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import dataclasses
 import enum
@@ -84,7 +85,7 @@ import time
 import uuid
 import weakref
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
 from contextvars import ContextVar
 from typing import Any
 
@@ -101,13 +102,16 @@ from opensearch_genai_observability_sdk_py._internal import (
     drop_reserved_keys,
     expected_attributes,
     first_warnings,
+    parse_hex,
     resolve_agent,
     run_label_attributes,
 )
 from opensearch_genai_observability_sdk_py.score import (
     _VALID_DIRECTIONS,
     _VALID_EVALUATOR_TYPES,
+    EVALUATOR_DESCRIPTION_MAX_CHARS,
     _no_span_context,
+    _trace_only_context,
     _truncate,
     build_evaluation_attributes,
     emit_evaluation_event,
@@ -118,7 +122,9 @@ from opensearch_genai_observability_sdk_py.score import (
 
 logger = logging.getLogger(__name__)
 
-_CASE_STATUSES = ("pass", "fail", "error")
+# Local case statuses, as OpenSearch Dashboards derives them from the results:
+# error > fail > pass > scored (results without a pass / fail verdict only).
+_CASE_STATUSES = ("pass", "fail", "error", "scored")
 
 
 # ---------------------------------------------------------------------------
@@ -255,7 +261,6 @@ class ScorerSpec:
         )
 
 
-EVALUATOR_DESCRIPTION_MAX_CHARS = 1024
 """Longest ``@scorer(description=...)`` kept: it repeats on each of the scorer's own results."""
 
 
@@ -355,6 +360,14 @@ def scorer(
     for arg, val in (("threshold", threshold), ("score_min", score_min), ("score_max", score_max)):
         if val is not None and (isinstance(val, bool) or not isinstance(val, (int, float))):
             raise TypeError(f"{arg} must be a number; got {val!r}")
+    for arg, text in (
+        ("evaluator", evaluator),
+        ("judge_model", judge_model),
+        ("judge_prompt_name", judge_prompt_name),
+        ("judge_prompt_version", judge_prompt_version),
+    ):
+        if text is not None and not isinstance(text, str):
+            raise TypeError(f"{arg} must be a string; got {type(text).__name__}")
     spec = ScorerSpec(
         name=name,
         direction=direction or ("maximize" if threshold is not None else None),
@@ -542,6 +555,14 @@ class ScoreSummary:
 
 @dataclasses.dataclass
 class BenchmarkSummary:
+    """Local summary of a run (not sent).
+
+    ``pass_count``, ``fail_count``, ``error_count`` and ``scored_count`` count
+    the cases by status (see ``TestCaseResult``). A ``scored`` case has
+    results but no pass / fail verdict: it is neither passed nor failed, as
+    in OpenSearch Dashboards. ``pass_rate`` is ``pass / (pass + fail)``.
+    """
+
     benchmark_name: str
     run_id: str
     total_cases: int
@@ -550,6 +571,14 @@ class BenchmarkSummary:
     error_count: int
     duration_ms: float
     scores: dict[str, ScoreSummary]
+    # Last, so positional construction of the earlier fields keeps working.
+    scored_count: int = 0
+
+    @property
+    def pass_rate(self) -> float | None:
+        """Passed cases over cases with a verdict (pass + fail); ``None`` when none has one."""
+        judged = self.pass_count + self.fail_count
+        return self.pass_count / judged if judged else None
 
     def __str__(self) -> str:
         width = 60
@@ -558,7 +587,7 @@ class BenchmarkSummary:
             f"  BENCHMARK: {self.benchmark_name}",
             f"  Run: {self.run_id} | Cases: {self.total_cases}"
             f" | Pass: {self.pass_count} | Fail: {self.fail_count}"
-            f" | Errors: {self.error_count}"
+            f" | Errors: {self.error_count} | Scored: {self.scored_count}"
             f" | Duration: {self.duration_ms / 1000:.1f}s",
             "",
         ]
@@ -575,7 +604,10 @@ class TestCaseResult:
     """Per-case result, returned to the caller (not telemetry).
 
     ``status`` is ``"error"`` if the task raised or any result errored, else
-    ``"fail"`` if any result has a ``fail`` verdict, else ``"pass"``.
+    ``"fail"`` if any result has a ``fail`` verdict, else ``"pass"`` if any
+    result has a ``pass`` verdict, else ``"scored"`` (no result has a
+    verdict: neither passed nor failed), the same rule OpenSearch Dashboards
+    uses.
     ``error_type`` holds the exception class name when the task or a scorer
     raised. ``trace_id`` / ``span_id`` (hex) identify the span the score
     events are parented to (the agent run's root span), or are ``None`` when
@@ -722,16 +754,21 @@ _stamped_providers: weakref.WeakSet[Any] = weakref.WeakSet()
 _stamper_lock = threading.Lock()
 
 
+#: Logged once per process when evaluate(), aevaluate() or Benchmark.case() runs
+#: on a global TracerProvider that cannot take the test-case span processor.
+NO_SPAN_PROCESSOR_MESSAGE = (
+    "evaluate(): the global TracerProvider has no add_span_processor; "
+    "agent spans will not be stamped with test.* attributes"
+)
+
+
 def _ensure_root_stamper() -> None:
     """Install ``_CaseRootStamper`` once on the global SDK TracerProvider."""
     provider = trace.get_tracer_provider()
     add = getattr(provider, "add_span_processor", None)
     if add is None:
-        logger.debug(
-            "evaluate(): global TracerProvider %r has no add_span_processor; "
-            "agent root spans will not be stamped with test.* attributes",
-            provider,
-        )
+        if first_warnings("no-add-span-processor", ["evaluate"]):
+            logger.warning(NO_SPAN_PROCESSOR_MESSAGE)
         return
     with _stamper_lock:
         if provider in _stamped_providers:
@@ -789,14 +826,20 @@ def _emit_scores(
     ``owned`` (one flag per score) is that ownership when the caller already
     computed it.
     """
-    has_span = trace.get_current_span(context).get_span_context().is_valid
+    span_context = trace.get_current_span(context).get_span_context()
+    has_span = span_context.is_valid
+    trace_only = not has_span and bool(span_context.trace_id)
     scores = list(scores)
     if owned is None:
         owned = [_owns(s, evaluator) for s in scores]
     for s, own in zip(scores, owned, strict=True):
         extra = dict(metadata or {})
         if s.metadata:
-            extra.update(_safe_metadata(s.metadata, context=f"EvalScore({s.name!r})"))
+            extra.update(
+                _safe_metadata(
+                    s.metadata, context=f"EvalScore({s.name!r})", warning="reserved-score"
+                )
+            )
         extra.update(grouping)
         attrs = build_evaluation_attributes(
             name=s.name,
@@ -804,7 +847,7 @@ def _emit_scores(
             label=None if error_type else s.label,
             passed=None if error_type else s.passed,
             explanation=s.explanation,
-            level="span" if has_span else None,
+            level="span" if has_span else ("trace" if trace_only else None),
             evaluator=_score_evaluator(s) or evaluator,
             evaluator_type=s.evaluator_type or (evaluator_type if own else None),
             direction=s.direction,
@@ -827,8 +870,9 @@ class _LocalResultKeys:
     keyed ``"<name> (<evaluator>)"`` (``"<name> (no evaluator)"`` when it names
     none), so results of different evaluators never overwrite each other in
     the case result or the summary. Results of one evaluator with the same name
-    share a key: the last value is kept, and a ``fail`` verdict is never
-    replaced, so the case fails when any of them fails.
+    share a key: the last value is kept, but a ``fail`` (verdict and value) is
+    never replaced by a later result that is not a fail, so the case fails
+    when any of them fails.
     """
 
     def __init__(self) -> None:
@@ -854,18 +898,26 @@ class _LocalResultKeys:
         """
         for s in scores:
             key = self.key(s.name, _score_evaluator(s) or evaluator)
-            if s.value is not None:
-                values[key] = s.value
             verdict = _verdict(s)
-            if verdict is not None and verdicts.get(key) != "fail":
+            # A fail is never replaced by a later result that is not a fail:
+            # its verdict and its value are kept.
+            kept_fail = verdicts.get(key) == "fail" and verdict != "fail"
+            if s.value is not None and not kept_fail:
+                values[key] = s.value
+            if verdict is not None and not kept_fail:
                 verdicts[key] = verdict
 
 
 def _case_status(*, errored: bool, verdicts: dict[str, str]) -> str:
-    """Local case status: ``error`` > ``fail`` (a ``fail`` verdict) > ``pass``."""
+    """Local case status, as OpenSearch Dashboards derives it: error > fail > pass > scored.
+
+    ``scored``: no result of the case has a pass / fail verdict.
+    """
     if errored:
         return "error"
-    return "fail" if "fail" in verdicts.values() else "pass"
+    if "fail" in verdicts.values():
+        return "fail"
+    return "pass" if "pass" in verdicts.values() else "scored"
 
 
 def _error_score(name: str, spec: ScorerSpec | None) -> EvalScore:
@@ -876,9 +928,26 @@ def _error_score(name: str, spec: ScorerSpec | None) -> EvalScore:
     return _apply_spec(EvalScore(name=name, value=None), spec, own=True)
 
 
-def _safe_metadata(metadata: dict[str, Any], *, context: str = "") -> dict[str, Any]:
-    """Filter out SDK-reserved keys (``test.*`` ids, CI, evaluation fields) and warn."""
-    return drop_reserved_keys(metadata, context=context)
+def _safe_metadata(
+    metadata: dict[str, Any], *, context: str = "", warning: str = "reserved"
+) -> dict[str, Any]:
+    """Run, case or score metadata as attributes.
+
+    SDK-reserved keys (``test.*`` ids, CI, evaluation fields) are dropped, and
+    so are values that are not a string, number or boolean; each warns once
+    per key per process.
+    """
+    kept = drop_reserved_keys(metadata, context=context, warning=warning)
+    dropped = [k for k, v in kept.items() if not isinstance(v, str | int | float | bool)]
+    if dropped:
+        first_time = first_warnings("non-scalar-metadata", dropped)
+        if first_time:
+            logger.warning(
+                "%sMetadata values must be a string, number or boolean; dropping %s",
+                f"{context}: " if context else "",
+                ", ".join(repr(k) for k in first_time),
+            )
+    return {k: v for k, v in kept.items() if k not in dropped}
 
 
 def _compute_summary(
@@ -911,6 +980,7 @@ def _compute_summary(
         pass_count=sum(c.status == "pass" for c in cases),
         fail_count=sum(c.status == "fail" for c in cases),
         error_count=sum(c.status == "error" for c in cases),
+        scored_count=sum(c.status == "scored" for c in cases),
         duration_ms=(time.monotonic() - start_time) * 1000,
         scores=score_summaries,
     )
@@ -919,6 +989,100 @@ def _compute_summary(
 # ---------------------------------------------------------------------------
 # Benchmark class: direct upload (Mode B)
 # ---------------------------------------------------------------------------
+
+
+class BenchmarkCase:
+    """A test case started with ``Benchmark.case()``.
+
+    ``trace_id`` / ``span_id`` (hex) identify the agent run's root span: the
+    first span without a local parent started in the case, or ``None``
+    before one started. ``log()`` logs this case's result, with the case id
+    and name set.
+    """
+
+    def __init__(
+        self, benchmark: Benchmark, case_id: str, case_name: str | None, scope: _CaseScope
+    ) -> None:
+        self._benchmark = benchmark
+        self._case_id = case_id
+        self._case_name = case_name
+        self._scope = scope
+
+    @property
+    def case_id(self) -> str:
+        return self._case_id
+
+    @property
+    def case_name(self) -> str | None:
+        return self._case_name
+
+    @property
+    def trace_id(self) -> str | None:
+        root = self._scope.root
+        return format(root.trace_id, "032x") if root is not None else None
+
+    @property
+    def span_id(self) -> str | None:
+        root = self._scope.root
+        return format(root.span_id, "016x") if root is not None else None
+
+    def log(self, **kwargs: Any) -> None:
+        """``Benchmark.log()`` for this case (all its arguments but ``case_id`` / ``case_name``)."""
+        self._benchmark.log(case_id=self._case_id, case_name=self._case_name, **kwargs)
+
+
+# The Benchmark.case() running in this context, if any.
+_current_benchmark_case: ContextVar[BenchmarkCase | None] = ContextVar(
+    "opensearch_genai_current_benchmark_case", default=None
+)
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, numbers.Real) and not isinstance(value, bool)
+
+
+def _logged_scores(scores: Any) -> list[EvalScore]:
+    """The scores of a ``Benchmark.log()`` call, checked before anything is sent.
+
+    Raises:
+        ValueError: A score is malformed; the message names the score and
+            the field.
+    """
+    if scores is None:
+        return []
+    if isinstance(scores, dict):
+        for name, value in scores.items():
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError(f"scores: a score name must be a non-empty string; got {name!r}")
+            if not _is_number(value):
+                raise ValueError(f"scores[{name!r}] must be a number; got {value!r}")
+        return [EvalScore(name=n, value=float(v)) for n, v in scores.items()]
+    if not isinstance(scores, list | tuple):
+        raise ValueError(
+            f"scores must be a dict or a list of EvalScore; got {type(scores).__name__}"
+        )
+    for i, item in enumerate(scores):
+        if not isinstance(item, EvalScore):
+            raise ValueError(f"scores[{i}] must be an EvalScore; got {type(item).__name__}")
+        where = f"scores[{i}] ({item.name!r})"
+        if not isinstance(item.name, str) or not item.name.strip():
+            raise ValueError(f"scores[{i}]: name must be a non-empty string; got {item.name!r}")
+        for field in ("value", "threshold", "score_min", "score_max"):
+            value = getattr(item, field)
+            if value is not None and not _is_number(value):
+                raise ValueError(f"{where}: {field} must be a number; got {value!r}")
+        if item.passed is not None and not isinstance(item.passed, bool):
+            raise ValueError(f"{where}: passed must be a boolean; got {item.passed!r}")
+        if item.direction is not None and item.direction not in _VALID_DIRECTIONS:
+            raise ValueError(
+                f"{where}: direction must be one of {_VALID_DIRECTIONS}; got {item.direction!r}"
+            )
+        if item.evaluator_type is not None and item.evaluator_type not in _VALID_EVALUATOR_TYPES:
+            raise ValueError(
+                f"{where}: evaluator_type must be one of {_VALID_EVALUATOR_TYPES}; "
+                f"got {item.evaluator_type!r}"
+            )
+    return list(scores)
 
 
 class Benchmark:
@@ -939,6 +1103,16 @@ class Benchmark:
         b = Benchmark(name="rag-v2")
         b.log(input="q1", output="a1", scores={"accuracy": 1.0})
         summary = b.close()
+
+    Run the agent inside ``case()`` to stamp its spans with the case's
+    ``test.*`` (and ``cicd.*``) ids, as ``evaluate()`` does, and parent the
+    case's results to its root span::
+
+        with Benchmark(name="rag-v2") as b:
+            for row in rows:
+                with b.case(case_id=row["id"], case_name=row["name"]) as case:
+                    answer = agent(row["question"])
+                case.log(input=row["question"], output=answer, scores={"accuracy": 1.0})
 
     Args:
         name: Benchmark name (``test.suite.name``). Stable across runs.
@@ -998,11 +1172,15 @@ class Benchmark:
         # OTel cicd.pipeline.* of the CI run this runs in (empty outside CI).
         self._ci = ci_pipeline_attributes(ci_pipeline)
         # Declared agent, else the register() default (never invented).
+        self._agent_name = agent_name
+        self._agent_version = agent_version
         self._agent = resolve_agent(agent_name, agent_version)
         self._metadata = _safe_metadata(metadata or {}, context=f"Benchmark({name!r})")
         self._record_expected = record_expected
         self._start_time = time.monotonic()
         self._cases: list[TestCaseResult] = []
+        # Root span capture of each case started with case(), by case id.
+        self._case_runs: dict[str, BenchmarkCase] = {}
         self._result_keys = _LocalResultKeys()
         # Per (evaluator, evaluator_type) log() default: did it reach any
         # score of the run, and the evaluators named while it reached none.
@@ -1020,6 +1198,56 @@ class Benchmark:
     @property
     def run_id(self) -> str:
         return self._run_id
+
+    @contextlib.contextmanager
+    def case(self, *, case_id: str, case_name: str | None = None) -> Iterator[BenchmarkCase]:
+        """Run an agent call as a test case of this run, like ``evaluate()`` runs a task.
+
+        Inside the ``with`` block the agent run starts a new trace (an active
+        span is set aside), and its root spans (spans without a local parent)
+        get ``test.suite.name``, ``test.suite.run.id``, ``test.case.id``,
+        ``test.case.name`` and, in CI, the ``cicd.pipeline.*`` attributes,
+        plus the declared agent where a span names none. The first root span
+        is the case's root: the results of the case are parented to it.
+
+        Log the case's result with the yielded ``BenchmarkCase.log()``, with
+        ``log()`` inside the block (the case id and name default to the
+        case's), or with ``log(case_id=...)`` after it. Without ``trace_id``
+        / ``span_id`` the score events are parented to the case's root span,
+        and the agent named on that span is the evaluated agent, unless the
+        Benchmark declares one. When the same ``case_id`` runs twice, its
+        latest run is used.
+
+        The scope follows the context: spans started in another thread that
+        does not copy the context (for example a plain
+        ``ThreadPoolExecutor``) are not stamped.
+
+        Args:
+            case_id: ``test.case.id`` of the case. Required.
+            case_name: Human-readable ``test.case.name``.
+
+        Raises:
+            RuntimeError: The Benchmark is already closed.
+            ValueError: ``case_id`` is empty or not a string.
+        """
+        if self._closed:
+            raise RuntimeError("Benchmark is already closed")
+        if not isinstance(case_id, str) or not case_id.strip():
+            raise ValueError(f"case_id must be a non-empty string; got {case_id!r}")
+        _ensure_root_stamper()
+        span_stamp = {
+            **_grouping(self._name, self._run_id, case_id, case_name),
+            **self._ci,
+            **self._agent,
+        }
+        with _agent_run_scope(span_stamp) as scope:
+            run = BenchmarkCase(self, case_id, case_name, scope)
+            self._case_runs[case_id] = run
+            token = _current_benchmark_case.set(run)
+            try:
+                yield run
+            finally:
+                _current_benchmark_case.reset(token)
 
     def log(
         self,
@@ -1061,16 +1289,23 @@ class Benchmark:
                 out, with one warning per key per process.
             error: Error message, kept on the local result. The local status
                 becomes ``"error"``.
-            case_id: Explicit ``test.case.id``. If omitted, derived
-                from a hash of ``input``.
-            case_name: Human-readable ``test.case.name``.
+            case_id: Explicit ``test.case.id``. If omitted: the id of the
+                ``case()`` this runs in, else a hash of ``input``.
+            case_name: Human-readable ``test.case.name``. Defaults to the
+                name given to ``case()`` for this case id.
             trace_id: Hex trace ID of the agent run that produced ``output``.
-            span_id: Hex span ID of the agent run's root span. Required when
-                ``trace_id`` is provided. The score events are parented to it.
-            status: Explicit local case status, ``"pass"``, ``"fail"`` or
-                ``"error"``. Defaults to ``"error"`` when ``error`` or
-                ``error_type`` is given, else ``"fail"`` when any score has a
-                ``fail`` verdict, else ``"pass"``.
+                Alone, it gives a trace-level result: the events carry the
+                trace id and no span id.
+            span_id: Hex span ID of the agent run's root span; needs
+                ``trace_id`` (``ValueError`` without it). The score events are
+                parented to it.
+                Without them, the events of a case run with ``case()`` are
+                parented to that case's root span.
+            status: Explicit local case status, ``"pass"``, ``"fail"``,
+                ``"error"`` or ``"scored"``. Defaults to ``"error"`` when
+                ``error`` or ``error_type`` is given, else ``"fail"`` when any
+                score has a ``fail`` verdict, else ``"pass"`` when any has a
+                ``pass`` verdict, else ``"scored"``.
             error_type: ``error.type`` for an errored case (exception class
                 name or other low-cardinality error identifier). Every score
                 in ``scores`` is then emitted as an evaluator error result:
@@ -1093,16 +1328,19 @@ class Benchmark:
         """
         if self._closed:
             raise RuntimeError("Benchmark is already closed")
-        if bool(trace_id) != bool(span_id):
-            raise ValueError("Both trace_id and span_id must be provided together, or neither.")
+        if span_id and not trace_id:
+            raise ValueError(
+                "span_id needs a trace_id: pass both, or trace_id alone for a trace-level result."
+            )
         if status is not None and status not in _CASE_STATUSES:
             raise ValueError(f"status must be one of {', '.join(_CASE_STATUSES)}; got {status!r}")
         evaluator = _evaluator_name(evaluator)
 
-        if isinstance(scores, dict):
-            eval_scores = [EvalScore(name=n, value=v) for n, v in scores.items()]
-        else:
-            eval_scores = [s for s in (scores or []) if isinstance(s, EvalScore)]
+        eval_scores = _logged_scores(scores)
+        if evaluator_type is not None and evaluator_type not in _VALID_EVALUATOR_TYPES:
+            raise ValueError(
+                f"evaluator_type must be one of {_VALID_EVALUATOR_TYPES}; got {evaluator_type!r}"
+            )
         owned = [_owns(s, evaluator) for s in eval_scores]
         if evaluator_type and eval_scores:
             reached, named = self._type_defaults.get((evaluator, evaluator_type), (False, set()))
@@ -1115,7 +1353,21 @@ class Benchmark:
         verdicts: dict[str, str] = {}
         if not error_type:
             self._result_keys.record(eval_scores, evaluator, score_values, verdicts)
+        active = _current_benchmark_case.get()
+        if not case_id and active is not None and active._benchmark is self:
+            case_id = active.case_id
         resolved_case_id = case_id or _make_case_id(input)
+        run = self._case_runs.get(resolved_case_id)
+        if run is not None and case_name is None:
+            case_name = run.case_name
+        run_root = run._scope.root if run is not None else None
+        # The agent that ran: declared, else named on the case's root span,
+        # else the register() default.
+        agent = (
+            resolve_agent(self._agent_name, self._agent_version, span=run._scope.root_span)
+            if run is not None and run_root is not None
+            else self._agent
+        )
 
         case_status = status or _case_status(errored=bool(error or error_type), verdicts=verdicts)
 
@@ -1123,7 +1375,7 @@ class Benchmark:
             **_grouping(self._name, self._run_id, resolved_case_id, case_name),
             **self._run_labels,
             **(expected_attributes(expected) if self._record_expected else {}),
-            **self._agent,
+            **agent,
             **self._ci,
         }
 
@@ -1134,16 +1386,31 @@ class Benchmark:
         )
 
         event_ctx: Context = _no_span_context()
+        if not (trace_id and span_id) and run_root is not None:
+            event_ctx = trace.set_span_in_context(NonRecordingSpan(run_root))
+        trace_level_id: str | None = None
         if trace_id and span_id:
             evaluated_ctx = span_context_for(trace_id, span_id)
             if evaluated_ctx is not None:
                 event_ctx = evaluated_ctx
-            else:
+            elif first_warnings("benchmark-invalid-ids", ["log"]):
                 logger.warning(
-                    "Benchmark.log(): invalid trace_id/span_id %r/%r; "
-                    "emitting events without trace context",
+                    "Benchmark.log(): invalid trace_id/span_id %r/%r; emitting events "
+                    "without trace context (logged once per process)",
                     trace_id,
                     span_id,
+                )
+        elif trace_id:
+            trace_int = parse_hex(trace_id)
+            if trace_int:
+                # A trace-level result: on the trace, without a span.
+                event_ctx = _trace_only_context(trace_int)
+                trace_level_id = format(trace_int, "032x")
+            elif first_warnings("benchmark-invalid-ids", ["log"]):
+                logger.warning(
+                    "Benchmark.log(): invalid trace_id %r; emitting events without trace "
+                    "context (logged once per process)",
+                    trace_id,
                 )
 
         _emit_scores(
@@ -1158,6 +1425,8 @@ class Benchmark:
         )
 
         ev_trace_id, ev_span_id = _span_ids(event_ctx)
+        if trace_level_id is not None:
+            ev_trace_id = trace_level_id
         self._cases.append(
             TestCaseResult(
                 case_id=resolved_case_id,
@@ -1212,14 +1481,77 @@ class Benchmark:
         self.close()
 
 
-_SYNC_SCORERS_ONLY = (
-    "evaluate() calls scorers synchronously; wrap async judges with asyncio.run() in a sync scorer"
+_ASYNC_IN_A_RUNNING_LOOP = (
+    "evaluate() cannot run an async task or scorer inside a running event loop; "
+    "use await aevaluate(...) instead"
 )
+_AWAITABLE_IN_A_RUNNING_LOOP = (
+    "returned an awaitable inside a running event loop; use await aevaluate(...) instead"
+)
+
+# Turns what a task or scorer returned into its value (awaiting an awaitable).
+_Resolve = Callable[[Any], Awaitable[Any]]
+
+
+def _loop_running() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+async def _await(value: Awaitable[Any]) -> Any:
+    return await value
+
+
+async def _resolve_awaiting(value: Any) -> Any:
+    """An async run (one event loop for the whole run): await an awaitable result."""
+    if inspect.isawaitable(value):
+        return await value
+    return value
+
+
+async def _resolve_blocking(value: Any) -> Any:
+    """A synchronous run: an awaitable a sync task or scorer returned runs on its own loop.
+
+    Never suspends, so the run needs no event loop. Inside a running event loop
+    the awaitable cannot be run: it is closed and the call fails.
+    """
+    if not inspect.isawaitable(value):
+        return value
+    if _loop_running():
+        if inspect.iscoroutine(value):
+            value.close()
+        raise TypeError(_AWAITABLE_IN_A_RUNNING_LOOP)
+    return asyncio.run(_await(value))
+
+
+def _run_without_loop(run: Coroutine[Any, Any, BenchmarkResult]) -> BenchmarkResult:
+    """Drive a synchronous run, whose coroutine never suspends, without an event loop."""
+    try:
+        run.send(None)
+    except StopIteration as done:
+        result: BenchmarkResult = done.value
+        return result
+    run.close()
+    raise RuntimeError("evaluate(): a synchronous run was suspended")
+
+
+async def _call_detached(fn: Callable[..., Any], args: tuple[Any, ...], resolve: _Resolve) -> Any:
+    """Call a scorer with no active span, so a traced judge is its own trace."""
+    token = trace.context_api.attach(trace.set_span_in_context(trace.INVALID_SPAN))
+    try:
+        return await resolve(fn(*args))
+    finally:
+        trace.context_api.detach(token)
 
 
 def _is_async_callable(fn: Callable[..., Any]) -> bool:
-    """``True`` for ``async def`` functions, also behind ``functools.wraps`` (``@scorer``)."""
-    return inspect.iscoroutinefunction(inspect.unwrap(fn))
+    """``True`` for ``async def`` functions, also behind ``functools.wraps`` (``@scorer``),
+    and for objects with an ``async def __call__``."""
+    fn = inspect.unwrap(fn)
+    return inspect.iscoroutinefunction(fn) or inspect.iscoroutinefunction(type(fn).__call__)
 
 
 def _scorer_results(result: Any, eval_name: str) -> tuple[list[EvalScore] | None, str]:
@@ -1229,14 +1561,14 @@ def _scorer_results(result: Any, eval_name: str) -> tuple[list[EvalScore] | None
     value 1.0/0.0 with ``passed``) or any ``numbers.Real`` (``int``, ``float``,
     ``numpy.float32``...). ``EvalScore.value`` must be ``None`` or a
     ``numbers.Real``; values are converted to ``float``. Anything else
-    (``numpy.bool_``, ``Decimal``, ``None``, a dict, an awaitable...) is
-    unsupported. A returned coroutine is closed so it is never left
-    un-awaited.
+    (``numpy.bool_``, ``Decimal``, ``None``, a dict, an awaitable that
+    resolved to another awaitable...) is unsupported. A returned coroutine is
+    closed so it is never left un-awaited.
     """
     if inspect.isawaitable(result):
         if inspect.iscoroutine(result):
             result.close()
-        return None, f"an awaitable ({type(result).__name__}); {_SYNC_SCORERS_ONLY}"
+        return None, f"an awaitable ({type(result).__name__})"
     if isinstance(result, bool):
         return [EvalScore(name=eval_name, value=float(result), passed=result)], ""
     if isinstance(result, numbers.Real):
@@ -1270,6 +1602,73 @@ def _scorer_results(result: Any, eval_name: str) -> tuple[list[EvalScore] | None
 # ---------------------------------------------------------------------------
 
 
+@dataclasses.dataclass
+class _RunPlan:
+    """A checked ``evaluate()`` run, ready to execute."""
+
+    name: str
+    task: Callable[[Any], Any]
+    data: list[dict[str, Any]]
+    scores: list[Callable[..., Any]]
+    metadata: dict[str, Any]
+    run_id: str
+    agent_name: str | None
+    agent_version: str | None
+    declared_agent: dict[str, Any]
+    ci: dict[str, str]
+    record_expected: bool
+    run_labels: dict[str, Any]
+    start_time: float
+
+    @property
+    def is_async(self) -> bool:
+        return _is_async_callable(self.task) or any(_is_async_callable(s) for s in self.scores)
+
+
+def _plan_run(
+    name: str,
+    *,
+    task: Callable[[Any], Any],
+    data: list[dict[str, Any]] | Iterable[dict[str, Any]],
+    scores: list[Callable[..., EvalScore | list[EvalScore] | float]],
+    metadata: dict[str, Any] | None = None,
+    run_id: str | None = None,
+    agent_name: str | None = None,
+    agent_version: str | None = None,
+    ci_pipeline: dict[str, str] | None = None,
+    record_expected: bool = True,
+    run_name: str | None = None,
+    run_description: str | None = None,
+) -> _RunPlan:
+    """Check the options (raising at the call, also for an async run) and set the run up."""
+    # Every option is checked before anything happens (no span processor, no warning).
+    resolved_run_id = _resolve_run_id(run_id)
+    run_labels = run_label_attributes(run_name, run_description)
+    # Materialize iterable upfront so generators work
+    data_list = list(data)
+    score_list = list(scores)
+    start_time = time.monotonic()
+    safe_meta = _safe_metadata(metadata or {}, context=f"evaluate({name!r})")
+    plan = _RunPlan(
+        name=name,
+        task=task,
+        data=data_list,
+        scores=score_list,
+        metadata=safe_meta,
+        run_id=resolved_run_id,
+        agent_name=agent_name,
+        agent_version=agent_version,
+        declared_agent=resolve_agent(agent_name, agent_version),
+        # OTel cicd.pipeline.* of the CI run this runs in (empty outside CI).
+        ci=ci_pipeline_attributes(ci_pipeline),
+        record_expected=record_expected,
+        run_labels=run_labels,
+        start_time=start_time,
+    )
+    _ensure_root_stamper()
+    return plan
+
+
 def evaluate(
     name: str,
     *,
@@ -1287,11 +1686,15 @@ def evaluate(
 ) -> BenchmarkResult:
     """Run a task against a dataset, score outputs, and record the results.
 
-    ``evaluate()`` is synchronous: the task and the scorers are plain
-    functions. Python users can already call an async agent from a sync task
-    with ``asyncio.run``, for example ``task=lambda q: asyncio.run(agent(q))``,
-    and an async judge the same way inside a sync scorer. (The TypeScript SDK's
-    ``evaluate()`` accepts async tasks and scorers directly.)
+    The task and the scorers may be plain functions or ``async def``
+    functions. With only plain functions the run is synchronous. With an
+    ``async def`` task or scorer the whole run uses one event loop
+    (``asyncio.run``), and ``evaluate()`` still returns the result; inside a
+    running event loop (async code, a notebook) it raises ``RuntimeError``:
+    use ``await aevaluate(...)`` there. An awaitable that a plain task or
+    scorer returns is awaited too (in a synchronous run, on its own event
+    loop). Cases, and the scorers of a case, run one after another in order,
+    and the trace context follows every await.
 
     Each case's task call is its own trace, exactly like production: the
     SDK adds no span around it. The root span(s) the task starts get
@@ -1328,16 +1731,16 @@ def evaluate(
             ``opensearch.test.case.expected`` (non-strings JSON-encoded, cut
             to 8192 characters with ``opensearch.test.case.expected_truncated``
             set). See ``record_expected``.
-        scores: List of synchronous scorer callables. Each receives
-            ``(input, output, expected)`` and returns an ``EvalScore``,
-            list of ``EvalScore``, a number (any ``numbers.Real``), or a bool
-            (a verdict: value 1.0/0.0 with ``pass``/``fail``). Any other
-            return (``numpy.bool_``, ``Decimal``, ``None``, a dict, a
-            coroutine from an ``async def`` scorer) logs a warning and emits
-            an error result with ``error.type`` = ``TypeError``; the case
-            status is then ``error``. Async scorers are never called.
-            Decorate with ``@scorer(...)`` to declare the evaluation name and
-            pass rule.
+        scores: List of scorer callables, plain or ``async def``. Each
+            receives ``(input, output, expected)`` and returns (an async
+            scorer: resolves to) an ``EvalScore``, list of ``EvalScore``, a
+            number (any ``numbers.Real``), or a bool (a verdict: value 1.0/0.0
+            with ``pass``/``fail``). Any other result (``numpy.bool_``,
+            ``Decimal``, ``None``, a dict) logs a warning and emits an error
+            result with ``error.type`` = ``TypeError``; the case status is
+            then ``error``. Results keep the order of ``scores``. Decorate
+            with ``@scorer(...)`` to declare the evaluation name and pass
+            rule.
             Scorers run outside the agent trace, so a traced LLM judge gets
             its own trace.
         metadata: Run metadata, added to every ``gen_ai.evaluation.result``
@@ -1381,27 +1784,94 @@ def evaluate(
 
     Raises:
         ValueError: ``run_id`` is empty or whitespace.
+        RuntimeError: an ``async def`` task or scorer, and a case to run,
+            inside a running event loop. Use ``aevaluate()`` there.
     """
-    resolved_run_id = _resolve_run_id(run_id)
-    start_time = time.monotonic()
+    plan = _plan_run(
+        name,
+        task=task,
+        data=data,
+        scores=scores,
+        metadata=metadata,
+        run_id=run_id,
+        agent_name=agent_name,
+        agent_version=agent_version,
+        ci_pipeline=ci_pipeline,
+        record_expected=record_expected,
+        run_name=run_name,
+        run_description=run_description,
+    )
+    if plan.data and plan.is_async:
+        if _loop_running():
+            raise RuntimeError(_ASYNC_IN_A_RUNNING_LOOP)
+        return asyncio.run(_execute(plan, _resolve_awaiting))
+    return _run_without_loop(_execute(plan, _resolve_blocking))
 
-    safe_meta = _safe_metadata(metadata or {}, context=f"evaluate({name!r})")
-    _ensure_root_stamper()
+
+def aevaluate(
+    name: str,
+    *,
+    task: Callable[[Any], Any],
+    data: list[dict[str, Any]] | Iterable[dict[str, Any]],
+    scores: list[Callable[..., EvalScore | list[EvalScore] | float]],
+    metadata: dict[str, Any] | None = None,
+    run_id: str | None = None,
+    agent_name: str | None = None,
+    agent_version: str | None = None,
+    ci_pipeline: dict[str, str] | None = None,
+    record_expected: bool = True,
+    run_name: str | None = None,
+    run_description: str | None = None,
+) -> Coroutine[Any, Any, BenchmarkResult]:
+    """``evaluate()`` for async code: ``result = await aevaluate(...)``.
+
+    Takes the same arguments and records the same results as ``evaluate()``,
+    on the running event loop. Tasks and scorers may be plain or ``async def``;
+    every awaitable they return is awaited. Cases, and the scorers of a case,
+    run one after another in order. Invalid options raise when
+    ``aevaluate()`` is called, before anything is awaited.
+
+    Returns:
+        An awaitable of the ``BenchmarkResult``.
+
+    Raises:
+        ValueError: ``run_id`` is empty or whitespace.
+    """
+    plan = _plan_run(
+        name,
+        task=task,
+        data=data,
+        scores=scores,
+        metadata=metadata,
+        run_id=run_id,
+        agent_name=agent_name,
+        agent_version=agent_version,
+        ci_pipeline=ci_pipeline,
+        record_expected=record_expected,
+        run_name=run_name,
+        run_description=run_description,
+    )
+    return _execute(plan, _resolve_awaiting)
+
+
+async def _execute(plan: _RunPlan, resolve: _Resolve) -> BenchmarkResult:
+    """Run every case of ``plan``: the task, then each scorer, awaiting through ``resolve``."""
+    name, task, scores, safe_meta = plan.name, plan.task, plan.scores, plan.metadata
+    resolved_run_id, start_time = plan.run_id, plan.start_time
+    agent_name, agent_version, record_expected = (
+        plan.agent_name,
+        plan.agent_version,
+        plan.record_expected,
+    )
+    declared_agent, ci, run_labels = plan.declared_agent, plan.ci, plan.run_labels
 
     case_results: list[TestCaseResult] = []
-    declared_agent = resolve_agent(agent_name, agent_version)
-    # OTel cicd.pipeline.* of the CI run this runs in (empty outside CI).
-    ci = ci_pipeline_attributes(ci_pipeline)
-    run_labels = run_label_attributes(run_name, run_description)
-
-    # Materialize iterable upfront so generators work
-    data_list = list(data)
     result_keys = _LocalResultKeys()
     # Per declaration (ScorerSpec._key): did it reach any result it returned
     # in this run? Decided, and warned about, at the end of the run.
     declaration_uses: dict[int, _DeclarationUse] = {}
 
-    for item in data_list:
+    for item in plan.data:
         case_start = time.monotonic()
         input_val = item.get("input")
         expected_val = item.get("expected")
@@ -1424,7 +1894,7 @@ def evaluate(
         scope: _CaseScope | None = None
         try:
             with _agent_run_scope(span_stamp) as scope:
-                output_val = task(input_val)
+                output_val = await resolve(task(input_val))
         except Exception as exc:
             error_msg = str(exc)
             error_type = type(exc).__qualname__
@@ -1455,8 +1925,11 @@ def evaluate(
         for scorer_fn in scores:
             spec: ScorerSpec | None = getattr(scorer_fn, "scorer_spec", None)
             scorer_name = getattr(scorer_fn, "__name__", str(scorer_fn))
-            # Evaluation name of float results and of the error result.
-            eval_name = (spec.name if spec else None) or scorer_name
+            # Evaluation name of float results and of the error result; an
+            # anonymous scorer (a lambda) names its results "score".
+            eval_name = (spec.name if spec else None) or (
+                scorer_name if scorer_name.isidentifier() else "score"
+            )
             # Named scorers identify the evaluator; lambdas etc. do not.
             evaluator = (spec.evaluator if spec else None) or (
                 scorer_name if scorer_name.isidentifier() else None
@@ -1481,20 +1954,18 @@ def evaluate(
             # (error.type, local message) when the scorer gives no usable result.
             failure: tuple[str, str] | None = None
             produced: list[EvalScore] | None = None
-            if _is_async_callable(scorer_fn):
-                # Never called: calling it would only create an un-awaited coroutine.
-                failure = ("TypeError", f"Scorer {scorer_name} is async; {_SYNC_SCORERS_ONLY}")
+            try:
+                result = await _call_detached(
+                    scorer_fn, (input_val, output_val, expected_val), resolve
+                )
+            except Exception as exc:
+                # The message stays local (scorer_errors): exception text from
+                # a judge call can carry URLs, keys or request bodies.
+                failure = (type(exc).__qualname__, f"Scorer {scorer_name} failed: {exc}")
             else:
-                try:
-                    result = scorer_fn(input_val, output_val, expected_val)
-                except Exception as exc:
-                    # The message stays local (scorer_errors): exception text from
-                    # a judge call can carry URLs, keys or request bodies.
-                    failure = (type(exc).__qualname__, f"Scorer {scorer_name} failed: {exc}")
-                else:
-                    produced, problem = _scorer_results(result, eval_name)
-                    if produced is None:
-                        failure = ("TypeError", f"Scorer {scorer_name} returned {problem}")
+                produced, problem = _scorer_results(result, eval_name)
+                if produced is None:
+                    failure = ("TypeError", f"Scorer {scorer_name} returned {problem}")
 
             if produced is None:
                 assert failure is not None  # every path without scores sets a failure

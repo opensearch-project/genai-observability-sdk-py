@@ -5,6 +5,7 @@ How `register()` finds its endpoints, how to set it up with environment variable
 - [Environment variables](#environment-variables)
 - [Endpoints: traces and evaluation logs](#endpoints-traces-and-evaluation-logs)
 - [AWS SigV4](#aws-sigv4)
+- [Authentication](#authentication)
 - [Ingestion pipelines](#ingestion-pipelines)
 - [Auto-instrumentation](#auto-instrumentation)
 
@@ -20,13 +21,13 @@ How `register()` finds its endpoints, how to set it up with environment variable
 | `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL` | Protocol for logs (`http/protobuf`, `grpc`) | `OTEL_EXPORTER_OTLP_PROTOCOL` |
 | `OTEL_EXPORTER_OTLP_COMPRESSION` | Compression for all signals (`none`, `gzip`); must match the pipeline | `none` |
 | `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION` / `OTEL_EXPORTER_OTLP_LOGS_COMPRESSION` | Compression for one signal | `OTEL_EXPORTER_OTLP_COMPRESSION` |
-| `OTEL_EXPORTER_OTLP_HEADERS` | Extra headers for both exporters, when `headers=` is not passed | none |
+| `OTEL_EXPORTER_OTLP_HEADERS` | Extra headers for both exporters, merged under the per-signal variables and `headers=` | none |
 | `OTEL_EXPORTER_OTLP_CERTIFICATE` | CA file to trust for an `https://` / `grpcs://` endpoint with a private CA | system CAs |
 | `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` | Spans per export request; lower it for OSIS request size limits | `512` |
 | `OTEL_BLRP_MAX_EXPORT_BATCH_SIZE` | Evaluation events per export request (see [Request size](#request-size)) | `512` |
-| `OTEL_SERVICE_NAME` | Service name for spans | `"default"` |
+| `OTEL_SERVICE_NAME` | Service name for spans | `"unknown_service"` |
 | `OTEL_SERVICE_VERSION` | `service.version` resource attribute, when `service_version=` is not passed | none |
-| `OPENSEARCH_PROJECT` | Project/service name (fallback) | `"default"` |
+| `OPENSEARCH_PROJECT` | Project/service name (fallback) | `"unknown_service"` |
 | `AWS_DEFAULT_REGION` | AWS region for SigV4 signing | auto-detected |
 
 When no endpoint argument or env var is set, `register()` uses the OTel default base `http://localhost:4318`: traces to `http://localhost:4318/v1/traces`, evaluation events to `http://localhost:4318/v1/logs`.
@@ -138,7 +139,9 @@ OpenSearch Ingestion `otel_*` sources cap each request at 1 MB to 4 MB (1 MB by 
 
 ### Headers
 
-Headers (`headers=`) and SigV4 (`sigv4=`) apply to both exporters `register()` builds. Over gRPC, headers are sent as gRPC metadata with lowercase names (gRPC rejects uppercase keys). Without `headers=`, the exporters read the standard `OTEL_EXPORTER_OTLP_HEADERS`.
+Headers (`headers=`) and SigV4 (`sigv4=`) apply to both exporters `register()` builds. Over gRPC, headers are sent as gRPC metadata with lowercase names (gRPC rejects uppercase keys). Headers are merged per key: `OTEL_EXPORTER_OTLP_HEADERS`, then `OTEL_EXPORTER_OTLP_TRACES_HEADERS` / `OTEL_EXPORTER_OTLP_LOGS_HEADERS`, then `headers=` (later wins; a blank key is skipped). `timeout=` (seconds) sets the export timeout of both exporters; without it the exporters read `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT`, then `OTEL_EXPORTER_OTLP_TIMEOUT`, else 10 seconds. With no endpoint configured, export goes to the OTel defaults: `http://localhost:4318` over HTTP, `localhost:4317` over gRPC.
+
+An unsupported value in an OTel environment variable (`OTEL_EXPORTER_OTLP_*_PROTOCOL`, `OTEL_EXPORTER_OTLP_*_COMPRESSION`) is ignored with one warning per variable and value, and the next variable or the default applies; the same value passed in code raises `ValueError`.
 
 ### Custom exporters
 
@@ -156,6 +159,53 @@ For `opensearch-genai-observability-sdk-py>=0.3.0`: `endpoint=` used to be the f
 
 The runnable example is [`examples/basics/03_aws_sigv4.py`](../examples/basics/03_aws_sigv4.py). To read traces back from an AWS-hosted OpenSearch domain with SigV4, see [`OpenSearchTraceRetriever`](api-reference.md#opensearchtraceretriever).
 
+## Authentication
+
+**Reading** (`OpenSearchTraceRetriever`, see the [API reference](api-reference.md#opensearchtraceretriever)):
+
+| Method | Options |
+|---|---|
+| None | `host` only (a local or open cluster) |
+| HTTP basic (internal users, fine-grained access control) | `auth=("username", "password")` |
+| AWS SigV4 (Amazon OpenSearch Service and Serverless) | `auth="aws_sigv4"` or `auth=AwsSigV4Auth(region=, service=, credentials=)` (or an `opensearchpy.RequestsAWSV4SignerAuth`) |
+| Bearer token: JWT, OIDC access token, API key, a proxy's auth header | `headers={"Authorization": "Bearer <token>"}`, or `headers=lambda: {"Authorization": ...}`, called for every request so a short-lived token refreshes |
+| TLS client certificate (mTLS) | `client_cert=` and `client_key=` (PEM paths), with `ca_certs=` for a private CA |
+| Private CA, no client certificate | `ca_certs=` (PEM path), with any method above |
+
+`headers` with an `Authorization` header cannot be combined with `auth` (`ValueError`: "headers cannot set Authorization together with auth (basic or SigV4): use one authentication method"). With SigV4 the other headers are signed too. `client_cert` and `client_key` are given together; the three files are read when the retriever is created, and an unreadable one raises `ValueError` naming the option and the path. `verify_certs=False` turns off certificate checks (local stacks only) and cannot be combined with `ca_certs`. A `client=` you pass is used as is: set these options on it instead.
+
+The option names map to the clients: `headers`, `ca_certs`, `client_cert`, `client_key` and `verify_certs` are opensearch-py's own names, which the Python SDK passes through; in the TypeScript SDK they are `headers`, `caCerts`, `clientCert`, `clientKey` and `verifyCerts` (`@opensearch-project/opensearch`'s `headers` and `ssl.ca` / `ssl.cert` / `ssl.key` / `ssl.rejectUnauthorized`).
+
+**Writing** (OTLP export from `register()`):
+
+- Headers: `register(headers=...)`, `OTEL_EXPORTER_OTLP_HEADERS` and per signal `OTEL_EXPORTER_OTLP_TRACES_HEADERS` / `OTEL_EXPORTER_OTLP_LOGS_HEADERS`, merged per key (code wins), for a collector or gateway that takes a bearer token or an API key.
+- AWS SigV4 (OSIS): `register(sigv4=...)`, see [AWS SigV4](#aws-sigv4).
+- Certificates, over HTTP and gRPC: the OpenTelemetry Python exporters that `register()` builds read `OTEL_EXPORTER_OTLP_CERTIFICATE` (a CA file that verifies the endpoint), `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` and `OTEL_EXPORTER_OTLP_CLIENT_KEY` (mTLS), and the per-signal forms `OTEL_EXPORTER_OTLP_TRACES_*` / `OTEL_EXPORTER_OTLP_LOGS_*`, which win over the general ones. Over HTTP this applies to the SigV4 exporters too (they send through the same requests session). For other TLS settings, pass your own `exporter=` / `log_exporter=`.
+
+## Timeouts and retries
+
+**Export** (`register()` and the exporters):
+
+| Option | Unit | Default (source) | Notes |
+|---|---|---|---|
+| `register(timeout=)` | seconds | `OTEL_EXPORTER_OTLP_TRACES_TIMEOUT` / `OTEL_EXPORTER_OTLP_LOGS_TIMEOUT`, then `OTEL_EXPORTER_OTLP_TIMEOUT` (seconds, as the OTel Python exporters read them), else 10 (OTel) | A number greater than 0, else `ValueError`. Applies to both exporters |
+| Plain OTLP exporter retries | | OTel Python policy | 429, 502, 503, 504 and connection errors are retried with backoff, all within one timeout |
+| SigV4 exporter retries | | This SDK (the TypeScript SDK's policy) | 408, 429 and 5xx, network errors and timeouts: at most 3 attempts, 1 s then 2 s backoff (+/-20%), a valid `Retry-After` in seconds waited for (capped at 5 s); the timeout applies to each attempt. Other statuses fail at once; a 413 warns about the batch size |
+
+**Reads** (`OpenSearchTraceRetriever`): the SDK keeps opensearch-py's defaults and picks no timeout of its own; each option overrides one default.
+
+| Option | Unit | Default (source) | Validation |
+|---|---|---|---|
+| `timeout` | seconds per request | 10 (opensearch-py) | A number greater than 0 |
+| `max_retries` | retries per request | 3 (opensearch-py) | An integer, 0 or more |
+| `retry_on_timeout` | | `True` (this SDK; opensearch-py's is `False`) | A boolean. `False` fails a timed-out request at once; a dropped connection is still retried |
+
+An OpenSearch Serverless collection that is scaling up can take longer than 10 seconds to answer its first read: `OpenSearchTraceRetriever(host=aoss_host, auth="aws_sigv4", timeout=60, max_retries=5)`. With `client=`, configure the three on the client. Details: [Timeouts and retries](api-reference.md#timeouts-and-retries) in the API reference.
+
+## Propagated attributes
+
+`propagate_attributes(session_id=, user_id=, version=, metadata=)` stamps `gen_ai.conversation.id`, `user.id`, `gen_ai.agent.version` and the metadata keys on every span started inside it, in this process (see the [API reference](api-reference.md#propagate_attributes)); `register()` adds the span processor that copies them onto spans. With `as_baggage=True` they also travel as W3C baggage to the services the application calls. A service copies incoming baggage onto its spans only for the keys it accepts: `register(baggage_key_predicate=lambda key: key in ("gen_ai.conversation.id", "user.id"))`. By default it accepts none, because any caller can set baggage.
+
 ## Ingestion pipelines
 
 **Self-hosted Data Prepper.** For OTLP/HTTP from the SDK, set `unframed_requests: true` on the source and the paths the SDK sends to: `traces_path` / `logs_path` on an `otlp` source ([setup (b)](#three-setups)), or `path:` on `otel_trace_source` / `otel_logs_source` ([setup (c)](#three-setups)). Use `ssl: false` on the source for plain `http://`, or serve TLS with a certificate the client trusts; for a private CA, point the exporters at it with `OTEL_EXPORTER_OTLP_CERTIFICATE` (or the per-signal `OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE` / `OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE`).
@@ -164,7 +214,11 @@ The full Data Prepper and Amazon OpenSearch Ingestion pipelines for evaluation e
 
 ## Auto-instrumentation
 
-`register()` automatically discovers installed instrumentor packages via OTel entry points and activates each one whose library is installed. No code changes needed: install the extras for the providers you use, plus the provider libraries themselves (an extra installs only the instrumentor), and their calls are traced automatically. Instrumentors whose library is missing are skipped (logged at DEBUG); a library installed at a version the instrumentor does not support is skipped with a WARNING that names the library and the required version. Only the activated ones are counted in the "Auto-instrumented N libraries" log line. If none activates, one WARNING says so.
+`register()` automatically discovers installed instrumentor packages via OTel entry points and activates each one whose library is installed. No code changes needed: install the extras for the providers you use, plus the provider libraries themselves (an extra installs only the instrumentor), and their calls are traced automatically. The log levels follow `opentelemetry-instrumentation`'s own loader: an instrumentor whose library is not installed is skipped at DEBUG; a library installed at a version the instrumentor does not support is skipped with an ERROR naming the instrumentor, the required version and the installed one; an instrumentor that fails to import (other than a missing module) or whose `instrument()` raises is skipped with an ERROR and its traceback. Unlike OTel's loader, `register()` never re-raises: a broken instrumentor does not stop the application. Each error is logged once per instrumentor per process. Only the activated ones are counted in the "Auto-instrumented N libraries" log line. If none activates, one WARNING says so.
+
+`OTEL_PYTHON_DISABLED_INSTRUMENTATIONS`, OpenTelemetry Python's standard variable, turns instrumentors off, read as `opentelemetry-instrumentation` reads it: comma-separated entry-point names (`openai`, `anthropic`, `bedrock`, ...: the instrumentor's entry-point name, not its package name), whitespace around each ignored, and `*` for all. A skipped one is a DEBUG message, "Instrumentation skipped for library ...". OpenTelemetry Python has no enabled-list variable. `register(auto_instrument=False)` in code wins: no instrumentor is activated.
+
+The first `register()` that turns auto-instrumentation on keeps the instrumentations, a `set_global=False` one included: a later `register()` does not instrument twice or point them at its own provider (a DEBUG message, "Already instrumented: ..."), also after that first provider's `shutdown()`. An instrumentation the application activates itself after `register()` is not doubled: OpenTelemetry's instrumentors are activated once per process.
 
 Every installed package that registers an `opentelemetry_instrumentor` entry point is activated, not only the GenAI ones: an installed `opentelemetry-instrumentation-requests`, for example, traces `requests` too. Pass `register(auto_instrument=False)` to turn discovery off and instrument by hand. The TypeScript SDK works differently: its `autoInstrument` turns on only the OpenAI instrumentation (and, opt-in, the AWS SDK).
 

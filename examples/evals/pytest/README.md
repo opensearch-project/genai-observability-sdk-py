@@ -1,5 +1,7 @@
 # pytest: test cases as tests, verdicts as evaluation results
 
+> **SDK version.** These examples install the published SDK (see `requirements.txt`). The newer reads (`get_trace()`, `get_session()`, `list_spans()`, `list_traces()`, `list_sessions()`, `from_time` / `to_time` / `time_field`) and `propagate_attributes()` need `opensearch-genai-observability-sdk-py>=0.4.0`.
+
 The shared test suite (`../../shared/test_suite.jsonl`) as pytest tests. Each test runs
 the travel assistant once, sends its checks to OpenSearch as `gen_ai.evaluation.result`
 events (with `Benchmark.log()`, linked to the agent run's trace), then asserts them. A

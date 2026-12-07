@@ -5,7 +5,8 @@
 - Run `ruff format .` to auto-format all files
 - Run `ruff check .` to lint
 - Run `mypy src/opensearch_genai_observability_sdk_py --ignore-missing-imports` for type checking
-- Run `pytest tests/` to verify tests pass
+- Run `pytest tests/ --cov=opensearch_genai_observability_sdk_py --cov-branch` to verify tests pass at 100% line and branch coverage
+- For changes to export, ingestion or retrieval, also run the integration tests against the local stack (see "Integration tests" in CONTRIBUTING.md)
 
 ## Code style
 

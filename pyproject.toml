@@ -96,7 +96,7 @@ otel-instrumentors = [
     "opentelemetry-instrumentation-marqo>=0.52.0",
 ]
 opensearch = [
-    "opensearch-py>=2.4.0",
+    "opensearch-py>=3.2.0",
 ]
 dev = [
     "pytest>=7.0",
@@ -107,7 +107,7 @@ dev = [
     "bandit>=1.7.5",
     "safety>=2.3.0",
     "pre-commit>=3.0.0",
-    "opensearch-py>=2.4.0",
+    "opensearch-py>=3.2.0",
     "opentelemetry-instrumentation>=0.59b0",
 ]
 # Everything — for development and integration testing.
@@ -130,7 +130,7 @@ build-backend = "hatchling.build"
 packages = ["src/opensearch_genai_observability_sdk_py"]
 
 [tool.hatch.build.targets.sdist]
-exclude = ["examples/", "tests/"]
+exclude = ["examples/", "tests/", "integration/"]
 
 [tool.ruff]
 line-length = 100
@@ -156,3 +156,22 @@ testpaths = ["tests"]
 python_files = "test_*.py"
 python_functions = "test_*"
 addopts = "-v --tb=short"
+markers = [
+    "integration: needs the OpenSearch and Data Prepper stack of integration/docker-compose.yml",
+]
+# Tests of the deprecated aliases call them on purpose (their warning is tested on its own).
+filterwarnings = [
+    "ignore:get_traces\\(\\) is deprecated:DeprecationWarning",
+    "ignore:list_root_spans\\(since=\\.\\.\\.\\) is deprecated:DeprecationWarning",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["opensearch_genai_observability_sdk_py"]
+
+[tool.coverage.report]
+# The unit suite covers every line and branch. The integration job runs with
+# --cov-fail-under=95, which overrides this value.
+fail_under = 100
+show_missing = true
+skip_covered = false

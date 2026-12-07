@@ -25,13 +25,18 @@ required.
 """
 
 import pytest
-from opentelemetry import _logs, trace
-from opentelemetry.sdk._logs import LoggerProvider
-from opentelemetry.sdk._logs.export import SimpleLogRecordProcessor
+from opentelemetry import trace
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+from opensearch_genai_observability_sdk_py._otel_logs import (
+    LoggerProvider,
+    SimpleLogRecordProcessor,
+    logs_sdk_export,
+)
+from opensearch_genai_observability_sdk_py._otel_logs import logs_api as _logs
 
 # Module-level singletons, initialised once per process.
 _exporter = InMemorySpanExporter()
@@ -41,10 +46,11 @@ _provider = TracerProvider(
 _provider.add_span_processor(SimpleSpanProcessor(_exporter))
 trace.set_tracer_provider(_provider)
 
-try:  # renamed in opentelemetry-sdk 1.39; the old name is a deprecated alias
-    from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter as _InMemoryLogs
-except ImportError:  # pragma: no cover - older opentelemetry-sdk
-    from opentelemetry.sdk._logs.export import InMemoryLogExporter as _InMemoryLogs
+# Renamed InMemoryLogRecordExporter in opentelemetry-sdk 1.39; InMemoryLogExporter before.
+_InMemoryLogs = (
+    getattr(logs_sdk_export, "InMemoryLogRecordExporter", None)
+    or logs_sdk_export.InMemoryLogExporter
+)
 
 _log_exporter = _InMemoryLogs()
 _logger_provider = LoggerProvider(

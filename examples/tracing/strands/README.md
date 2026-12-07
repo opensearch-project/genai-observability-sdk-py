@@ -1,5 +1,7 @@
 # Tracing: Strands Agents
 
+> **SDK version.** These examples install the published SDK (see `requirements.txt`). The newer reads (`get_trace()`, `get_session()`, `list_spans()`, `list_traces()`, `list_sessions()`, `from_time` / `to_time` / `time_field`) and `propagate_attributes()` need `opensearch-genai-observability-sdk-py>=0.4.0`.
+
 The travel assistant (see [`../../shared/`](../../shared/)) built with
 [Strands Agents](https://strandsagents.com/) on Amazon Bedrock.
 

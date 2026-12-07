@@ -122,12 +122,15 @@ for root in (r for r in roots if r.trace_id not in done):
 
 - `list_root_spans()` returns each trace's agent root, the row Agent Traces lists, with
   its GenAI messages, `agent_name` and `agent_version`. Pass both to `score()`. A root is
-  a span marked `derived.gen_ai.is_root` or a parentless `invoke_agent` / `create_agent`
-  span. Data Prepper also marks a traced LLM judge's parentless `chat` span, so the judge's
-  own traces are listed too: keep only your agent's roots (`r.agent_name`).
-- Skip the offline runs (root spans with `test.suite.run.id`) and roots with no messages.
-- The filters run after `max_results`, so keep the page large enough that offline runs and
-  judge traces in the same service don't push real traffic out of it.
+  a parentless `invoke_agent` / `invoke_workflow` / `create_agent` span, or a span marked
+  `derived.gen_ai.is_root` that is an agent operation or has none. A traced LLM judge's
+  own `chat` trace is not listed (SDK 0.4.0 and later; earlier versions listed it, so keep
+  only your agent's roots with `r.agent_name` there).
+- Offline runs (root spans with `test.suite.run.id`) are left out by default
+  (`exclude_test_runs=True`); skip roots with no messages.
+- From SDK 0.4.0 every filter runs on the server, before `max_results`. With earlier
+  versions they ran after it: keep the page large enough that offline runs and judge
+  traces in the same service don't push real traffic out of it.
 - `find_evaluated_trace_ids(..., evaluator=)` makes the job safe to re-run.
 
 Shown in: [evals/native](../evals/native/) (`online_eval.py`),

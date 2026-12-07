@@ -44,7 +44,7 @@ def _reset_defaults():
 
 
 class TestResolveAgent:
-    def test_nothing_known_leaves_the_agent_out(self):
+    def test_ut_agt_003_nothing_known_leaves_the_agent_out(self):
         assert resolve_agent() == {}
 
     def test_register_defaults(self):
@@ -52,7 +52,7 @@ class TestResolveAgent:
         assert agent_defaults() == ("travel_planner", "v3")
         assert resolve_agent() == {NAME: "travel_planner", VERSION: "v3"}
 
-    def test_explicit_beats_span_beats_default(self):
+    def test_ut_agt_001_explicit_beats_span_beats_default(self):
         set_agent_defaults("default_agent", "v1")
         tracer = trace.get_tracer("t")
         with tracer.start_as_current_span("invoke_agent", attributes={NAME: "span_agent"}) as span:
@@ -110,7 +110,7 @@ class TestBenchmark:
         assert events(EVALUATION)[0][NAME] == "support_bot"
         assert events(EVALUATION)[0][VERSION] == "v1"
 
-    def test_declared_version_beats_metadata(self, events):
+    def test_ut_agt_005_declared_version_beats_metadata(self, events):
         with Benchmark(name="suite", metadata={VERSION: "meta"}, agent_version="v5") as b:
             b.log(input="q", output="a", scores={"accuracy": 1.0})
         assert events(EVALUATION)[0][VERSION] == "v5"
@@ -131,7 +131,7 @@ class TestEvaluate:
 
         return task
 
-    def test_declared_agent_on_root_spans_and_events(self, events, exporter):
+    def test_ut_agt_004_declared_agent_on_root_spans_and_events(self, events, exporter):
         evaluate(
             "suite",
             task=self._agent(),
@@ -165,7 +165,7 @@ class TestEvaluate:
         assert events(EVALUATION)[0][NAME] == "support_bot"
         assert events(EVALUATION)[0][VERSION] == "v1"
 
-    def test_each_case_reports_its_own_agent(self, events):
+    def test_ut_agt_002_each_case_reports_its_own_agent(self, events):
         tracer = trace.get_tracer("agent")
         agents = iter(["a1", "a2"])
 
