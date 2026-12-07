@@ -855,6 +855,22 @@ def test_ut_ret_125_a_backtick_in_an_attribute_name_cannot_end_the_field_name():
             r.list_spans(attributes={blank: "x"})
 
 
+def test_ut_ret_129_float_filter_values_are_plain_decimal_ppl_literals():
+    client = _ppl_client([])
+    r = OpenSearchTraceRetriever(client=client, query_language="ppl")
+    for value, literal in [
+        (1.5, "1.5"),
+        (1e-07, "0.0000001"),
+        (-2.5e-10, "-0.00000000025"),
+        (1e16, "10000000000000000.0"),
+        (1e21, "1000000000000000000000.0"),
+        (3.0, "3.0"),
+        (7, "7"),
+    ]:
+        r.list_spans(**ALL_TIME, attributes={"x": value})
+        assert f"`attributes.x` in ({literal})" in _queries(client)[-1], value
+
+
 class TestLargeWindows:
     """Windows with more traces or spans than one read returns (10000)."""
 

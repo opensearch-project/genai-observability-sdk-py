@@ -14,6 +14,7 @@ import math
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Any, Literal, TypedDict
 
 from opensearch_genai_observability_sdk_py import _ppl
@@ -515,8 +516,13 @@ def ppl_range(range_: Range) -> list[str]:
 def _ppl_value(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
-    if isinstance(value, int | float):
+    if isinstance(value, int):
         return repr(value)
+    if isinstance(value, float):
+        # PPL has no exponent literal (1e-07 is a syntax error): plain decimal, with a
+        # point so a large value (1e21) is a decimal literal, not an integer over a long.
+        text = format(Decimal(repr(value)), "f")
+        return text if "." in text else f"{text}.0"
     return _ppl.quote(value)
 
 

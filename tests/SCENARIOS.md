@@ -587,3 +587,4 @@ Removed in round 14 (the span walk they tested is gone): UT-RET-094, UT-RET-095,
 | UT-RET-126 | PPL reads name each index or pattern of the configured index list in backticks |
 | UT-RET-127 | a trace page whose candidates are all gone before the read is empty but still has a cursor past them when there are more candidates, so paging goes on; a session page skips gone sessions and walks on to the next one |
 | UT-RET-128 | a DSL session lookup answered without aggregations finds no session ids |
+| UT-RET-129 | a float filter value is a plain decimal PPL literal with a point (no exponent, which PPL does not parse); an integer stays an integer |
