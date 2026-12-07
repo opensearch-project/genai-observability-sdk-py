@@ -41,7 +41,20 @@ def _nanos(value: Any) -> str:
 
 
 def _unquote(literal: str) -> str:
-    return literal[1:-1].replace("''", "'").replace("\\\\", "\\")
+    """The text of a PPL string literal, read as OpenSearch reads it.
+
+    A backslash before a quote or a backslash, or a doubled enclosing quote,
+    stands for that one character.
+    """
+    quote, body, out, i = literal[0], literal[1:-1], [], 0
+    while i < len(body):
+        ch = body[i]
+        nxt = body[i + 1] if i + 1 < len(body) else ""
+        if (ch == "\\" and nxt in ("'", '"', "\\")) or (ch == quote and nxt == quote):
+            ch, i = nxt, i + 1
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def _predicate(text: str, *, time_column: str | None, literal: str = "_nanos") -> Any:
@@ -82,7 +95,7 @@ def _trace_ids_of(where: str) -> set[str] | None:
     match = re.search(r"traceId in \(([^)]*)\)", where)
     if match:
         return {_unquote(v.strip()) for v in match.group(1).split(",")}
-    one = re.search(r"traceId = ('(?:[^']|'')*')", where)
+    one = re.search(r"traceId = ('(?:[^'\\]|\\.|'')*')", where)
     return {_unquote(one.group(1))} if one else None
 
 

@@ -40,8 +40,8 @@ _FIELD_ERRORS = (
 
 
 def quote(value: Any) -> str:
-    """A PPL string literal: single quotes, with ``\\`` and ``'`` escaped."""
-    text = str(value).replace("\\", "\\\\").replace("'", "''")
+    """A PPL string literal: single quotes, with ``\\`` and ``'`` escaped by a backslash."""
+    text = str(value).replace("\\", "\\\\").replace("'", "\\'")
     return f"'{text}'"
 
 
