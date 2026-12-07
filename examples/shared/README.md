@@ -1,6 +1,8 @@
 # Shared travel assistant data
 
 > **SDK version.** These examples install the published SDK (see `requirements.txt`). The newer reads (`get_trace()`, `get_session()`, `list_spans()`, `list_traces()`, `list_sessions()`, `from_time` / `to_time` / `time_field`) and `propagate_attributes()` need `opensearch-genai-observability-sdk-py>=0.4.0`.
+>
+> **Python.** 3.11 or later: the security fixes of some dependencies need it (the SDK itself supports 3.10; on 3.10 the examples install releases without those fixes).
 
 Data used by every framework example in `examples/tracing/` and `examples/evals/`, so
 results are comparable across frameworks.

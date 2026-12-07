@@ -2,7 +2,7 @@ opensearch-genai-observability-sdk-py[llamaindex]>=0.3.0
 llama-index-core>=0.14.25,<0.15
 llama-index-llms-bedrock-converse>=0.15.5,<0.17
 
-# Floors on transitive dependencies, for their security fixes (see ../../KNOWN_ISSUES.md;
-# the releases with the fixes marked 3.11 need Python 3.11 or later).
+# Floors on transitive dependencies, for their security fixes. The examples need
+# Python 3.11 or later; on 3.10 these resolve to releases without the fixes.
 pydantic>=2.14.2
 pillow>=13.0.0; python_version >= "3.11"

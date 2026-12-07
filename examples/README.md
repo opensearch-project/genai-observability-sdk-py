@@ -83,7 +83,6 @@ examples/
   README.md        this file
   runbooks/        step-by-step guides: tracing.md, evals.md
   basics/          numbered SDK basics (01_ to 08_), multi_agent_planner, mini collector
-  KNOWN_ISSUES.md  dependency advisories the examples cannot fix yet
   github-action/   the GitHub Action that runs an evaluate() suite in CI
   shared/          travel_data.json and test_suite.jsonl for the travel assistant
   tracing/<name>/  one travel assistant per framework: README.md, agent.py, requirements.txt
@@ -93,7 +92,9 @@ examples/
 
 ## Prerequisites
 
-- Python 3.10 or later.
+- Python 3.11 or later for the examples (the SDK itself supports 3.10): the security fixes
+  of several of their dependencies (httpx2, pillow, filelock, pyarrow) need Python 3.11. On
+  3.10 the requirements still install, with releases without those fixes.
 - A place to send telemetry. Locally, the
   [OpenSearch observability stack](https://github.com/opensearch-project/observability-stack)
   (`docker compose up -d`): OTel Collector on `localhost:4318` (HTTP) and `4317` (gRPC),
@@ -127,8 +128,8 @@ The basics need only the SDK (plus OpenAI for 05 and FastAPI for the mini collec
 `pip install -r examples/basics/requirements.txt`, then
 `python examples/basics/01_tracing_basics.py` from the repository root.
 
-The requirements are bounded to releases tested together. Advisories that a framework's version
-cap or the Python version holds back are listed in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+The requirements are bounded to releases tested together, with floors on the transitive
+dependencies that have security fixes.
 
 ## Smoke tests
 
