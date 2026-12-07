@@ -615,3 +615,11 @@ OpenSearch stand-in. Nothing leaves the machine and no model is called. The test
 | UT-EXM-015 | evals/pytest: the test session passes and sends one benchmark run with a result per case and check |
 | UT-EXM-016 | end-to-end/strands-observability-agent: the agent answers with its tools, the offline suites send their results and the online evaluation scores the sampled traces |
 | UT-EXM-017 | github-action: the action script runs the sample suite, writes its summary and run id, and exits 1 when a regression gate fails |
+
+## Added in round 17 (result timestamps and per-score errors, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| UT-SCO-035 | score() takes an optional result timestamp (a datetime or Date; a naive datetime is UTC) as the event's time, the observed time staying the export time; without it the time is now; a value of another type raises |
+| UT-BEN-057 | Benchmark.log() and the case handle's log() take an optional result timestamp, set on every result of the call (default now); a value of another type raises before anything is sent |
+| UT-BEN-058 | an EvalScore with an error type is sent as an evaluator error result (error.type, no value, label or explanation) while the other scores of the case keep their values, and the case status is error, in evaluate() and in Benchmark.log() |

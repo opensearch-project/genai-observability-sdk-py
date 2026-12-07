@@ -24,6 +24,34 @@
     "languages": ["ts"],
     "reason": "OTel Python keeps the trace id of a trace-level result natively; there is no trace-only context processor."
   },
+  "IT-EXM-009": {
+    "languages": ["py"],
+    "reason": "CrewAI is a Python framework."
+  },
+  "IT-EXM-010": {
+    "languages": ["py"],
+    "reason": "LlamaIndex.TS has no OpenTelemetry GenAI instrumentation, and its Bedrock LLM (@llamaindex/aws 0.0.x) uses InvokeModel only and does not list the shared model (Claude Haiku 4.5)."
+  },
+  "IT-EXM-012": {
+    "languages": ["py"],
+    "reason": "DeepEval is a Python library."
+  },
+  "IT-EXM-013": {
+    "languages": ["py"],
+    "reason": "Ragas is a Python library."
+  },
+  "IT-EXM-014": {
+    "languages": ["py"],
+    "reason": "MLflow's GenAI evaluation (mlflow.genai.evaluate and its judges) is Python only."
+  },
+  "IT-EXM-015": {
+    "languages": ["py"],
+    "reason": "pytest is a Python test runner."
+  },
+  "IT-EXM-017": {
+    "languages": ["py"],
+    "reason": "The GitHub Action example runs a Python evaluate() suite."
+  },
   "IT-EXP-007": {
     "languages": ["ts"],
     "reason": "Protobuf integer encoding: Python scores are floats, which OTLP encodes as doubles natively."

@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 from opentelemetry import trace
@@ -158,12 +159,15 @@ def score(
     judge_model: str | None = None,
     judge_prompt_name: str | None = None,
     judge_prompt_version: str | None = None,
+    timestamp: datetime | None = None,
 ) -> None:
     """Record an evaluation result as a ``gen_ai.evaluation.result`` event.
 
     Emits one OTel LogRecord through the Logs API with ``event_name`` set to
-    ``gen_ai.evaluation.result``, ``timestamp`` set to now, severity INFO and
-    all data in attributes. The record is parented to the evaluated span:
+    ``gen_ai.evaluation.result``, ``timestamp`` set to ``timestamp`` (when the
+    result was produced, for example for results imported from another tool;
+    default now), severity INFO and all data in attributes. The record is
+    parented to the evaluated span:
 
     - ``trace_id`` + ``span_id`` given: that span (works for spans that have
       already ended, for example offline or async evaluation).
@@ -258,6 +262,10 @@ def score(
         judge_prompt_version: Version of the judge prompt (``gen_ai.prompt.version``).
             Together with ``judge_prompt_name`` it identifies the prompt
             (``name@version``); the full prompt text stays on the judge span.
+        timestamp: When the result was produced, as a ``datetime`` (a naive one is
+            UTC): the event's time, for results imported from another tool. The
+            observed time stays the export time. Default: now. Another type raises
+            ``TypeError`` before anything is sent.
 
     Examples:
         # Inline: score the active span
@@ -307,6 +315,7 @@ def score(
             attributes={"test.suite.run.id": "run_001", "test.case.id": "case_001"},
         )
     """
+    timestamp_ns = result_timestamp_ns(timestamp)
     ctx, has_span, target_trace_id = _resolve_target(trace_id, span_id)
     # Inline scoring reads the agent from the active span itself; a stored
     # span (trace_id + span_id) is not looked up.
@@ -355,7 +364,7 @@ def score(
             context=f"score({name!r})",
         ),
     )
-    emit_evaluation_event(event_attrs, context=ctx)
+    emit_evaluation_event(event_attrs, context=ctx, timestamp=timestamp_ns)
     logger.debug("Score emitted: %s=%s (trace=%s)", name, value, trace_id)
 
 
@@ -589,20 +598,46 @@ def threshold_verdict(
     return "pass" if float(value) >= float(threshold) else "fail"
 
 
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def result_timestamp_ns(timestamp: Any) -> int | None:
+    """``timestamp`` (a ``datetime``; naive is UTC) in nanoseconds since the epoch.
+
+    ``None`` stays ``None`` (the event time is then the emit time).
+
+    Raises:
+        TypeError: ``timestamp`` is not a ``datetime``.
+    """
+    if timestamp is None:
+        return None
+    if not isinstance(timestamp, datetime):
+        raise TypeError(f"timestamp must be a datetime; got {type(timestamp).__name__}")
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=timezone.utc)
+    delta = timestamp - _EPOCH
+    return int((delta.days * 86_400 + delta.seconds) * 1_000_000_000 + delta.microseconds * 1_000)
+
+
 def emit_evaluation_event(
     attributes: dict[str, Any],
     *,
     context: Context | None = None,
+    timestamp: int | None = None,
 ) -> None:
     """Emit one ``gen_ai.evaluation.result`` LogRecord via the global LoggerProvider.
 
     ``context`` carries the evaluated span (``None`` means the current
-    context, i.e. the active span). The scope is always the SDK.
+    context, i.e. the active span). ``timestamp`` is the event time in
+    nanoseconds (default now); the observed time is always now. The scope is
+    always the SDK.
     """
     otel_logger = get_event_logger()
+    now = time.time_ns()
     otel_logger.emit(
         event_name=EVALUATION_EVENT_NAME,
-        timestamp=time.time_ns(),
+        timestamp=now if timestamp is None else timestamp,
+        observed_timestamp=now,
         severity_number=SeverityNumber.INFO,
         attributes=attributes,
         context=context,
