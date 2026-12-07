@@ -1,0 +1,76 @@
+name: Examples
+
+# Each example folder installed on its own and run against fake services: an OTLP
+# receiver, a scripted model and an OpenSearch stand-in on localhost
+# (tests/examples_fakes.py). No model is called and nothing leaves the runner.
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'examples/**'
+      - 'src/**'
+      - 'pyproject.toml'
+      - 'tests/test_examples_smoke.py'
+      - 'tests/examples_fakes.py'
+      - '.github/workflows/examples.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'examples/**'
+      - 'src/**'
+      - 'pyproject.toml'
+      - 'tests/test_examples_smoke.py'
+      - 'tests/examples_fakes.py'
+      - '.github/workflows/examples.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Smoke (${{ matrix.example }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        example:
+          - basics
+          - tracing/strands
+          - tracing/langgraph
+          - tracing/openai-agents
+          - tracing/bedrock
+          - tracing/openai
+          - tracing/anthropic
+          - tracing/crewai
+          - tracing/llamaindex
+          - evals/native
+          - evals/deepeval
+          - evals/ragas
+          - evals/mlflow
+          - evals/pytest
+          - end-to-end/strands-observability-agent
+          - github-action
+
+    steps:
+    - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v6
+
+    - name: Set up Python
+      uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+      with:
+        python-version: "3.11"
+
+    - name: Install the example on its own
+      run: |
+        python -m venv /tmp/example
+        /tmp/example/bin/python -m pip install --upgrade pip
+        # The example's requirements, then the SDK from this checkout over the published one.
+        /tmp/example/bin/pip install -r examples/${{ matrix.example }}/requirements.txt
+        /tmp/example/bin/pip install -e . pytest
+        /tmp/example/bin/pip check || true
+
+    - name: Run the example against the fakes
+      env:
+        EXAMPLE: ${{ matrix.example }}
+      run: /tmp/example/bin/python -m pytest tests/test_examples_smoke.py -p no:cacheprovider -rs

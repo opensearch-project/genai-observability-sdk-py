@@ -588,3 +588,30 @@ Removed in round 14 (the span walk they tested is gone): UT-RET-094, UT-RET-095,
 | UT-RET-127 | a trace page whose candidates are all gone before the read is empty but still has a cursor past them when there are more candidates, so paging goes on; a session page skips gone sessions and walks on to the next one |
 | UT-RET-128 | a DSL session lookup answered without aggregations finds no session ids |
 | UT-RET-129 | a float filter value is a plain decimal PPL literal with a point (no exponent, which PPL does not parse); an integer stays an integer |
+
+## Added in round 16 (example smoke tests, both SDKs)
+
+Each example runs as its users run it, in its own install, against fake services on localhost:
+an OTLP receiver, a scripted model (Amazon Bedrock, OpenAI and Anthropic APIs) and an
+OpenSearch stand-in. Nothing leaves the machine and no model is called. The tests run in the
+`Examples` CI workflow, one example folder per job; elsewhere they are skipped.
+
+| ID | Scenario |
+|---|---|
+| UT-EXM-001 | every example folder is in the example smoke matrix, and the smoke test has a case for each |
+| UT-EXM-002 | basics: each SDK basics script runs to completion and sends its spans and evaluation results |
+| UT-EXM-003 | tracing/strands: the travel assistant answers from the fake model and sends an invoke_agent root span with chat and execute_tool spans for get_weather and find_events |
+| UT-EXM-004 | tracing/langgraph: the travel assistant answers from the fake model and sends an invoke_agent root span with chat and execute_tool spans for get_weather and find_events |
+| UT-EXM-005 | tracing/openai-agents: the travel assistant answers from the fake model and sends an invoke_agent root span with chat and execute_tool spans for get_weather and find_events |
+| UT-EXM-006 | tracing/bedrock: the travel assistant answers from the fake model and sends an invoke_agent root span with chat and execute_tool spans for get_weather and find_events |
+| UT-EXM-007 | tracing/openai: the travel assistant answers from the fake model and sends an invoke_agent root span with chat and execute_tool spans for get_weather and find_events |
+| UT-EXM-008 | tracing/anthropic: the travel assistant answers from the fake model and sends an invoke_agent root span with chat and execute_tool spans for get_weather and find_events |
+| UT-EXM-009 | tracing/crewai: the travel assistant answers from the fake model and sends an invoke_agent root span with chat and execute_tool spans for get_weather and find_events |
+| UT-EXM-010 | tracing/llamaindex: the travel assistant answers from the fake model and sends an invoke_agent root span with chat and execute_tool spans for get_weather and find_events |
+| UT-EXM-011 | evals/native: the offline runs send a result per case and scorer, linked to the agent traces; online scoring reads the traffic traces back and scores each once |
+| UT-EXM-012 | evals/deepeval: the DeepEval judges score every case of the shared suite and the results are sent, linked to the agent traces |
+| UT-EXM-013 | evals/ragas: the Ragas metrics score every case of the shared suite and the results are sent, linked to the agent traces |
+| UT-EXM-014 | evals/mlflow: the MLflow judges score every case of the shared suite and the results are sent, linked to the agent traces |
+| UT-EXM-015 | evals/pytest: the test session passes and sends one benchmark run with a result per case and check |
+| UT-EXM-016 | end-to-end/strands-observability-agent: the agent answers with its tools, the offline suites send their results and the online evaluation scores the sampled traces |
+| UT-EXM-017 | github-action: the action script runs the sample suite, writes its summary and run id, and exits 1 when a regression gate fails |

@@ -130,6 +130,20 @@ The basics need only the SDK (plus OpenAI for 05 and FastAPI for the mini collec
 The requirements are bounded to releases tested together. Advisories that a framework's version
 cap or the Python version holds back are listed in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
+## Smoke tests
+
+Every example folder runs in CI (the `Examples` workflow) on its own install, against fake
+services on localhost: an OTLP receiver, a scripted model behind the Amazon Bedrock, OpenAI and
+Anthropic APIs, and an OpenSearch stand-in ([`tests/examples_fakes.py`](../tests/examples_fakes.py)).
+No model is called and nothing leaves the machine. The test checks that the example exits 0 and
+sent the spans or evaluation results it shows. To run one locally:
+
+```bash
+python -m venv /tmp/ex && . /tmp/ex/bin/activate
+pip install -r examples/tracing/strands/requirements.txt -e . pytest
+EXAMPLE=tracing/strands pytest tests/test_examples_smoke.py
+```
+
 Then check that the data arrived (quote URLs that contain `?`):
 
 ```bash
