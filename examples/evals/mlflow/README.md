@@ -4,14 +4,15 @@
 
 Runs [MLflow 3](https://mlflow.org/docs/latest/genai/) built-in LLM judges on the travel
 assistant, then uploads the verdicts to OpenSearch with `Benchmark`, one `Benchmark.log()`
-per case, linked to the case's agent trace.
+per case, parented to the case's agent run.
 
 - `agent.py`: the travel assistant (Strands on Amazon Bedrock, tools `get_weather` and
   `find_events` over `../../shared/travel_data.json`). `run_agent()` returns the answer
   and the agent run's trace and span ids.
-- `mlflow_eval.py`: `mlflow.genai.evaluate()` calls the agent (`predict_fn`) on each case
-  of `../../shared/test_suite.jsonl` and grades it; the results are uploaded with the
-  judge's rationale as explanation.
+- `mlflow_eval.py`: runs the agent on each case of `../../shared/test_suite.jsonl` inside
+  `Benchmark.case()` (its spans get the `test.*` ids), grades the answers with
+  `mlflow.genai.evaluate()` (the outputs are given, so MLflow calls only its judges), and
+  uploads the results with the judge's rationale as explanation.
 
 | Evaluation | Evaluator | Verdict |
 |---|---|---|
@@ -32,10 +33,13 @@ Notes:
   metadata: `Benchmark(..., metadata={"gen_ai.request.model": JUDGE_MODEL_ID})`.
   `Benchmark.log(metadata=...)` and `EvalScore(metadata=...)` take the same keys (also
   `gen_ai.prompt.name` / `gen_ai.prompt.version`) per case or per score.
-- MLflow calls `predict_fn` once more than there are cases (a validation call first), so
-  one agent trace per run has no results.
-- MLflow writes `mlruns/` and `mlflow.db` in the working directory. Set
-  `MLFLOW_DISABLE_AGENT_HINT=1` to hide its "load the skill" hint.
+- With `OTEL_EXPORTER_OTLP_ENDPOINT` set, MLflow sends its own traces to that endpoint
+  instead of its tracking store, and then has no trace to attach the judges' assessments
+  to. The script passes the variable to `register(endpoint=...)` and removes it from the
+  environment before MLflow runs.
+- MLflow writes `mlflow.db` and `mlruns/` in the working directory (`MLFLOW_TRACKING_URI` sets
+  another store; both are in `.gitignore`). Set `MLFLOW_DISABLE_AGENT_HINT=1` to hide its
+  "load the skill" hint.
 
 ## Run
 
@@ -51,8 +55,8 @@ With OpenAI as the judge, set `OPENAI_API_KEY` and `JUDGE = "openai:/gpt-4o-mini
 
 ## What you get
 
-- Spans (service `travel-assistant-evals-mlflow-py`): one trace per `predict_fn` call, root
-  `invoke_agent travel_assistant` with `chat` and `execute_tool` spans.
+- Spans (service `travel-assistant-evals-mlflow-py`): one trace per case, root
+  `invoke_agent travel_assistant` (with the `test.*` ids) with `chat` and `execute_tool` spans.
 - Results: 10 (5 cases x 2 judges) in run `mlflow judges` of suite
   `travel-assistant-suite-mlflow`, each parented to its agent root span and carrying the
   judge model in `gen_ai.request.model`.

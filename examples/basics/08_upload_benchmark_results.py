@@ -20,10 +20,12 @@ exported to /v1/logs and indexed in otel-v1-genai-evaluation-*. With
 trace_id/span_id the score events are parented to that agent span; without
 them they carry no trace context. Benchmark creates no spans.
 
-Three patterns:
+Four patterns:
     A. Upload from a list of dicts (any eval framework)
     B. Upload from RAGAS results
     C. Upload with trace links (connect eval results to agent traces)
+    D. Run the agent inside Benchmark.case(): its spans are stamped with the
+       test.* ids and the results are parented to its root span
 
 Usage:
     python examples/basics/08_upload_benchmark_results.py
@@ -34,14 +36,10 @@ Prerequisites:
 
 from __future__ import annotations
 
-import os
+from opensearch_genai_observability_sdk_py import Benchmark, EvalScore, Op, observe, register
 
-from opensearch_genai_observability_sdk_py import Benchmark, register
-
-register(
-    endpoint=os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4318"),
-    service_name="my-rag-agent",
-)
+# OTLP endpoint: OTEL_EXPORTER_OTLP_ENDPOINT, else http://localhost:4318.
+provider = register(service_name="my-rag-agent")
 
 
 # ---------------------------------------------------------------------------
@@ -181,6 +179,43 @@ def upload_with_trace_links():
 
 
 # ---------------------------------------------------------------------------
+# Pattern D: Run the agent inside Benchmark.case()
+# ---------------------------------------------------------------------------
+
+
+@observe(name="faq_agent", op=Op.INVOKE_AGENT)
+def faq_agent(question: str) -> str:
+    """A stand-in agent: its invoke_agent span is the case's root span."""
+    return {"What is OpenSearch?": "A search and analytics suite."}.get(question, "I don't know.")
+
+
+def run_cases_in_benchmark():
+    """Run each case inside bench.case(): the agent's root span gets test.suite.name,
+    test.suite.run.id, test.case.id and test.case.name, the results are parented to it,
+    and list_root_spans() leaves these offline runs out of production traffic."""
+    cases = [
+        {"id": "opensearch", "question": "What is OpenSearch?", "expected": "search"},
+        {"id": "unknown", "question": "What is Atlantis?", "expected": "don't know"},
+    ]
+    with Benchmark(name="faq-agent", agent_version="v1") as bench:
+        for row in cases:
+            with bench.case(case_id=row["id"]) as case:
+                answer = faq_agent(row["question"])
+            case.log(
+                input=row["question"],
+                output=answer,
+                expected=row["expected"],
+                scores=[
+                    EvalScore(
+                        name="contains_expected",
+                        value=float(row["expected"].lower() in answer.lower()),
+                        threshold=1.0,  # a verdict: pass or fail
+                    )
+                ],
+            )
+
+
+# ---------------------------------------------------------------------------
 # Run all patterns
 # ---------------------------------------------------------------------------
 
@@ -197,9 +232,15 @@ if __name__ == "__main__":
     upload_with_trace_links()
     print()
 
+    print("Pattern D: Run the agent inside Benchmark.case()")
+    run_cases_in_benchmark()
+    print()
+
+    provider.force_flush()  # send the evaluation events before exit
+
     print("""
 All results uploaded! Open agent-health UI to explore:
-  - Benchmarks tab: see "custom-eval" and "ci-nightly" runs
+  - Benchmarks tab: see "custom-eval", "ci-nightly" and "faq-agent" runs
   - Click a run to see scores per test case
   - For ci-nightly: click "View trace" to see the original agent trace
 """)

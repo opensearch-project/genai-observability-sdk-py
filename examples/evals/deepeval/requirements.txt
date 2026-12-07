@@ -1,4 +1,9 @@
 opensearch-genai-observability-sdk-py>=0.3.0
-strands-agents>=1.64.0
-deepeval>=4.3
-aiobotocore
+strands-agents>=1.69,<2
+deepeval>=4.3.7,<5
+aiobotocore>=3.8,<4
+
+# Floors on transitive dependencies, for their security fixes (see ../../KNOWN_ISSUES.md;
+# the releases with the fixes marked 3.11 need Python 3.11 or later).
+pydantic>=2.14.2
+httpx2>=2.18.1; python_version >= "3.11"

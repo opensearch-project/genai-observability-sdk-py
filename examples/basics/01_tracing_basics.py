@@ -17,7 +17,8 @@ GenAI semantic convention attributes.
 from opensearch_genai_observability_sdk_py import Op, enrich, observe, register
 
 # --- Setup ---
-register(endpoint="http://localhost:4318")
+# OTLP endpoint: OTEL_EXPORTER_OTLP_ENDPOINT, else http://localhost:4318.
+provider = register(service_name="tracing-basics")
 
 
 # --- Decorator: trace a tool ---
@@ -60,6 +61,7 @@ def run_pipeline(question: str) -> str:
 if __name__ == "__main__":
     result = run_pipeline("What is OpenSearch?")
     print(result)
+    provider.force_flush()  # send the spans before the process exits
 
     # Produces this span tree:
     #

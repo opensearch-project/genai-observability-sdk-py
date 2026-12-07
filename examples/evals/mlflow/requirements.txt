@@ -1,4 +1,11 @@
 opensearch-genai-observability-sdk-py>=0.3.0
-strands-agents>=1.64.0
-mlflow>=3
-boto3
+strands-agents>=1.69,<2
+# mlflow 3.18 caps gunicorn below 27, the release with its fixes (../../KNOWN_ISSUES.md).
+mlflow>=3.18,<4
+boto3>=1.43,<2
+
+# Floors on transitive dependencies, for their security fixes (see ../../KNOWN_ISSUES.md;
+# the releases with the fixes marked 3.11 need Python 3.11 or later).
+pydantic>=2.14.2
+httpx2>=2.18.1; python_version >= "3.11"
+pillow>=13.0.0; python_version >= "3.11"

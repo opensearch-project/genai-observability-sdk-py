@@ -83,23 +83,22 @@ In CI: [github-action](../github-action/) and [evals/pytest](../evals/pytest/).
 ## 4. Score production traffic online: `score()` with retrieval
 
 ```python
+from datetime import datetime, timedelta, timezone
+
 from opensearch_genai_observability_sdk_py import OpenSearchTraceRetriever, score
 
 retriever = OpenSearchTraceRetriever(
     host="https://localhost:9200", auth=("admin", password), verify_certs=False
 )
+# This agent's online runs of the last hour, filtered on the server: offline cases and the
+# judge's own chat traces are left out.
 roots = retriever.list_root_spans(
-    services=["travel-assistant-evals-native-py"], since=since, max_results=500
+    services=["travel-assistant-evals-native-py"],
+    agent_name="travel_assistant",
+    from_time=datetime.now(timezone.utc) - timedelta(hours=1),
+    max_results=100,
 )
-# This agent's online runs only: not the judge's own chat traces, not the offline cases
-roots = [
-    r
-    for r in roots
-    if r.agent_name == "travel_assistant"
-    and "test.suite.run.id" not in r.raw.get("attributes", {})
-    and r.input_messages
-    and r.output_messages
-]
+roots = [r for r in roots if r.input_messages and r.output_messages]
 done = retriever.find_evaluated_trace_ids(
     [r.trace_id for r in roots], evaluator="travel_plan_judge"
 )

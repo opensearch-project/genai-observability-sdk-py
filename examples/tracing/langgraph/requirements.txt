@@ -1,3 +1,8 @@
 opensearch-genai-observability-sdk-py[langchain]>=0.3.0
-langgraph>=1.0.0
-langchain-aws>=1.0.0
+langgraph>=1.2.25,<2
+langchain-aws>=1.9.3,<2
+
+# Floors on transitive dependencies, for their security fixes (see ../../KNOWN_ISSUES.md;
+# the releases with the fixes marked 3.11 need Python 3.11 or later).
+pydantic>=2.14.2
+httpx2>=2.18.1; python_version >= "3.11"

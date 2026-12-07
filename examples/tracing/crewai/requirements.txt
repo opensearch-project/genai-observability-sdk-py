@@ -1,4 +1,11 @@
 opensearch-genai-observability-sdk-py>=0.3.0
-crewai[bedrock]>=1.0.0
-opentelemetry-instrumentation-crewai>=0.52.0
-opentelemetry-instrumentation-bedrock>=0.52.0
+# crewai 1.15 caps pydantic below 2.13, the release with its fixes (../../KNOWN_ISSUES.md).
+crewai[bedrock]>=1.15.50,<2
+opentelemetry-instrumentation-crewai>=0.63.1,<1
+opentelemetry-instrumentation-bedrock>=0.63.1,<1
+
+# Floors on transitive dependencies, for their security fixes (see ../../KNOWN_ISSUES.md;
+# the releases with the fixes marked 3.11 need Python 3.11 or later).
+httpx2>=2.18.1; python_version >= "3.11"
+pillow>=13.0.0; python_version >= "3.11"
+filelock>=4.3.0; python_version >= "3.11"

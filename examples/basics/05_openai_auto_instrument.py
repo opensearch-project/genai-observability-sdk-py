@@ -21,14 +21,13 @@ call is automatically traced as an OTel span with gen_ai.* attributes.
 from opensearch_genai_observability_sdk_py import Op, observe, register
 
 # Step 2: register() auto-instruments all installed libraries
-register(
-    endpoint="http://localhost:4318",
-    service_name="my-chatbot",
-)
+# OTLP endpoint: OTEL_EXPORTER_OTLP_ENDPOINT, else http://localhost:4318.
+provider = register(service_name="my-chatbot")
 
 # Step 3: Use OpenAI as normal — calls are traced automatically
 from openai import OpenAI  # noqa: E402
 
+# OpenAI() reads OPENAI_API_KEY (and OPENAI_BASE_URL, for a compatible endpoint).
 client = OpenAI()
 
 
@@ -45,6 +44,7 @@ def chat(question: str) -> str:
 if __name__ == "__main__":
     answer = chat("What is OpenSearch?")
     print(answer)
+    provider.force_flush()
 
     # Span tree:
     #

@@ -1,3 +1,9 @@
 opensearch-genai-observability-sdk-py[openai]>=0.3.0
-openai-agents[litellm]>=0.4.0
-boto3
+openai-agents[litellm]>=0.26.2,<0.27
+boto3>=1.43,<2
+
+# Floors on transitive dependencies, for their security fixes (see ../../KNOWN_ISSUES.md;
+# the releases with the fixes marked 3.11 need Python 3.11 or later).
+pydantic>=2.14.2
+httpx2>=2.18.1; python_version >= "3.11"
+filelock>=4.3.0; python_version >= "3.11"

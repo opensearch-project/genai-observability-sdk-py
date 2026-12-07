@@ -1,6 +1,13 @@
 opensearch-genai-observability-sdk-py>=0.3.0
-strands-agents>=1.64.0
-ragas>=0.4.3
-datasets
-langchain-aws
-langchain-community<0.4
+strands-agents>=1.69,<2
+ragas>=0.4.4,<0.5
+datasets>=5.2,<6
+langchain-aws>=1.9.3,<2
+langchain-community>=0.3.31,<0.4
+
+# Floors on transitive dependencies, for their security fixes (see ../../KNOWN_ISSUES.md;
+# the releases with the fixes marked 3.11 need Python 3.11 or later).
+pydantic>=2.14.2
+httpx2>=2.18.1; python_version >= "3.11"
+pillow>=13.0.0; python_version >= "3.11"
+filelock>=4.3.0; python_version >= "3.11"

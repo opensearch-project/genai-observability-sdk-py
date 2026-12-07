@@ -56,7 +56,7 @@ pip install -r requirements.txt      # SDK >= 0.3.0 from PyPI
 # or the SDK from this checkout: pip install -e "../../..[opensearch]" -r requirements.txt
 
 export OPENSEARCH_URL=https://localhost:9200
-export OPENSEARCH_USERNAME=admin
+export OPENSEARCH_USER=admin
 export OPENSEARCH_PASSWORD='<from observability-stack/.env>'   # single quotes: it has symbols
 export AWS_PROFILE=<your profile> AWS_REGION=us-west-2         # Bedrock model access
 ```
@@ -64,7 +64,7 @@ export AWS_PROFILE=<your profile> AWS_REGION=us-west-2         # Bedrock model a
 | Env var | Default | Meaning |
 |---|---|---|
 | `OPENSEARCH_URL` | `https://localhost:9200` | The cluster the agent reads, and the online evaluator samples from |
-| `OPENSEARCH_USERNAME` / `OPENSEARCH_PASSWORD` | `admin` / none | Basic auth |
+| `OPENSEARCH_USER` / `OPENSEARCH_PASSWORD` | `admin` / none | Basic auth (`OPENSEARCH_USERNAME` is read too) |
 | `OPENSEARCH_AWS_SIGV4` | none | `es` (managed domain) or `aoss` (serverless) to sign with SigV4 instead |
 | `OPENSEARCH_VERIFY_CERTS` | `false` for localhost, else `true` | TLS verification (the local stack is self-signed) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4318` | Where traces and evaluation events go (`register()` defaults) |

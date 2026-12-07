@@ -11,9 +11,9 @@
 
     python ragas_eval.py
 
-1. Run the agent on every case of the shared test suite (one trace per case).
+1. Run the agent on every case of the shared test suite, each inside Benchmark.case().
 2. Score all answers at once with ragas.evaluate() (judge: Claude on Amazon Bedrock).
-3. Upload one Benchmark.log() per case, linked to the case's agent run.
+3. Upload one Benchmark.log() per case, parented to the case's agent run.
 """
 
 from __future__ import annotations
@@ -35,6 +35,18 @@ JUDGE_MODEL_ID = os.environ.get("JUDGE_MODEL_ID", "us.anthropic.claude-haiku-4-5
 EMBEDDINGS_MODEL_ID = os.environ.get("EMBEDDINGS_MODEL_ID", "amazon.titan-embed-text-v2:0")
 THRESHOLDS = {"faithfulness": 0.7, "answer_relevancy": 0.6, "answer_correctness": 0.5}
 
+
+def bedrock_finished(result) -> bool:
+    """Whether every judge reply is complete. RAGAS's own check reads finish_reason "stop",
+    but langchain-aws reports Bedrock's own reason ("end_turn"); its normalized form is
+    "length" only when the reply hit the token limit."""
+    return all(
+        gen.message.response_metadata.get("normalized_finish_reason", "stop") != "length"
+        for generations in result.generations
+        for gen in generations
+    )
+
+
 # Strands emits its own chat spans; auto_instrument=False keeps an installed Bedrock
 # (botocore) instrumentor from tracing each model call a second time.
 provider = register(
@@ -44,35 +56,45 @@ provider = register(
     agent_version="v1",
 )
 
-# 1. Run the agent. Each run keeps its trace and span ids to link the results.
-cases = load_test_suite()
-runs = [run_agent(case["input"]) for case in cases]
-
-# 2. RAGAS uses OpenAI by default; pass llm= and embeddings= for Bedrock.
-df = ragas_evaluate(
-    dataset=Dataset.from_dict(
-        {
-            "question": [case["input"] for case in cases],
-            "answer": [run.answer for run in runs],
-            "contexts": [run.tool_results or ["No tool was called."] for run in runs],
-            "ground_truth": [case["expected"] for case in cases],
-        }
-    ),
-    metrics=[faithfulness, answer_relevancy, answer_correctness],
-    llm=LangchainLLMWrapper(ChatBedrockConverse(model=JUDGE_MODEL_ID, region_name=REGION)),
-    embeddings=LangchainEmbeddingsWrapper(
-        BedrockEmbeddings(model_id=EMBEDDINGS_MODEL_ID, region_name=REGION)
-    ),
-    raise_exceptions=True,  # by default a failed judge call becomes NaN
-).to_pandas()
-
-# 3. Upload. The run metadata records the judge model on every result.
+# The run metadata records the judge model on every result.
 with Benchmark(
     "travel-assistant-suite-ragas",
     run_name="ragas judges",
     run_description=f"RAGAS {', '.join(THRESHOLDS)}",
     metadata={"gen_ai.request.model": JUDGE_MODEL_ID},
 ) as benchmark:
+    # 1. Run the agent once per case, inside benchmark.case(): its spans get the test.* ids
+    #    (so online evaluation leaves these runs out) and its root span is the case's root.
+    cases = load_test_suite()
+    runs = []
+    for case in cases:
+        with benchmark.case(case_id=case["case_id"], case_name=case["case_name"]):
+            runs.append(run_agent(case["input"]))
+
+    # 2. Score all answers at once. RAGAS uses OpenAI by default; pass llm= and embeddings=
+    #    for Bedrock.
+    df = ragas_evaluate(
+        dataset=Dataset.from_dict(
+            {
+                "question": [case["input"] for case in cases],
+                "answer": [run.answer for run in runs],
+                "contexts": [run.tool_results or ["No tool was called."] for run in runs],
+                "ground_truth": [case["expected"] for case in cases],
+            }
+        ),
+        metrics=[faithfulness, answer_relevancy, answer_correctness],
+        llm=LangchainLLMWrapper(
+            ChatBedrockConverse(model=JUDGE_MODEL_ID, region_name=REGION),
+            is_finished_parser=bedrock_finished,
+        ),
+        embeddings=LangchainEmbeddingsWrapper(
+            BedrockEmbeddings(model_id=EMBEDDINGS_MODEL_ID, region_name=REGION)
+        ),
+        raise_exceptions=True,  # by default a failed judge call becomes NaN
+    ).to_pandas()
+
+    # 3. Upload. log(case_id=...) finds each case again: its results are parented to the
+    #    case's root span (the agent run).
     for case, run, (_, row) in zip(cases, runs, df.iterrows(), strict=True):
         scores = []
         for metric, threshold in THRESHOLDS.items():
@@ -97,8 +119,6 @@ with Benchmark(
             output=run.answer,
             expected=case["expected"],
             scores=scores,
-            trace_id=run.trace_id,  # link the results to the agent run
-            span_id=run.span_id,
         )
 
 provider.force_flush()

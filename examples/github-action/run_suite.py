@@ -266,17 +266,22 @@ def evaluation_stats(
     return stats
 
 
-def case_counts(result: Any) -> tuple[int, int, int]:
-    """(pass, fail, error) case counts, matching the local summary."""
-    passed = failed = errors = 0
+def case_counts(result: Any) -> tuple[int, int, int, int]:
+    """(pass, fail, error, scored) case counts, matching the local summary.
+
+    A ``scored`` case has results but no pass/fail verdict: it is neither passed nor failed.
+    """
+    passed = failed = errors = scored = 0
     for c in result.cases:
         if case_errored(c):
             errors += 1
         elif c.status == "fail":
             failed += 1
-        else:
+        elif c.status == "pass":
             passed += 1
-    return passed, failed, errors
+        else:
+            scored += 1
+    return passed, failed, errors, scored
 
 
 def gate_ok(stats: EvaluationStats | None, gate: Gate) -> bool:
@@ -330,13 +335,14 @@ def render_summary(
     lines = ["## Agent evaluation results", ""]
     for result in results:
         s = result.summary
-        n_pass, n_fail, n_error = case_counts(result)
+        n_pass, n_fail, n_error, n_scored = case_counts(result)
         title = f"**{s.benchmark_name}** run `{s.run_id}`"
         if dashboards_url:
             title += f": [open in OpenSearch Dashboards]({run_url(dashboards_url, s.run_id)})"
         lines.append(f"- {title}")
         lines.append(
-            f"  - cases: {s.total_cases} (pass {n_pass}, fail {n_fail}, error {n_error}), "
+            f"  - cases: {s.total_cases} (pass {n_pass}, fail {n_fail}, error {n_error}, "
+            f"scored {n_scored}), "
             f"duration {s.duration_ms / 1000:.1f}s"
         )
     lines += [

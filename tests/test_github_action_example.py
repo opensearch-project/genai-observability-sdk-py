@@ -241,10 +241,19 @@ class TestReport:
         def boom(x):
             raise RuntimeError("x")
 
-        ok = evaluate(name="c1", task=lambda x: x, data=[{"input": "a"}], scores=[])
+        def verdict(i, o, e) -> EvalScore:
+            return EvalScore(
+                name="exact", value=float(o == "a"), label="pass" if o == "a" else "fail"
+            )
+
+        unjudged = evaluate(name="c1", task=lambda x: x, data=[{"input": "a"}], scores=[])
         bad = evaluate(name="c2", task=boom, data=[{"input": "a"}], scores=[])
-        assert rs.case_counts(ok) == (1, 0, 0)
-        assert rs.case_counts(bad) == (0, 0, 1)
+        judged = evaluate(
+            name="c3", task=lambda x: x, data=[{"input": "a"}, {"input": "b"}], scores=[verdict]
+        )
+        assert rs.case_counts(unjudged) == (0, 0, 0, 1)  # scored: neither passed nor failed
+        assert rs.case_counts(bad) == (0, 0, 1, 0)
+        assert rs.case_counts(judged) == (1, 1, 0, 0)
 
 
 class TestSetupTelemetry:

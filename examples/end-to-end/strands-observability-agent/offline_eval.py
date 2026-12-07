@@ -136,7 +136,8 @@ def spans_of(trace_id: str | None, timeout_s: float = SPAN_WAIT_SECONDS) -> list
     seen = -1
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
-        spans = [s for t in retriever.get_traces(trace_id).traces for s in t.spans]
+        whole = retriever.get_trace(trace_id)  # every span of the trace, earliest first
+        spans = whole.spans if whole else []
         if spans and len(spans) == seen and any(not s.parent_span_id for s in spans):
             _span_cache[trace_id] = spans
             return spans
@@ -391,9 +392,16 @@ def main() -> None:
             # record_expected=True is the default: each case's expected value is
             # sent as opensearch.test.case.expected.
         )
+        # A case is pass, fail, error, or scored (results without a pass/fail verdict).
         for case in result.cases:
-            if case.status != "pass":
+            if case.status in ("fail", "error"):
                 print(f"  {case.status:5}  {case.case_id}: {case.verdicts or case.scorer_errors}")
+        s = result.summary
+        rate = "n/a" if s.pass_rate is None else f"{s.pass_rate:.0%}"
+        print(
+            f"{suite_name}: pass {s.pass_count}, fail {s.fail_count}, error {s.error_count}, "
+            f"scored {s.scored_count}; pass rate {rate}"
+        )
         run_id = result.summary.run_id
         links.append(
             f"{args.dashboards_url}/app/agentTraces/evaluations#/runs/{quote(run_id, safe='')}"

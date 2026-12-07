@@ -20,7 +20,8 @@ to skip traces that are already scored.
 
 Prerequisites:
     pip install opensearch-genai-observability-sdk-py[opensearch]
-    export OPENSEARCH_PASSWORD=<admin password>  # OPENSEARCH_URL, OPENSEARCH_USER optional
+    export OPENSEARCH_PASSWORD=<admin password>
+    # optional: OPENSEARCH_URL, OPENSEARCH_USER, OPENSEARCH_VERIFY_CERTS=true
 
 To enable strands evaluation:
     pip install strands-agents-evals
@@ -37,17 +38,21 @@ def main():
     # Exports the evaluation events (OTLP logs) on the same pipeline as traces.
     provider = register(service_name="trace-evaluator", auto_instrument=False)
 
+    # Reads go through PPL (the SQL plugin); pass query_language="dsl" for _search.
     retriever = OpenSearchTraceRetriever(
         host=os.environ.get("OPENSEARCH_URL", "https://localhost:9200"),
         auth=(os.environ.get("OPENSEARCH_USER", "admin"), os.environ["OPENSEARCH_PASSWORD"]),
-        verify_certs=False,  # local stack with a self-signed certificate
+        # The local stack has a self-signed certificate; verify it everywhere else.
+        verify_certs=os.environ.get("OPENSEARCH_VERIFY_CERTS", "false").lower() == "true",
     )
 
     # Discover recent traces by their agent root (the span Agent Traces lists:
     # the trace root when it is a GenAI span, or the marked agent span below an
     # HTTP handler). Each carries agent_name and agent_version.
-    since = datetime.now(timezone.utc) - timedelta(hours=1)
-    roots = retriever.list_root_spans(since=since, max_results=5)
+    # Without from_time the read covers the last 15 minutes. evaluate() and
+    # Benchmark.case() runs are left out (exclude_test_runs=True by default).
+    from_time = datetime.now(timezone.utc) - timedelta(hours=1)
+    roots = retriever.list_root_spans(from_time=from_time, max_results=5)
     print(f"Found {len(roots)} recent traces:\n")
     for r in roots:
         agent = f"{r.agent_name} {r.agent_version}".strip() or "no agent"
@@ -71,10 +76,11 @@ def main():
     if not to_evaluate:
         return
 
-    # Retrieve full trace
+    # Retrieve the whole trace (every span, earliest first)
     target = to_evaluate[0]
-    session = retriever.get_traces(target.trace_id)
-    trace = session.traces[0]
+    trace = retriever.get_trace(target.trace_id)
+    if trace is None:  # its spans are gone (index retention)
+        return
 
     print(f"\nTrace {target.trace_id[:12]}… — {len(trace.spans)} spans:")
     for span in trace.spans:

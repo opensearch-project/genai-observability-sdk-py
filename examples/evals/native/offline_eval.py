@@ -95,7 +95,11 @@ for version, prompt in PROMPTS.items():
         run_name=f"{version} prompt",
         run_description=f"System prompt {version}: {prompt}",
     )
+    # Status: pass, fail, error, or scored (results without a pass/fail verdict).
     for case in result.cases:
-        print(f"  {case.case_id:<14} {case.status:<5} {case.scores}  trace {case.trace_id}")
+        print(f"  {case.case_id:<14} {case.status:<6} {case.scores}  trace {case.trace_id}")
+    s = result.summary
+    rate = "n/a" if s.pass_rate is None else f"{s.pass_rate:.0%}"
+    print(f"{version}: pass {s.pass_count}, fail {s.fail_count}, error {s.error_count}; {rate}")
 
 provider.force_flush()

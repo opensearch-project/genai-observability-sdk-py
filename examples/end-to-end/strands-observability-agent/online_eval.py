@@ -84,17 +84,15 @@ def known_services_check(question: str, answer: str, live: set[str]) -> tuple[bo
 
 
 def one_pass(minutes: int, sample_rate: float, max_traces: int) -> int:
-    since = datetime.now(timezone.utc) - timedelta(minutes=minutes)
-    # The filters below run after max_results: one offline run adds about 24 roots (agent
-    # cases and judge calls) to this service, so keep the page large.
-    roots = retriever.list_root_spans(services=[SERVICE_NAME], since=since, max_results=1000)
-    # This agent's runs only, and not the offline eval runs (their root spans carry
-    # test.suite.run.id, and they are scored by offline_eval.py).
-    roots = [
-        r
-        for r in roots
-        if r.agent_name == AGENT_NAME and "test.suite.run.id" not in r.raw.get("attributes", {})
-    ]
+    # This agent's root spans, filtered on the server. The offline eval runs are left out
+    # (their root spans carry test.suite.run.id; offline_eval.py scores them), and so are the
+    # judge's own chat spans: a model call is never listed as a root.
+    roots = retriever.list_root_spans(
+        services=[SERVICE_NAME],
+        agent_name=AGENT_NAME,
+        from_time=datetime.now(timezone.utc) - timedelta(minutes=minutes),
+        max_results=1000,
+    )
     # Only this job's own results count: a trace scored by another evaluator is still judged.
     done = retriever.find_evaluated_trace_ids(
         [r.trace_id for r in roots], evaluator="answer_quality_judge"

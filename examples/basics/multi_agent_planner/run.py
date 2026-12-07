@@ -42,10 +42,8 @@ import time
 from opensearch_genai_observability_sdk_py import Op, enrich, observe, register
 
 # --- Setup: one line replaces ~30 lines of manual OTel config ---
-register(
-    endpoint="http://localhost:4318",
-    service_name="travel-planner",
-)
+# OTLP endpoint: OTEL_EXPORTER_OTLP_ENDPOINT, else http://localhost:4318.
+tracer_provider = register(service_name="travel-planner")
 
 # --- Shared data ---
 
@@ -283,6 +281,5 @@ if __name__ == "__main__":
         print(f"  -> {result['recommendation']}")
         print()
 
-    # Give BatchSpanProcessor time to flush
-    time.sleep(2)
+    tracer_provider.force_flush()  # send the batched spans before exit
     print("Done! Check the mini_collector_http.py output for traces.")

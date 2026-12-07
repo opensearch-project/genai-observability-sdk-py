@@ -1,0 +1,6 @@
+# The basics need only the SDK. 05 also uses OpenAI and its instrumentor (the [openai]
+# extra), 06 the OpenSearch client ([opensearch]), and mini_collector_http.py FastAPI.
+opensearch-genai-observability-sdk-py[openai,opensearch]>=0.3.0
+openai>=3.66,<4
+fastapi>=0.162,<1
+uvicorn>=0.54,<1

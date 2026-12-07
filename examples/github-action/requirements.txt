@@ -1,0 +1,2 @@
+# What the action installs by default (its "install" input).
+opensearch-genai-observability-sdk-py>=0.3.0

@@ -11,9 +11,10 @@
 
     python mlflow_eval.py
 
-mlflow.genai.evaluate() runs the agent on each case of the shared test suite (predict_fn)
-and grades the answers with MLflow's built-in LLM judges on Amazon Bedrock. Then one
-Benchmark.log() per case uploads the verdicts and rationales, linked to the agent run.
+The agent runs each case of the shared test suite inside Benchmark.case(), then
+mlflow.genai.evaluate() grades the answers with MLflow's built-in LLM judges on Amazon
+Bedrock. One Benchmark.log() per case uploads the verdicts and rationales, parented to the
+case's agent run.
 """
 
 from __future__ import annotations
@@ -40,9 +41,15 @@ if "AWS_ACCESS_KEY_ID" not in os.environ:
     if creds.token:
         os.environ["AWS_SESSION_TOKEN"] = creds.token
 
+# With OTEL_EXPORTER_OTLP_ENDPOINT set, MLflow sends its own traces there instead of to its
+# tracking store, and then has none to grade. Give the endpoint to register() and keep the
+# variable from MLflow (unset: register() sends to http://localhost:4318).
+OTLP_ENDPOINT = os.environ.pop("OTEL_EXPORTER_OTLP_ENDPOINT", None)
+
 # Strands emits its own chat spans; auto_instrument=False keeps an installed Bedrock
 # (botocore) instrumentor from tracing each model call a second time.
 provider = register(
+    endpoint=OTLP_ENDPOINT,
     auto_instrument=False,
     service_name="travel-assistant-evals-mlflow-py",
     agent_name=AGENT_NAME,
@@ -50,31 +57,6 @@ provider = register(
 )
 
 cases = load_test_suite()
-runs: dict[str, AgentRun] = {}  # question -> the agent run, for the trace ids
-
-
-def predict_fn(question: str) -> str:
-    runs[question] = run_agent(question)  # one trace per call
-    return runs[question].answer
-
-
-result = mlflow.genai.evaluate(
-    data=[
-        {"inputs": {"question": c["input"]}, "expectations": {"expected_response": c["expected"]}}
-        for c in cases
-    ],
-    predict_fn=predict_fn,
-    scorers=[Correctness(model=JUDGE), RelevanceToQuery(model=JUDGE)],
-)
-df = result.result_df
-
-# MLflow records a failed judge call in the table instead of raising: do not upload it.
-errors = {
-    n: df[f"{n}/error_message"].dropna().tolist() for n in SCORERS if f"{n}/error_message" in df
-}
-if any(errors.values()):
-    raise RuntimeError(f"MLflow judges failed: {errors}")
-
 
 # The run metadata records the judge model on every result.
 with Benchmark(
@@ -83,18 +65,47 @@ with Benchmark(
     run_description=f"MLflow {', '.join(SCORERS.values())}",
     metadata={"gen_ai.request.model": JUDGE_MODEL_ID},
 ) as benchmark:
+    # 1. Run the agent once per case, inside benchmark.case(): its spans get the test.* ids
+    #    and its root span is the case's root, which the results below are parented to.
+    runs: dict[str, AgentRun] = {}  # case id -> the agent run
+    for case in cases:
+        with benchmark.case(case_id=case["case_id"], case_name=case["case_name"]):
+            runs[case["case_id"]] = run_agent(case["input"])
+
+    # 2. Grade the answers with MLflow's judges. The outputs are given, so MLflow runs no
+    #    predict_fn and only its judges call the model.
+    result = mlflow.genai.evaluate(
+        data=[
+            {
+                "inputs": {"question": c["input"]},
+                "outputs": runs[c["case_id"]].answer,
+                "expectations": {"expected_response": c["expected"]},
+            }
+            for c in cases
+        ],
+        scorers=[Correctness(model=JUDGE), RelevanceToQuery(model=JUDGE)],
+    )
+    df = result.result_df
+    if df is None:
+        raise RuntimeError("MLflow returned no evaluation results")
+
+    # MLflow records a failed judge call in the table instead of raising: do not upload it.
+    errors = {
+        n: df[f"{n}/error_message"].dropna().tolist() for n in SCORERS if f"{n}/error_message" in df
+    }
+    if any(errors.values()):
+        raise RuntimeError(f"MLflow judges failed: {errors}")
+
+    # 3. Upload. log(case_id=...) finds each case again.
     for _, row in df.iterrows():
         # Match the row to its case by the expectation (each case has its own).
         case = next(c for c in cases if c["expected"] == row["expected_response/value"])
-        run = runs[case["input"]]
         benchmark.log(
             case_id=case["case_id"],
             case_name=case["case_name"],
             input=case["input"],
-            output=run.answer,
+            output=runs[case["case_id"]].answer,
             expected=case["expected"],
-            trace_id=run.trace_id,  # link the results to the agent run
-            span_id=run.span_id,
             scores=[
                 EvalScore(
                     name=name,

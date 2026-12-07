@@ -4,7 +4,8 @@
 
 The shared test suite (`../../shared/test_suite.jsonl`) as pytest tests. Each test runs
 the travel assistant once, sends its checks to OpenSearch as `gen_ai.evaluation.result`
-events (with `Benchmark.log()`, linked to the agent run's trace), then asserts them. A
+events (the agent runs inside `Benchmark.case()`, and the results are parented to its root
+span), then asserts them. A
 failing check is both a failed test and a `fail` result in OpenSearch Dashboards.
 
 - `agent.py`: the travel assistant (Strands on Amazon Bedrock, tools `get_weather` and
@@ -37,11 +38,11 @@ result, so the run links back to the job.
 ## What you get
 
 - Spans (service `travel-assistant-evals-pytest-py`): one trace per test, root
-  `invoke_agent travel_assistant` with `chat` and `execute_tool` spans.
+  `invoke_agent travel_assistant` (with the `test.*` ids) with `chat` and `execute_tool` spans.
 - Results: 10 per session (5 tests x 2 checks) in run `pytest` (or `EVAL_RUN_NAME`) of
   suite `travel-assistant-suite-pytest`, each parented to its agent root span.
 
-`Benchmark` stamps `test.*` only on the results. To also stamp the agent spans and gate on
+`Benchmark.case()` stamps `test.*` on the agent spans as well as on the results. To gate on
 averages instead of per-case asserts, call `evaluate()` inside one test and assert on
 `result.summary` (see `../native`).
 
