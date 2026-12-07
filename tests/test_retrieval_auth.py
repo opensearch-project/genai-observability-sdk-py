@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import io
 import unittest.mock
 from pathlib import Path
 from typing import Any
@@ -215,16 +216,17 @@ def test_otlp_certificate_env_vars_reach_the_http_exporters(monkeypatch, pem_fil
     exporter = register_mod._create_http_exporter("https://collector:4318/v1/traces", None)
     sent: list[tuple[Any, Any]] = []
 
-    def request(self, method, url, *args, **kwargs):
-        # OTel 1.45+ sets them on the session; earlier versions pass them per request.
-        sent.append((kwargs.get("verify", self.verify), kwargs.get("cert", self.cert)))
-        response = unittest.mock.MagicMock(status_code=200, ok=True)
-        return response
+    def urlopen(self, method, url, *args, **kwargs):
+        # The TLS files of the connection pool that sends the request. Read here, below the
+        # exporter's HTTP client: OTel 1.45.0 sends with urllib3 when no requests.Session is
+        # given, every other version with requests, and both reach this pool.
+        sent.append((self.ca_certs, (self.cert_file, self.key_file)))
+        return urllib3.HTTPResponse(body=io.BytesIO(b""), status=200, preload_content=False)
 
     from opentelemetry.sdk.trace import TracerProvider
 
     span = TracerProvider().get_tracer("t").start_span("s")
     span.end()
-    with unittest.mock.patch("requests.Session.request", request):
+    with unittest.mock.patch("urllib3.connectionpool.HTTPConnectionPool.urlopen", urlopen):
         exporter.export([span])
     assert sent == [(pem_files["ca"], (pem_files["cert"], pem_files["key"]))]
