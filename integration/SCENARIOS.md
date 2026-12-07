@@ -361,6 +361,16 @@ Removed in round 14 (the span walk it tested is gone): IT-RET-051.
 | IT-RET-055 | trace pages on the real cluster: a first trace over the budget is returned truncated, offline runs are left out across pages, filters on the matching spans |
 | IT-RET-056 | an index pattern that matches nothing gives empty pages; an invalid PPL filter is a clear error |
 | IT-RET-057 | the span budget on the real cluster, in both languages: get session (also bounded) and a first session over the budget fit traces by start (the cut one truncated); get trace is truncated only over its budget; a trace page ends before the trace that does not fit |
+
+## Added in round 15 (server behaviour the reads rely on, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| IT-RET-058 | a session id, trace id, agent name and attribute value with quotes and backslashes are read back exactly by get session, get trace and list spans, in both languages |
+| IT-RET-059 | starts whose fractions end in zeros, within one millisecond: time bounds at each edge (to the microsecond where the SDK's time type has it) and pages keyed by those starts, in both languages |
+| IT-RET-060 | float attribute filters (1.5, 1e-7, 1e16, 1e21) match their span and no other, in both languages |
+| IT-RET-061 | traces that start and end within one millisecond, paged by 1 and by 4 in every sort: each trace once, DSL in the PPL order |
+
 ## Python only (integrations with other Python libraries)
 
 | ID | Scenario |
