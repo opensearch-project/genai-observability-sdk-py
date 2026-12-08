@@ -634,3 +634,9 @@ an env var is ignored with one warning, as the OpenTelemetry spec asks of an inv
 | UT-REG-046 | http/json in OTEL_EXPORTER_OTLP_PROTOCOL is ignored with one warning and both signals export over http/protobuf |
 | UT-REG-047 | an unknown value in a protocol env var is ignored with one warning and the signal falls back to http/protobuf |
 | UT-REG-048 | the per-signal protocol env var overrides the general one; an unsupported per-signal value is ignored with one warning and the general one applies |
+
+## Added in round 19 (AGENTS.md usage guide, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| UT-DOC-002 | the AGENTS.md usage guide uses only the public API: each function, class, method and option on the test's list is exported with that parameter and named in the guide, and every SDK call in the guide is on the list and passes only parameters the SDK takes |
