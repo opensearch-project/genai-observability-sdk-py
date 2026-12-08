@@ -48,10 +48,6 @@
     "languages": ["py"],
     "reason": "pytest is a Python test runner."
   },
-  "IT-EXM-017": {
-    "languages": ["py"],
-    "reason": "The GitHub Action example runs a Python evaluate() suite."
-  },
   "IT-EXP-007": {
     "languages": ["ts"],
     "reason": "Protobuf integer encoding: Python scores are floats, which OTLP encodes as doubles natively."
@@ -143,10 +139,6 @@
   "UT-EXM-015": {
     "languages": ["py"],
     "reason": "pytest is a Python test runner."
-  },
-  "UT-EXM-017": {
-    "languages": ["py"],
-    "reason": "The GitHub Action example runs a Python evaluate() suite."
   },
   "UT-EXP-007": {
     "languages": ["ts"],
