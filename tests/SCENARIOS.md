@@ -138,7 +138,7 @@ Public-API unit behaviors the Python SDK tested without an id. Same rules as abo
 | UT-REG-002 | the base URL gets /v1/traces and /v1/logs appended |
 | UT-REG-003 | a base URL that ends in a signal path is rejected |
 | UT-REG-004 | the traces and logs URLs are given together |
-| UT-REG-005 | http/json is rejected |
+| UT-REG-005 | http/json passed in code is rejected |
 | UT-REG-006 | a protocol that contradicts the URL scheme is rejected |
 | UT-REG-007 | compression: the option, then the per-signal env var, then the general one |
 | UT-REG-008 | only none and gzip compression are accepted |
@@ -623,3 +623,14 @@ OpenSearch stand-in. Nothing leaves the machine and no model is called. The test
 | UT-SCO-035 | score() takes an optional result timestamp (a datetime or Date; a naive datetime is UTC) as the event's time, the observed time staying the export time; without it the time is now; a value of another type raises |
 | UT-BEN-057 | Benchmark.log() and the case handle's log() take an optional result timestamp, set on every result of the call (default now); a value of another type raises before anything is sent |
 | UT-BEN-058 | an EvalScore with an error type is sent as an evaluator error result (error.type, no value, label or explanation) while the other scores of the case keep their values, and the case status is error, in evaluate() and in Benchmark.log() |
+
+## Added in round 18 (unsupported OTLP protocol env values, both SDKs)
+
+An unsupported protocol passed in code is rejected (UT-REG-005, UT-REG-027). The same value in
+an env var is ignored with one warning, as the OpenTelemetry spec asks of an invalid enum value.
+
+| ID | Scenario |
+|---|---|
+| UT-REG-046 | http/json in OTEL_EXPORTER_OTLP_PROTOCOL is ignored with one warning and both signals export over http/protobuf |
+| UT-REG-047 | an unknown value in a protocol env var is ignored with one warning and the signal falls back to http/protobuf |
+| UT-REG-048 | the per-signal protocol env var overrides the general one; an unsupported per-signal value is ignored with one warning and the general one applies |

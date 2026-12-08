@@ -59,7 +59,7 @@ All parameters are keyword-only. How the endpoint parameters resolve against eac
 | `endpoint` | resolved | OTLP base URL for all signals (no `/v1/<signal>` suffix) |
 | `traces_endpoint` | resolved | Full OTLP traces URL; pass with `logs_endpoint` |
 | `logs_endpoint` | resolved | Full OTLP logs URL, for example the OSIS logs pipeline; pass with `traces_endpoint` |
-| `protocol` | resolved | `"http"` or `"grpc"` for both signals |
+| `protocol` | resolved | `"http"` or `"grpc"` for both signals; `"http/json"` or an unknown value raises `ValueError` (in an env var it is ignored with one warning, see [`http/json`](configuration.md#httpjson-otlpjson)) |
 | `compression` | resolved | `"none"` or `"gzip"` for both signals; must match the pipeline |
 | `headers` | `None` | Extra headers for both exporters (lowercased gRPC metadata over gRPC), merged per key over `OTEL_EXPORTER_OTLP_HEADERS` and the per-signal variable |
 | `timeout` | `None` | Seconds per export for both exporters; else `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT`, then `OTEL_EXPORTER_OTLP_TIMEOUT`, else 10. Must be greater than 0 |

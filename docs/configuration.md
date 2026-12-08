@@ -15,8 +15,8 @@ How `register()` finds its endpoints, how to set it up with environment variable
 |---|---|---|
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Full OTLP traces endpoint URL | none |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Base OTLP endpoint URL (`/v1/traces` and `/v1/logs` appended over HTTP, used as-is over gRPC) | none |
-| `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` | Protocol for traces (`http/protobuf`, `grpc`) | none |
-| `OTEL_EXPORTER_OTLP_PROTOCOL` | Protocol for all signals (`http/protobuf`, `grpc`) | none |
+| `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` | Protocol for traces (`http/protobuf`, `grpc`) | `OTEL_EXPORTER_OTLP_PROTOCOL` |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | Protocol for all signals (`http/protobuf`, `grpc`). Another value, `http/json` included, is ignored with one warning (see [`http/json`](#httpjson-otlpjson)) | none |
 | `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | Full OTLP logs endpoint URL (evaluation events), e.g. the OSIS logs pipeline | see [Endpoints](#endpoints-traces-and-evaluation-logs) |
 | `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL` | Protocol for logs (`http/protobuf`, `grpc`) | `OTEL_EXPORTER_OTLP_PROTOCOL` |
 | `OTEL_EXPORTER_OTLP_COMPRESSION` | Compression for all signals (`none`, `gzip`); must match the pipeline | `none` |
@@ -125,7 +125,18 @@ Protocol per signal, in priority order:
 | `grpc://` | gRPC (insecure) |
 | `grpcs://` | gRPC (TLS) |
 
-`http/json` is not supported. `protocol="http"` with a `grpc://` or `grpcs://` URL raises `ValueError`, as does an HTTP protocol env var with a `grpc://` URL from an env var.
+`protocol="http"` with a `grpc://` or `grpcs://` URL raises `ValueError`, as does an HTTP protocol env var with a `grpc://` URL from an env var.
+
+#### `http/json` (OTLP/JSON)
+
+`http/json` is not supported. Data Prepper and Amazon OpenSearch Ingestion decode the trace and span ids of OTLP/JSON as base64, while OTLP/JSON writes them as hex, so the ids are silently corrupted and spans and evaluation results no longer match their traces. Line 3 of the [Data Prepper `otel_trace_source` README](https://github.com/opensearch-project/data-prepper/blob/main/data-prepper-plugins/otel-trace-source/README.md) states the limit: "Support for OTLP/HTTP+JSON is not complete ... base64 and not HexString".
+
+Sending through an OpenTelemetry Collector is not affected: the Collector decodes OTLP/JSON correctly and forwards protobuf. Still, use `http/protobuf` or `grpc` with these SDKs.
+
+An unsupported protocol (`http/json` or an unknown value) is handled by where it comes from:
+
+- **In code** (`protocol=`): it is rejected with an error: `register()` raises `ValueError`.
+- **From the environment** (`OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` or `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL`): it is ignored with one warning, as if it were not set, and the SDK uses `http/protobuf`. Only another protocol setting changes that, for example a supported `OTEL_EXPORTER_OTLP_PROTOCOL` under an unsupported per-signal value. This follows the [OpenTelemetry environment variable spec](https://opentelemetry.io/docs/specs/otel/configuration/sdk-environment-variables/) (Type-specific guidance, Enum), which says an SDK "MUST generate a warning and gracefully ignore the setting".
 
 Use gRPC with a local OTel Collector (default `localhost:4317`) or a self-hosted Data Prepper, whose OTLP sources accept framed gRPC natively. OpenSearch Ingestion (OSIS) does not support gRPC: use `https://` with `sigv4=`.
 

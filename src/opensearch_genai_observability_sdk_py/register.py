@@ -61,7 +61,9 @@ Supported protocols
 - ``grpc://``: gRPC (insecure)
 - ``grpcs://``: gRPC with TLS
 
-``http/json`` is not supported.
+``http/json`` is not supported: Data Prepper and OpenSearch Ingestion decode its hex
+trace and span ids as base64. In code it raises ``ValueError``; in an env var it is
+ignored with one warning, as is an unknown value.
 
 Use gRPC with a local OTel Collector (default ``localhost:4317``) or a
 self-hosted Data Prepper, whose OTLP sources accept framed gRPC natively.
