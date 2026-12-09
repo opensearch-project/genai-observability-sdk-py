@@ -1121,7 +1121,8 @@ class Benchmark:
     Each ``log()`` call emits one ``gen_ai.evaluation.result`` event per
     score. When ``trace_id`` / ``span_id`` of the agent run are given, the
     events are parented to that span; otherwise they carry no trace context.
-    No spans are created. ``close()`` returns the local summary.
+    No spans are created. ``close()`` returns the local summary and ``cases``
+    the per-case results.
 
     Use as a context manager::
 
@@ -1228,6 +1229,17 @@ class Benchmark:
     @property
     def run_id(self) -> str:
         return self._run_id
+
+    @property
+    def cases(self) -> list[TestCaseResult]:
+        """The local per-case results logged so far, in log order.
+
+        The same ``TestCaseResult`` objects ``evaluate()`` returns in
+        ``BenchmarkResult.cases``, one per ``log()`` call. A new list on each
+        read: changing it does not change the run. Readable before and after
+        ``close()``, which returns the summary only.
+        """
+        return list(self._cases)
 
     @contextlib.contextmanager
     def case(self, *, case_id: str, case_name: str | None = None) -> Iterator[BenchmarkCase]:

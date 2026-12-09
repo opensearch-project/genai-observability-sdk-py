@@ -92,6 +92,7 @@ API: dict[str, tuple[str, ...]] = {
     "Benchmark.case": ("case_id", "case_name"),
     "Benchmark.log": ("case_id", "input", "output", "expected", "scores", "timestamp"),
     "Benchmark.close": (),
+    "Benchmark.cases": (),
     "EvalScore": ("name", "value", "error_type"),
     "OpenSearchTraceRetriever": ("host", "auth", "query_language"),
     "OpenSearchTraceRetriever.get_trace": ("trace_id",),

@@ -647,3 +647,5 @@ an env var is ignored with one warning, as the OpenTelemetry spec asks of an inv
 |---|---|
 | UT-BEN-059 | an evaluator error result keeps the score's explanation: a score's own error type, the log call's error type (which wins over the score's) and a score an evaluate() scorer returns |
 | UT-BEN-060 | a blank, whitespace-only or non-string error type, of a score or of the log call, is rejected: Benchmark.log() throws before anything is sent; a score an evaluate() scorer returns is checked like a logged one, so the scorer gets an invalid-result error result (TypeError) |
+| UT-BEN-061 | Benchmark cases returns the per-case results logged so far, in log order, as a new list (the TestCaseResult shape of evaluate()), before and after close(), which still returns the summary only |
+| UT-EXM-018 | github-action: the runner accepts a suite that returns a Benchmark (closing it), or a list mixing one with evaluate() results; counts its cases by their status, explicit statuses included; exits 1 when a case errored, and 2 for a Benchmark without cases |

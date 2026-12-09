@@ -2736,3 +2736,32 @@ class TestBenchmarkLogIdLength:
         assert parse_hex("0x00ff") == 255 and parse_hex("00ff") == 255
         assert parse_hex("x00ff") is None and parse_hex("0") is None and parse_hex(5) is None
         assert parse_hex("f" * 17, 16) is None and parse_hex("f" * 16, 16) == 2**64 - 1
+
+
+class TestBenchmarkCases:
+    def test_ut_ben_061_cases_returns_the_logged_results_as_a_copy(self):
+        b = Benchmark(name="cases-accessor")
+        assert b.cases == []
+        b.log(
+            case_id="c1",
+            input="q1",
+            output="a1",
+            scores=[EvalScore(name="ok", value=1.0, label="pass")],
+        )
+        b.log(case_id="c2", input="q2", scores={"plain": 0.3})
+        b.log(case_id="c3", input="q3", error="boom", error_type="TimeoutError")
+        before = b.cases
+        assert [c.case_id for c in before] == ["c1", "c2", "c3"]
+        assert [c.status for c in before] == ["pass", "scored", "error"]
+        assert before[0].verdicts == {"ok": "pass"}
+        assert before[0].output == "a1"
+        assert before[2].error_type == "TimeoutError"
+        # A copy: changing it does not change the run.
+        before.clear()
+        assert len(b.cases) == 3
+        # close() still returns the summary only; the cases stay readable after it.
+        summary = b.close()
+        assert isinstance(summary, BenchmarkSummary)
+        assert summary.total_cases == 3
+        assert [c.case_id for c in b.cases] == ["c1", "c2", "c3"]
+        assert BenchmarkResult(summary=summary, cases=b.cases).cases[1].scores == {"plain": 0.3}
