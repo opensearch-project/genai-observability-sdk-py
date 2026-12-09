@@ -241,10 +241,19 @@ class TestReport:
         def boom(x):
             raise RuntimeError("x")
 
-        ok = evaluate(name="c1", task=lambda x: x, data=[{"input": "a"}], scores=[])
+        def verdict(i, o, e) -> EvalScore:
+            return EvalScore(
+                name="exact", value=float(o == "a"), label="pass" if o == "a" else "fail"
+            )
+
+        unjudged = evaluate(name="c1", task=lambda x: x, data=[{"input": "a"}], scores=[])
         bad = evaluate(name="c2", task=boom, data=[{"input": "a"}], scores=[])
-        assert rs.case_counts(ok) == (1, 0, 0)
-        assert rs.case_counts(bad) == (0, 0, 1)
+        judged = evaluate(
+            name="c3", task=lambda x: x, data=[{"input": "a"}, {"input": "b"}], scores=[verdict]
+        )
+        assert rs.case_counts(unjudged) == (0, 0, 0, 1)  # scored: neither passed nor failed
+        assert rs.case_counts(bad) == (0, 0, 1, 0)
+        assert rs.case_counts(judged) == (1, 1, 0, 0)
 
 
 class TestSetupTelemetry:
@@ -378,3 +387,59 @@ class TestMain:
         summary = (tmp_path / "summary.md").read_text()
         assert "pass 0, fail 0, error 2" in summary
         assert "**all-errored**: 2 of 2 case(s) errored" in summary
+
+    def test_ut_exm_018_a_benchmark_suite_is_reported_like_an_evaluate_one(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "bench_suite.py").write_text(
+            "from opensearch_genai_observability_sdk_py import Benchmark, EvalScore, evaluate\n"
+            "def suite():\n"
+            "    b = Benchmark(name='bench-run')\n"
+            "    b.log(case_id='a', scores=[EvalScore(name='exact', value=1.0, label='pass')])\n"
+            "    b.log(case_id='b', scores=[EvalScore(name='exact', value=0.0, label='fail')])\n"
+            "    b.log(case_id='c', scores={'exact': 0.4})\n"
+            "    b.log(case_id='d', scores={'exact': 0.9}, status='fail')\n"
+            "    return b  # not closed: the runner closes it\n"
+            "def mixed():\n"
+            "    with Benchmark(name='bench-errored') as b:\n"
+            "        b.log(case_id='x', error='judge down', error_type='TimeoutError',\n"
+            "              scores=[EvalScore(name='exact', value=None)])\n"
+            "    run = evaluate(name='eval-run', task=lambda x: x, data=[{'input': 'q'}],\n"
+            "                   scores=[lambda i, o, e: 1.0])\n"
+            "    return [b, run]\n"
+        )
+        code, _ = self._main(tmp_path, "bench_suite.py:suite", "--fail-on-regression", "exact=0.5")
+        assert code == 0
+        summary = (tmp_path / "summary.md").read_text()
+        # By the SDK status of each case: label verdicts, no verdict (scored), explicit status.
+        assert "cases: 4 (pass 1, fail 2, error 0, scored 1)" in summary
+        assert "| `exact` | 0.575 |" in summary
+        assert "Regression check passed." in summary
+        assert (tmp_path / "output.txt").read_text().startswith("run-id=run_")
+
+        code, _ = self._main(tmp_path, "bench_suite.py:mixed")
+        assert code == 1
+        summary = (tmp_path / "summary.md").read_text()
+        assert "**bench-errored**: 1 of 1 case(s) errored" in summary
+        assert "**eval-run**" in summary
+
+    def test_ut_exm_018_a_benchmark_without_cases_is_a_config_error(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "old_sdk.py").write_text(
+            "class Benchmark:  # an SDK without Benchmark.cases\n"
+            "    def close(self):\n"
+            "        return None\n"
+            "class NotClosable:\n"
+            "    cases = []\n"
+            "def suite():\n"
+            "    return Benchmark()\n"
+            "def not_closable():\n"
+            "    return NotClosable()\n"
+        )
+        for fn in ("suite", "not_closable"):
+            code, _ = self._main(tmp_path, f"old_sdk.py:{fn}")
+            assert code == 2
+            assert "or a Benchmark" in capsys.readouterr().err

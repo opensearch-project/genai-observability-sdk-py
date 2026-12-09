@@ -59,7 +59,7 @@ All parameters are keyword-only. How the endpoint parameters resolve against eac
 | `endpoint` | resolved | OTLP base URL for all signals (no `/v1/<signal>` suffix) |
 | `traces_endpoint` | resolved | Full OTLP traces URL; pass with `logs_endpoint` |
 | `logs_endpoint` | resolved | Full OTLP logs URL, for example the OSIS logs pipeline; pass with `traces_endpoint` |
-| `protocol` | resolved | `"http"` or `"grpc"` for both signals |
+| `protocol` | resolved | `"http"` or `"grpc"` for both signals; `"http/json"` or an unknown value raises `ValueError` (in an env var it is ignored with one warning, see [`http/json`](configuration.md#httpjson-otlpjson)) |
 | `compression` | resolved | `"none"` or `"gzip"` for both signals; must match the pipeline |
 | `headers` | `None` | Extra headers for both exporters (lowercased gRPC metadata over gRPC), merged per key over `OTEL_EXPORTER_OTLP_HEADERS` and the per-signal variable |
 | `timeout` | `None` | Seconds per export for both exporters; else `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT`, then `OTEL_EXPORTER_OTLP_TIMEOUT`, else 10. Must be greater than 0 |
@@ -297,6 +297,7 @@ score(
 | `judge_model` | `str` | `gen_ai.request.model` | Model the LLM judge used |
 | `judge_prompt_name` | `str` | `gen_ai.prompt.name` | Name of the judge prompt template |
 | `judge_prompt_version` | `str` | `gen_ai.prompt.version` | Version of the judge prompt |
+| `timestamp` | `datetime` | event `timestamp` | When the result was produced, for results imported from another tool. A naive datetime is UTC. Default: now. The event's observed time stays the export time. Another type raises `TypeError` |
 | `attributes` | `dict` | | Extra attributes, e.g. `test.*` grouping keys from [semantic-conventions-genai#79](https://github.com/open-telemetry/semantic-conventions-genai/issues/79). The SDK fields win over them; keys the SDK owns (`gen_ai.evaluation.*`, `opensearch.gen_ai.evaluation.*`, `error.type`, `gen_ai.response.id`, `gen_ai.conversation.id`, `gen_ai.agent.*`, `gen_ai.system_instructions`) are dropped with one warning per key per process (use the matching arguments). The judge keys `gen_ai.request.model` and `gen_ai.prompt.*` pass through; `judge_model` / `judge_prompt_*` win over them. `test.*` keys pass through |
 
 **Judge prompt.** Results identify the judge prompt by `gen_ai.prompt.name` + `gen_ai.prompt.version` and link the judge's run by `judge_trace_id`. The full prompt text goes on the judge's own LLM span, never on a result: see [Judge prompt](agent-evaluations.md#judge-prompt).
@@ -443,7 +444,11 @@ Upload pre-computed evaluation results from any framework (RAGAS, DeepEval, pyte
 
 `log()` takes keyword arguments only. It raises `ValueError`, before anything is sent, for a malformed score (a blank name, a value, `threshold`, `score_min` or `score_max` that is not a number, a `passed` that is not a boolean, an unknown `direction` or `evaluator_type`, or an item that is not an `EvalScore`; the message names the score and field), an unknown `evaluator_type=` default, when `span_id` is given without `trace_id`, or `status` is not `pass`, `fail`, `error` or `scored`, and `RuntimeError` after `close()`. `Benchmark` has no evaluator description: metadata cannot set `opensearch.gen_ai.evaluation.evaluator.description` (see [Judge context](agent-evaluations.md#judge-context)).
 
-`error`, `error_type` and `status` set the local result: `error` or `error_type` marks the case `error`; otherwise a `fail` verdict marks it `fail`, a `pass` verdict `pass`, and results without a verdict `scored`; `status` sets `pass`, `fail`, `error` or `scored` explicitly. With `error_type`, every score in `scores` is emitted as an evaluator error result: `error.type` = `error_type`, no score value and no label. `close()` returns the local summary and sends nothing. No spans are created.
+`log(timestamp=)` (a `datetime`, naive is UTC) sets the time of every result of the call, for results computed earlier or elsewhere; the default is now, and another type raises `TypeError` before anything is sent.
+
+An `EvalScore` with `error_type` (for example `EvalScore(name="faithfulness", value=None, error_type="TimeoutError")`) is one evaluator error result: `error.type` set, no value or label, its explanation and evaluator fields kept. The case's other scores keep their values, and the case status is `error`. It works the same when an `evaluate()` scorer returns it. A blank or non-string `error_type`, of a score or of `log()`, raises `ValueError`; an `evaluate()` scorer's returned scores are checked like logged ones, so an invalid one gives that scorer a `TypeError` error result.
+
+`error`, `error_type` and `status` set the local result: `error` or `error_type` marks the case `error`; otherwise a `fail` verdict marks it `fail`, a `pass` verdict `pass`, and results without a verdict `scored`; `status` sets `pass`, `fail`, `error` or `scored` explicitly. With `error_type`, every score in `scores` is emitted as an evaluator error result: `error.type` = `error_type`, no score value and no label (explanations are kept). `close()` returns the local summary and sends nothing. `bench.cases` returns the per-case results logged so far (a new list of `TestCaseResult`, the shape of `evaluate()`'s `result.cases`), before and after `close()`. No spans are created.
 
 `Benchmark(...)` also takes `run_name` and `run_description` (`opensearch.test.suite.run.name` / `.description`, the description cut to 1024 characters), set on every result of the run.
 

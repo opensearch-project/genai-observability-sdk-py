@@ -1,16 +1,19 @@
 # RAGAS metrics on the travel assistant
 
 > **SDK version.** These examples install the published SDK (see `requirements.txt`). The newer reads (`get_trace()`, `get_session()`, `list_spans()`, `list_traces()`, `list_sessions()`, `from_time` / `to_time` / `time_field`) and `propagate_attributes()` need `opensearch-genai-observability-sdk-py>=0.4.0`.
+>
+> **Python.** 3.11 or later: the security fixes of some dependencies need it (the SDK itself supports 3.10; on 3.10 the examples install releases without those fixes).
 
 Runs [RAGAS](https://docs.ragas.io) metrics on the travel assistant's answers, then uploads
-the scores to OpenSearch with `Benchmark`, one `Benchmark.log()` per case, linked to the
-case's agent trace.
+the scores to OpenSearch with `Benchmark`, one `Benchmark.log()` per case, parented to the
+case's agent run.
 
 - `agent.py`: the travel assistant (Strands on Amazon Bedrock, tools `get_weather` and
   `find_events` over `../../shared/travel_data.json`). `run_agent()` returns the answer,
   the tool results and the agent run's trace and span ids.
-- `ragas_eval.py`: runs the agent on each case of `../../shared/test_suite.jsonl`, scores
-  all answers with `ragas.evaluate()` (the tool results are the `contexts`), and uploads.
+- `ragas_eval.py`: runs the agent on each case of `../../shared/test_suite.jsonl` inside
+  `Benchmark.case()` (its spans get the `test.*` ids), scores all answers with
+  `ragas.evaluate()` (the tool results are the `contexts`), and uploads.
 
 | Evaluation | Evaluator | Pass at |
 |---|---|---|
@@ -34,8 +37,11 @@ Notes:
 - RAGAS writes no reason text, so the results have no explanation.
 - Expect low `faithfulness`: the agent adds landmarks and tips that are not in the tool
   results (for example the Eiffel Tower), and RAGAS counts each as an unsupported claim.
-- `Benchmark` stamps `test.*` only on the results, not on the agent spans. The run page
-  shows a duration of a few milliseconds because all results are logged at the end.
+- The agent runs inside `Benchmark.case()`, so its spans carry the `test.*` ids too and
+  online evaluation leaves these runs out.
+- `bedrock_finished` replaces RAGAS's check that a judge reply is complete: RAGAS expects
+  the finish reason `stop`, while langchain-aws reports Bedrock's own (`end_turn`), so
+  without it every judge call raises `LLMDidNotFinishException`.
 
 ## Run
 
@@ -54,7 +60,7 @@ With OpenAI instead of Bedrock, set `OPENAI_API_KEY` and drop the `llm=` and
 ## What you get
 
 - Spans (service `travel-assistant-evals-ragas-py`): one trace per case, root
-  `invoke_agent travel_assistant` with `chat` and `execute_tool` spans.
+  `invoke_agent travel_assistant` (with the `test.*` ids) with `chat` and `execute_tool` spans.
 - Results: 15 (5 cases x 3 metrics) in run `ragas judges` of suite
   `travel-assistant-suite-ragas`, each parented to its agent root span and carrying the
   judge model in `gen_ai.request.model`.

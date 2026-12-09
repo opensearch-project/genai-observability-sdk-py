@@ -1,0 +1,3 @@
+# MLflow writes its tracking store and artifacts in the working directory.
+mlruns/
+mlflow.db

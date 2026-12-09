@@ -1,0 +1,142 @@
+name: Examples
+
+# Each example folder installed on its own, in two tiers:
+# - smoke: against fake services on localhost (an OTLP receiver, a scripted model and an
+#   OpenSearch stand-in, tests/examples_fakes.py);
+# - stack: against the integration stack (OpenSearch, Data Prepper, OTel Collector), with
+#   only the model faked, read back through the SDK's retriever.
+# No model is called.
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'examples/**'
+      - 'src/**'
+      - 'pyproject.toml'
+      - 'tests/test_examples_smoke.py'
+      - 'tests/examples_fakes.py'
+      - 'integration/test_examples_stack.py'
+      - 'integration/it_helpers.py'
+      - 'integration/stack/**'
+      - '.github/workflows/examples.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'examples/**'
+      - 'src/**'
+      - 'pyproject.toml'
+      - 'tests/test_examples_smoke.py'
+      - 'tests/examples_fakes.py'
+      - 'integration/test_examples_stack.py'
+      - 'integration/it_helpers.py'
+      - 'integration/stack/**'
+      - '.github/workflows/examples.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Smoke (${{ matrix.example }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        example:
+          - basics
+          - tracing/strands
+          - tracing/langgraph
+          - tracing/openai-agents
+          - tracing/bedrock
+          - tracing/openai
+          - tracing/anthropic
+          - tracing/crewai
+          - tracing/llamaindex
+          - evals/native
+          - evals/deepeval
+          - evals/ragas
+          - evals/mlflow
+          - evals/pytest
+          - end-to-end/strands-observability-agent
+          - github-action
+
+    steps:
+    - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v6
+
+    - name: Set up Python
+      uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+      with:
+        python-version: "3.11"
+
+    - name: Install the example on its own
+      run: |
+        python -m venv /tmp/example
+        /tmp/example/bin/python -m pip install --upgrade pip
+        # The example's requirements, then the SDK from this checkout over the published one.
+        # The example's requirements, then the SDK from this checkout over the published one.
+        /tmp/example/bin/pip install -r examples/${{ matrix.example }}/requirements.txt
+        /tmp/example/bin/pip install -e . pytest
+
+    - name: Run the example against the fakes
+      env:
+        EXAMPLE: ${{ matrix.example }}
+      run: /tmp/example/bin/python -m pytest tests/test_examples_smoke.py -p no:cacheprovider -rs
+
+  stack:
+    name: Stack (${{ matrix.example }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        example:
+          - basics
+          - tracing/strands
+          - tracing/langgraph
+          - tracing/openai-agents
+          - tracing/bedrock
+          - tracing/openai
+          - tracing/anthropic
+          - tracing/crewai
+          - tracing/llamaindex
+          - evals/native
+          - evals/deepeval
+          - evals/ragas
+          - evals/mlflow
+          - evals/pytest
+          - end-to-end/strands-observability-agent
+          - github-action
+
+
+    steps:
+    - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v6
+
+    - name: Set up Python
+      uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+      with:
+        python-version: "3.11"
+
+    - name: Start OpenSearch, Data Prepper and the OTel Collector
+      run: docker compose -p sdkpy-it -f integration/stack/docker-compose.yml up -d --wait --wait-timeout 600
+
+    - name: Install the example on its own
+      run: |
+        python -m venv /tmp/example
+        /tmp/example/bin/python -m pip install --upgrade pip
+        /tmp/example/bin/pip install -r examples/${{ matrix.example }}/requirements.txt
+        /tmp/example/bin/pip install -e ".[opensearch]" pytest requests
+
+    - name: Run the example against the stack
+      env:
+        EXAMPLE: ${{ matrix.example }}
+      run: /tmp/example/bin/python -m pytest integration/test_examples_stack.py -p no:cacheprovider -rs
+
+    - name: Show the stack logs
+      if: failure()
+      run: docker compose -p sdkpy-it -f integration/stack/docker-compose.yml logs --no-color --tail=300
+
+    - name: Stop the stack
+      if: always()
+      run: docker compose -p sdkpy-it -f integration/stack/docker-compose.yml down -v

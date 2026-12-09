@@ -1,7 +1,12 @@
 opensearch-genai-observability-sdk-py[opensearch]>=0.3.0
-strands-agents>=1.40
-opensearch-py>=2.6
-boto3>=1.35
+strands-agents>=1.69,<2
+opensearch-py>=3.2,<4
+boto3>=1.44.20,<2
 # Optional model providers (MODEL_PROVIDER=openai or anthropic):
 # strands-agents[openai]
 # strands-agents[anthropic]
+
+# Floors on transitive dependencies, for their security fixes. The examples need
+# Python 3.11 or later; on 3.10 these resolve to releases without the fixes.
+pydantic>=2.14.2
+httpx2>=2.18.1; python_version >= "3.11"

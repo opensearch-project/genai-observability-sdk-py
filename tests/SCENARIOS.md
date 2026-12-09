@@ -138,7 +138,7 @@ Public-API unit behaviors the Python SDK tested without an id. Same rules as abo
 | UT-REG-002 | the base URL gets /v1/traces and /v1/logs appended |
 | UT-REG-003 | a base URL that ends in a signal path is rejected |
 | UT-REG-004 | the traces and logs URLs are given together |
-| UT-REG-005 | http/json is rejected |
+| UT-REG-005 | http/json passed in code is rejected |
 | UT-REG-006 | a protocol that contradicts the URL scheme is rejected |
 | UT-REG-007 | compression: the option, then the per-signal env var, then the general one |
 | UT-REG-008 | only none and gzip compression are accepted |
@@ -588,3 +588,64 @@ Removed in round 14 (the span walk they tested is gone): UT-RET-094, UT-RET-095,
 | UT-RET-127 | a trace page whose candidates are all gone before the read is empty but still has a cursor past them when there are more candidates, so paging goes on; a session page skips gone sessions and walks on to the next one |
 | UT-RET-128 | a DSL session lookup answered without aggregations finds no session ids |
 | UT-RET-129 | a float filter value is a plain decimal PPL literal with a point (no exponent, which PPL does not parse); an integer stays an integer |
+
+## Added in round 16 (example smoke tests, both SDKs)
+
+Each example runs as its users run it, in its own install, against fake services on localhost:
+an OTLP receiver, a scripted model (Amazon Bedrock, OpenAI and Anthropic APIs) and an
+OpenSearch stand-in. Nothing leaves the machine and no model is called. The tests run in the
+`Examples` CI workflow, one example folder per job; elsewhere they are skipped.
+
+| ID | Scenario |
+|---|---|
+| UT-EXM-001 | every example folder is in the example smoke matrix, and the smoke test has a case for each |
+| UT-EXM-002 | basics: each SDK basics script runs to completion and sends its spans and evaluation results |
+| UT-EXM-003 | tracing/strands: the travel assistant answers from the fake model and sends an invoke_agent root span with chat and execute_tool spans for get_weather and find_events |
+| UT-EXM-004 | tracing/langgraph: the travel assistant answers from the fake model and sends an invoke_agent root span with chat and execute_tool spans for get_weather and find_events |
+| UT-EXM-005 | tracing/openai-agents: the travel assistant answers from the fake model and sends an invoke_agent root span with chat and execute_tool spans for get_weather and find_events |
+| UT-EXM-006 | tracing/bedrock: the travel assistant answers from the fake model and sends an invoke_agent root span with chat and execute_tool spans for get_weather and find_events |
+| UT-EXM-007 | tracing/openai: the travel assistant answers from the fake model and sends an invoke_agent root span with chat and execute_tool spans for get_weather and find_events |
+| UT-EXM-008 | tracing/anthropic: the travel assistant answers from the fake model and sends an invoke_agent root span with chat and execute_tool spans for get_weather and find_events |
+| UT-EXM-009 | tracing/crewai: the travel assistant answers from the fake model and sends an invoke_agent root span with chat and execute_tool spans for get_weather and find_events |
+| UT-EXM-010 | tracing/llamaindex: the travel assistant answers from the fake model and sends an invoke_agent root span with chat and execute_tool spans for get_weather and find_events |
+| UT-EXM-011 | evals/native: the offline runs send a result per case and scorer, linked to the agent traces; online scoring reads the traffic traces back and scores each once |
+| UT-EXM-012 | evals/deepeval: the DeepEval judges score every case of the shared suite and the results are sent, linked to the agent traces |
+| UT-EXM-013 | evals/ragas: the Ragas metrics score every case of the shared suite and the results are sent, linked to the agent traces |
+| UT-EXM-014 | evals/mlflow: the MLflow judges score every case of the shared suite and the results are sent, linked to the agent traces |
+| UT-EXM-015 | evals/pytest: the test session passes and sends one benchmark run with a result per case and check |
+| UT-EXM-016 | end-to-end/strands-observability-agent: the agent answers with its tools, the offline suites send their results and the online evaluation scores the sampled traces |
+| UT-EXM-017 | github-action: the action script runs the sample suite, writes its summary and run id, and exits 1 when a regression gate fails |
+
+## Added in round 17 (result timestamps and per-score errors, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| UT-SCO-035 | score() takes an optional result timestamp (a datetime or Date; a naive datetime is UTC) as the event's time, the observed time staying the export time; without it the time is now; a value of another type raises |
+| UT-BEN-057 | Benchmark.log() and the case handle's log() take an optional result timestamp, set on every result of the call (default now); a value of another type raises before anything is sent |
+| UT-BEN-058 | an EvalScore with an error type is sent as an evaluator error result (error.type, no value or label, the explanation kept) while the other scores of the case keep their values, and the case status is error, in evaluate() and in Benchmark.log() |
+
+## Added in round 18 (unsupported OTLP protocol env values, both SDKs)
+
+An unsupported protocol passed in code is rejected (UT-REG-005, UT-REG-027). The same value in
+an env var is ignored with one warning, as the OpenTelemetry spec asks of an invalid enum value.
+
+| ID | Scenario |
+|---|---|
+| UT-REG-046 | http/json in OTEL_EXPORTER_OTLP_PROTOCOL is ignored with one warning and both signals export over http/protobuf |
+| UT-REG-047 | an unknown value in a protocol env var is ignored with one warning and the signal falls back to http/protobuf |
+| UT-REG-048 | the per-signal protocol env var overrides the general one; an unsupported per-signal value is ignored with one warning and the general one applies |
+
+## Added in round 19 (AGENTS.md usage guide, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| UT-DOC-002 | the AGENTS.md usage guide uses only the public API: each function, class, method and option on the test's list is exported with that parameter and named in the guide, and every SDK call in the guide is on the list and passes only parameters the SDK takes |
+
+## Added in round 20 (review fixes of the examples refresh, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| UT-BEN-059 | an evaluator error result keeps the score's explanation: a score's own error type, the log call's error type (which wins over the score's) and a score an evaluate() scorer returns |
+| UT-BEN-060 | a blank, whitespace-only or non-string error type, of a score or of the log call, is rejected: Benchmark.log() throws before anything is sent; a score an evaluate() scorer returns is checked like a logged one, so the scorer gets an invalid-result error result (TypeError) |
+| UT-BEN-061 | Benchmark cases returns the per-case results logged so far, in log order, as a new list (the TestCaseResult shape of evaluate()), before and after close(), which still returns the summary only |
+| UT-EXM-018 | github-action: the runner accepts a suite that returns a Benchmark (closing it), or a list mixing one with evaluate() results; counts its cases by their status, explicit statuses included; exits 1 when a case errored, and 2 for a Benchmark without cases |

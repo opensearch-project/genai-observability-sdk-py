@@ -45,7 +45,7 @@ needed (except 05):
 | [`05_openai_auto_instrument.py`](basics/05_openai_auto_instrument.py) | Auto-instrumentation of an installed instrumentor (OpenAI) |
 | [`06_retrieval_and_eval.py`](basics/06_retrieval_and_eval.py) | Read traces back with `OpenSearchTraceRetriever`, score them |
 | [`07_benchmarks.py`](basics/07_benchmarks.py) | `evaluate()` with scorers, two agent versions |
-| [`08_upload_benchmark_results.py`](basics/08_upload_benchmark_results.py) | `Benchmark.log()`: upload results computed elsewhere, with trace links |
+| [`08_upload_benchmark_results.py`](basics/08_upload_benchmark_results.py) | `Benchmark.log()`: upload results computed elsewhere, with trace links; `Benchmark.case()` |
 | [`multi_agent_planner/`](basics/multi_agent_planner/) | A simulated multi-agent trace (`invoke_agent`, `chat`, `execute_tool`) |
 | [`mini_collector_http.py`](basics/mini_collector_http.py) | A tiny OTLP/HTTP receiver on port 4318 that prints spans and evaluation events, no Docker (`pip install fastapi uvicorn`) |
 | [`github-action/`](github-action/) | Run an `evaluate()` suite in CI, link the run, fail on regressions |
@@ -92,7 +92,9 @@ examples/
 
 ## Prerequisites
 
-- Python 3.10 or later.
+- Python 3.11 or later for the examples (the SDK itself supports 3.10): the security fixes
+  of several of their dependencies (httpx2, pillow, filelock, pyarrow) need Python 3.11. On
+  3.10 the requirements still install, with releases without those fixes.
 - A place to send telemetry. Locally, the
   [OpenSearch observability stack](https://github.com/opensearch-project/observability-stack)
   (`docker compose up -d`): OTel Collector on `localhost:4318` (HTTP) and `4317` (gRPC),
@@ -122,8 +124,26 @@ instrumentor, so instrumentors left over from another example can trace the same
 To run against the SDK in this checkout instead of the PyPI release, add
 `pip install -e "../../..[opensearch]"` (from a folder three levels down, such as
 `examples/tracing/strands`; adjust the path elsewhere).
-The basics need only the SDK: `pip install "opensearch-genai-observability-sdk-py[opensearch]>=0.3.0"`,
-then `python examples/basics/01_tracing_basics.py` from the repository root.
+The basics need only the SDK (plus OpenAI for 05 and FastAPI for the mini collector):
+`pip install -r examples/basics/requirements.txt`, then
+`python examples/basics/01_tracing_basics.py` from the repository root.
+
+The requirements are bounded to releases tested together, with floors on the transitive
+dependencies that have security fixes.
+
+## Smoke tests
+
+Every example folder runs in CI (the `Examples` workflow) on its own install, against fake
+services on localhost: an OTLP receiver, a scripted model behind the Amazon Bedrock, OpenAI and
+Anthropic APIs, and an OpenSearch stand-in ([`tests/examples_fakes.py`](../tests/examples_fakes.py)).
+No model is called and nothing leaves the machine. The test checks that the example exits 0 and
+sent the spans or evaluation results it shows. To run one locally:
+
+```bash
+python -m venv /tmp/ex && . /tmp/ex/bin/activate
+pip install -r examples/tracing/strands/requirements.txt -e . pytest
+EXAMPLE=tracing/strands pytest tests/test_examples_smoke.py
+```
 
 Then check that the data arrived (quote URLs that contain `?`):
 

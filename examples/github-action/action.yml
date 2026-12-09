@@ -6,13 +6,13 @@
 
 name: "OpenSearch agent evaluation"
 description: >-
-  Run an evaluate() suite with the OpenSearch GenAI Observability SDK, send traces
-  and evaluation events to OTLP endpoints, link the run in OpenSearch Dashboards,
-  and optionally fail on a score regression.
+  Run an evaluate() or Benchmark suite with the OpenSearch GenAI Observability SDK,
+  send traces and evaluation events to OTLP endpoints, link the run in OpenSearch
+  Dashboards, and optionally fail on a score regression.
 
 inputs:
   suite:
-    description: "Suite callable: module:function or path/to/file.py:function. It must return the BenchmarkResult of evaluate()."
+    description: "Suite callable: module:function or path/to/file.py:function. It must return the BenchmarkResult of evaluate() or a Benchmark, or a list of them."
     required: true
   endpoint:
     description: "OTLP base URL for traces and logs, for example http://collector:4318 (/v1/traces and /v1/logs are appended)"

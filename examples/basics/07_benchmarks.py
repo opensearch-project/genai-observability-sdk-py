@@ -40,12 +40,11 @@ from opensearch_genai_observability_sdk_py import (
     evaluate,
     observe,
     register,
+    scorer,
 )
 
-register(
-    endpoint=os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4318"),
-    service_name="my-rag-agent",
-)
+# OTLP endpoint: OTEL_EXPORTER_OTLP_ENDPOINT, else http://localhost:4318.
+provider = register(service_name="my-rag-agent")
 
 AGENT_VERSION = os.environ.get("AGENT_VERSION", "v1")
 
@@ -90,15 +89,22 @@ TEST_CASES = [
 ]
 
 
-def correctness(input: str, output: str, expected: str) -> EvalScore:
+# A threshold gives each score a pass/fail verdict. A case whose scores have none is
+# "scored" (neither passed nor failed) and is not counted in pass_rate.
+@scorer(name="correctness", threshold=0.5, score_min=0, score_max=1)
+def correctness(input: str, output: str, expected: str) -> float:
     keywords = [k.strip().lower() for k in expected.split(",")]
     matches = sum(1 for k in keywords if k in output.lower())
-    return EvalScore(name="correctness", value=matches / len(keywords) if keywords else 0.0)
+    return matches / len(keywords) if keywords else 0.0
 
 
 def has_source(input: str, output: str, expected: str) -> EvalScore:
     has_citation = any(m in output.lower() for m in ["source:", ".org", ".com"])
-    return EvalScore(name="has_source", value=1.0 if has_citation else 0.0)
+    return EvalScore(
+        name="has_source",
+        value=1.0 if has_citation else 0.0,
+        label="pass" if has_citation else "fail",
+    )
 
 
 if __name__ == "__main__":
@@ -114,9 +120,15 @@ if __name__ == "__main__":
         metadata={"app.variant": AGENT_VERSION},
     )
 
-    for case in result.cases:
+    for case in result.cases:  # status: pass, fail, error, or scored (no verdict)
         print(
             f"  {case.case_id:<10s} {case.status:<6s} trace={case.trace_id} "
             f"correctness={case.scores.get('correctness', 0):.2f} "
             f"has_source={case.scores.get('has_source', 0):.2f}"
         )
+    s = result.summary
+    rate = "n/a" if s.pass_rate is None else f"{s.pass_rate:.0%}"
+    print(
+        f"\n  pass {s.pass_count}, fail {s.fail_count}, scored {s.scored_count}; pass rate {rate}"
+    )
+    provider.force_flush()

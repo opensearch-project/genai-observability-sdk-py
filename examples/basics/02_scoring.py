@@ -22,7 +22,8 @@ session (conversation id).
 from opensearch_genai_observability_sdk_py import Op, observe, register, score
 
 # --- Setup: traces to /v1/traces, evaluation events to /v1/logs ---
-provider = register(endpoint="http://localhost:4318")
+# OTLP endpoint: OTEL_EXPORTER_OTLP_ENDPOINT, else http://localhost:4318.
+provider = register(service_name="scoring-basics")
 
 
 # --- Inline: score the active span while it is running ---

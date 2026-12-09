@@ -10,8 +10,9 @@
 """Run an ``evaluate()`` suite in CI and report the result.
 
 The suite is a Python callable (``module:function`` or ``path/to/file.py:function``)
-that takes no arguments, calls ``evaluate()`` (or uses ``Benchmark``) and
-returns the ``BenchmarkResult`` (or a list of them). This script:
+that takes no arguments and returns the ``BenchmarkResult`` of ``evaluate()``
+or the ``Benchmark`` it logged its cases to (read through ``Benchmark.cases``),
+or a list of them. This script:
 
 1. calls ``register()`` with the OTLP endpoints (optionally SigV4),
 2. runs the suite and flushes traces and evaluation events,
@@ -27,7 +28,8 @@ returns the ``BenchmarkResult`` (or a list of them). This script:
    scorers such as latency). An errored case without a value for a gated
    evaluation also fails that gate,
 6. exits 2 on a configuration error (bad ``--suite``, bad gate, endpoints
-   ``register()`` rejects, a suite that does not return a ``BenchmarkResult``).
+   ``register()`` rejects, a suite that returns neither a ``BenchmarkResult``
+   nor a ``Benchmark``).
 
 Gates key on the evaluation name (``gen_ai.evaluation.name``, the
 ``EvalScore.name`` or ``@scorer(name=...)``, else the scorer function name),
@@ -266,17 +268,22 @@ def evaluation_stats(
     return stats
 
 
-def case_counts(result: Any) -> tuple[int, int, int]:
-    """(pass, fail, error) case counts, matching the local summary."""
-    passed = failed = errors = 0
+def case_counts(result: Any) -> tuple[int, int, int, int]:
+    """(pass, fail, error, scored) case counts, matching the local summary.
+
+    A ``scored`` case has results but no pass/fail verdict: it is neither passed nor failed.
+    """
+    passed = failed = errors = scored = 0
     for c in result.cases:
         if case_errored(c):
             errors += 1
         elif c.status == "fail":
             failed += 1
-        else:
+        elif c.status == "pass":
             passed += 1
-    return passed, failed, errors
+        else:
+            scored += 1
+    return passed, failed, errors, scored
 
 
 def gate_ok(stats: EvaluationStats | None, gate: Gate) -> bool:
@@ -330,13 +337,14 @@ def render_summary(
     lines = ["## Agent evaluation results", ""]
     for result in results:
         s = result.summary
-        n_pass, n_fail, n_error = case_counts(result)
+        n_pass, n_fail, n_error, n_scored = case_counts(result)
         title = f"**{s.benchmark_name}** run `{s.run_id}`"
         if dashboards_url:
             title += f": [open in OpenSearch Dashboards]({run_url(dashboards_url, s.run_id)})"
         lines.append(f"- {title}")
         lines.append(
-            f"  - cases: {s.total_cases} (pass {n_pass}, fail {n_fail}, error {n_error}), "
+            f"  - cases: {s.total_cases} (pass {n_pass}, fail {n_fail}, error {n_error}, "
+            f"scored {n_scored}), "
             f"duration {s.duration_ms / 1000:.1f}s"
         )
     lines += [
@@ -369,6 +377,23 @@ def render_summary(
     elif thresholds:
         lines += ["", "Regression check passed."]
     return "\n".join(lines) + "\n"
+
+
+def as_result(returned: Any) -> Any:
+    """A suite's return value as a run result (``.summary`` and ``.cases``).
+
+    A ``BenchmarkResult`` is returned as is. A ``Benchmark`` is closed (``close()`` is
+    idempotent and returns the summary) and read through ``Benchmark.cases``; a ``Benchmark``
+    of an SDK without ``cases`` is not a result. Anything else is returned unchanged.
+    """
+    if hasattr(returned, "summary") or not isinstance(getattr(returned, "cases", None), list):
+        return returned
+    close = getattr(returned, "close", None)
+    if not callable(close):
+        return returned
+    from opensearch_genai_observability_sdk_py import BenchmarkResult
+
+    return BenchmarkResult(summary=close(), cases=returned.cases)
 
 
 def _append(path: str, text: str) -> None:
@@ -413,10 +438,11 @@ def main(argv: list[str] | None = None) -> int:
         # Export traces and evaluation events before reporting.
         provider.force_flush()
 
-    results = returned if isinstance(returned, list) else [returned]
+    results = [as_result(r) for r in (returned if isinstance(returned, list) else [returned])]
     if not results or not all(hasattr(r, "summary") and hasattr(r, "cases") for r in results):
         print(
-            "error: the suite must return the BenchmarkResult from evaluate() (or a list)",
+            "error: the suite must return the BenchmarkResult from evaluate() or a Benchmark"
+            " (or a list of them)",
             file=sys.stderr,
         )
         provider.shutdown()

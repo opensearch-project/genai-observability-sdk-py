@@ -11,9 +11,10 @@
 
     pytest -v
 
-One test per case of ../../shared/test_suite.jsonl. Each test runs the agent, logs its
-checks to the session's Benchmark run (linked to the agent run's trace), then asserts
-them, so a failing check is both a failed test and a `fail` result in OpenSearch.
+One test per case of ../../shared/test_suite.jsonl. Each test runs the agent inside a case
+of the session's Benchmark run (Benchmark.case() stamps the agent's spans with the test.*
+ids and parents the results to its root span), logs its checks, then asserts them, so a
+failing check is both a failed test and a `fail` result in OpenSearch.
 """
 
 from __future__ import annotations
@@ -43,29 +44,26 @@ def uses_tool_data(question: str, answer: str) -> tuple[bool, str]:
 
 @pytest.mark.parametrize("case", CASES, ids=[c["case_id"] for c in CASES])
 def test_travel_assistant(case, eval_run):
-    ids = {"case_id": case["case_id"], "case_name": case["case_name"]}
-    try:
-        run = run_agent(case["input"])
-    except Exception as e:  # the agent failed: record an error result for each check
-        for check in ("uses_tool_data", "answer_length"):  # each under its own evaluator
-            eval_run.log(
-                **ids,
-                input=case["input"],
-                error_type=type(e).__name__,
-                scores={check: 0.0},
-                evaluator=check,
-                evaluator_type="code",
-            )
-        raise
+    with eval_run.case(case_id=case["case_id"], case_name=case["case_name"]) as bench_case:
+        try:
+            run = run_agent(case["input"])
+        except Exception as e:  # the agent failed: record an error result for each check
+            for check in ("uses_tool_data", "answer_length"):  # each under its own evaluator
+                bench_case.log(
+                    input=case["input"],
+                    error_type=type(e).__name__,
+                    scores={check: 0.0},
+                    evaluator=check,
+                    evaluator_type="code",
+                )
+            raise
 
     grounded, why = uses_tool_data(case["input"], run.answer)
-    eval_run.log(
-        **ids,
+    # The results are parented to the case's root span (the agent's invoke_agent span).
+    bench_case.log(
         input=case["input"],
         output=run.answer,
         expected=case["expected"],
-        trace_id=run.trace_id,  # link the results to the agent run
-        span_id=run.span_id,
         # Each EvalScore names its own evaluator, so the type goes on each score: a log()-level
         # evaluator_type applies only to scores without an evaluator of their own.
         scores=[

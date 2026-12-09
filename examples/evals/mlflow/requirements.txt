@@ -1,4 +1,14 @@
 opensearch-genai-observability-sdk-py>=0.3.0
-strands-agents>=1.64.0
-mlflow>=3
-boto3
+strands-agents>=1.69,<2
+# mlflow-skinny with what mlflow.genai.evaluate() needs (judges on Bedrock, the local
+# SQLite tracking store and the results table), without the tracking server (gunicorn).
+mlflow-skinny[genai]>=3.18,<4
+sqlalchemy>=2.0,<3
+alembic>=1.13,<2
+pandas>=2.2,<4
+boto3>=1.44.20,<2
+
+# Floors on transitive dependencies, for their security fixes. The examples need
+# Python 3.11 or later; on 3.10 these resolve to releases without the fixes.
+pydantic>=2.14.2
+httpx2>=2.18.1; python_version >= "3.11"

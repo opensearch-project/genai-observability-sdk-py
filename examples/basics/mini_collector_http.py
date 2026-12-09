@@ -9,7 +9,7 @@
 
 """Mini OTEL Collector: HTTP receiver, prints spans and evaluation events.
 
-No Docker needed. Receives OTLP/HTTP protobuf on port 4318 and
+No Docker needed. Receives OTLP/HTTP protobuf on port 4318 (MINI_COLLECTOR_PORT) and
 pretty-prints every span (/v1/traces) and every log record (/v1/logs),
 highlighting gen_ai.evaluation.result events emitted by score().
 
@@ -229,17 +229,18 @@ if __name__ == "__main__":
     # listens on every interface (for example for a container), which anyone on the network
     # can then post to.
     host = os.environ.get("MINI_COLLECTOR_HOST", "127.0.0.1")
+    port = int(os.environ.get("MINI_COLLECTOR_PORT", "4318"))
     print(f"{BOLD}{'=' * 70}{RESET}")
-    print(f"{BOLD}  Mini OTEL Collector — HTTP on port 4318{RESET}")
+    print(f"{BOLD}  Mini OTEL Collector — HTTP on port {port}{RESET}")
     print(f"{BOLD}{'=' * 70}{RESET}")
     print("  Listening:")
-    print(f"    http://{host}:4318/v1/traces                    (OTel Collector)")
-    print(f"    http://{host}:4318/opentelemetry/v1/traces      (Data Prepper)")
-    print(f"    http://{host}:4318/v1/logs                      (evaluation events)")
-    print(f"    http://{host}:4318/opentelemetry/v1/logs        (Data Prepper)")
+    print(f"    http://{host}:{port}/v1/traces                    (OTel Collector)")
+    print(f"    http://{host}:{port}/opentelemetry/v1/traces      (Data Prepper)")
+    print(f"    http://{host}:{port}/v1/logs                      (evaluation events)")
+    print(f"    http://{host}:{port}/opentelemetry/v1/logs        (Data Prepper)")
     print("  Protocol:  OTLP/HTTP (protobuf)")
     print()
     print("  Test with:")
     print("    python examples/basics/multi_agent_planner/run.py")
     print(f"{BOLD}{'=' * 70}{RESET}\n")
-    uvicorn.run(app, host=host, port=4318, log_level="warning")
+    uvicorn.run(app, host=host, port=port, log_level="warning")

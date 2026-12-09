@@ -510,10 +510,10 @@ For another CI system pass `ci_pipeline={"cicd.pipeline.run.id": "...", ...}` to
 
 ### Local summary
 
-The summary is computed in your process and is not sent. `evaluate()` prints it and returns a `BenchmarkResult`; `Benchmark.close()` prints and returns the `BenchmarkSummary`.
+The summary is computed in your process and is not sent. `evaluate()` prints it and returns a `BenchmarkResult`; `Benchmark.close()` prints and returns the `BenchmarkSummary`, and `bench.cases` returns the per-case results.
 
 - `BenchmarkSummary`: `benchmark_name`, `run_id`, `total_cases`, `pass_count`, `fail_count`, `error_count`, `scored_count`, `duration_ms`, `scores` (per name: `avg`, `min`, `max`, `count`, over every result with a value), and `pass_rate` (`pass_count / (pass_count + fail_count)`, `None` when no case has a verdict).
-- `TestCaseResult` (`result.cases`): `case_id`, `case_name`, `input`, `output`, `expected`, `scores`, `verdicts`, `status`, `error`, `error_type`, `scorer_errors`, `duration_ms`, and `trace_id` / `span_id` of the agent root span.
+- `TestCaseResult` (`result.cases`, `bench.cases`): `case_id`, `case_name`, `input`, `output`, `expected`, `scores`, `verdicts`, `status`, `error`, `error_type`, `scorer_errors`, `duration_ms`, and `trace_id` / `span_id` of the agent root span.
 - Case `status`: `error` if the task or a scorer raised; else `fail` if any score has a `fail` verdict; else `pass` if any has a `pass` verdict; else `scored` (results without a verdict: neither passed nor failed). OpenSearch Dashboards derives the same status from the stored results (error > fail > pass > scored), so the local summary and the Evaluations UI agree.
 - Keys of `TestCaseResult.scores` / `.verdicts` and `BenchmarkSummary.scores`: the evaluation name. When results of different evaluators share a name in a run (for example a wrapper's own `faithfulness` and DeepEval's), the first evaluator to report it keeps the plain name and the others are keyed `"<name> (<evaluator>)"`, such as `"faithfulness (deepeval.faithfulness)"`, or `"<name> (no evaluator)"` for a result that names none. No result overwrites another, so a failing result always fails the case. Results of one evaluator with the same name share a key: the last value is kept and a `fail` verdict is kept over a `pass`.
 

@@ -446,6 +446,47 @@ class TestRegisterShared:
         assert target.protocol == "grpc"  # the per-signal value is ignored
         assert "Ignoring OTEL_EXPORTER_OTLP_TRACES_PROTOCOL='thrift'" in caplog.text
 
+    def test_ut_reg_046_http_json_env_warns_once_and_exports_http_protobuf(self, clean_env, caplog):
+        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+
+        from opensearch_genai_observability_sdk_py._otel_logs import HTTPLogExporter
+
+        clean_env.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json")
+        with caplog.at_level(logging.WARNING):
+            provider = register(set_global=False, auto_instrument=False, batch=False)
+            logs = register_mod._resolve_signal("logs", None, None, None)
+        assert isinstance(_processors(provider)[0].span_exporter, OTLPSpanExporter)
+        assert (logs.url, logs.protocol) == ("http://localhost:4318/v1/logs", "http")
+        assert isinstance(register_mod._create_log_exporter(logs, None), HTTPLogExporter)
+        assert caplog.text.count("Ignoring OTEL_EXPORTER_OTLP_PROTOCOL='http/json'") == 1
+
+    def test_ut_reg_047_unknown_env_protocol_warns_once_and_falls_back(self, clean_env, caplog):
+        clean_env.setenv("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "smoke-signals")
+        with caplog.at_level(logging.WARNING):
+            first = register_mod._resolve_signal("logs", None, None, None)
+            second = register_mod._resolve_signal("logs", None, None, None)
+        assert first.protocol == second.protocol == "http"
+        assert first.url == "http://localhost:4318/v1/logs"
+        assert caplog.text.count("Ignoring OTEL_EXPORTER_OTLP_LOGS_PROTOCOL='smoke-signals'") == 1
+
+    def test_ut_reg_048_the_per_signal_protocol_env_overrides_the_general_one(
+        self, clean_env, caplog
+    ):
+        clean_env.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json")
+        clean_env.setenv("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "grpc")
+        with caplog.at_level(logging.WARNING):
+            assert register_mod._resolve_signal("traces", None, None, None).protocol == "grpc"
+        assert "Ignoring" not in caplog.text
+        clean_env.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
+        clean_env.setenv("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "http/protobuf")
+        assert register_mod._resolve_signal("traces", None, None, None).protocol == "http"
+        assert register_mod._resolve_signal("logs", None, None, None).protocol == "grpc"
+        # An unsupported per-signal value is ignored, so the general one applies.
+        clean_env.setenv("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "http/json")
+        with caplog.at_level(logging.WARNING):
+            assert register_mod._resolve_signal("traces", None, None, None).protocol == "grpc"
+        assert caplog.text.count("Ignoring OTEL_EXPORTER_OTLP_TRACES_PROTOCOL='http/json'") == 1
+
     def test_ut_reg_030_timeout_reaches_the_exporters(self, clean_env):
         provider = register(
             set_global=False, auto_instrument=False, batch=False, timeout=2.5, compression="gzip"

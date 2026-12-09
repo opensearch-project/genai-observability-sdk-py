@@ -86,7 +86,7 @@ Integration scenarios the Python SDK tested without an id. Same rules as above.
 | IT-CFG-007 | client options, timeout, retries, basic auth and TLS verification reach the client the retriever builds, and reads work |
 | IT-CFG-008 | a missing optional OpenSearch client package is explained |
 | IT-CFG-009 | an invalid scorer declaration (direction, evaluator type, non-numeric threshold) is rejected |
-| IT-CFG-010 | Benchmark rejects an empty run id, a span id without a trace id, an unknown status, an empty case id, and use after close |
+| IT-CFG-010 | Benchmark rejects an empty run id, a span id without a trace id, an unknown status, a blank error type (of the log call or of a score), an empty case id, and use after close |
 
 ### IT-EDGE
 
@@ -376,3 +376,38 @@ Removed in round 14 (the span walk it tested is gone): IT-RET-051.
 | ID | Scenario |
 |---|---|
 | IT-EXT-001 | Strands Evals' OpenSearchProvider maps a session read through this SDK, with basic auth and with the default PPL |
+
+## Added in round 17 (result timestamps and per-score errors, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| IT-EVL-026 | a result sent with a past timestamp is indexed at that time: find evaluated trace ids finds it in a window around the timestamp and not in a window of the last minutes |
+| IT-EVL-027 | a per-score error result, logged or returned by an evaluate() scorer, is indexed with error.type, its explanation and no score value, next to the case's results with values |
+
+## Added in round 17 (the examples against the stack, both SDKs)
+
+Each example runs as its users run it, in its own install, against the integration stack
+(OpenSearch, Data Prepper and the OTel Collector of the integration job) with the scripted
+model of the example smoke tests; no model is called. The test reads what the example sent
+back through the SDK's retriever. The tests run in the `Examples` workflow, one example
+folder per job; elsewhere they are skipped.
+
+| ID | Scenario |
+|---|---|
+| IT-EXM-001 | every example folder is in the example integration matrix, and the integration test has a case for each |
+| IT-EXM-002 | basics: the spans of the tracing basics are indexed with their operation and agent names, the results of the scoring and benchmark basics are indexed, and the retrieval basic scores a trace it read back |
+| IT-EXM-003 | tracing/strands: the travel assistant's trace is indexed: an invoke_agent root with gen_ai.agent.name travel_assistant, chat spans with gen_ai.request.model, and execute_tool spans with gen_ai.tool.name get_weather and find_events |
+| IT-EXM-004 | tracing/langgraph: the travel assistant's trace is indexed: an invoke_agent root with gen_ai.agent.name travel_assistant, chat spans with gen_ai.request.model, and execute_tool spans with gen_ai.tool.name get_weather and find_events |
+| IT-EXM-005 | tracing/openai-agents: the travel assistant's trace is indexed: an invoke_agent root with gen_ai.agent.name travel_assistant, chat spans with gen_ai.request.model, and execute_tool spans with gen_ai.tool.name get_weather and find_events |
+| IT-EXM-006 | tracing/bedrock: the travel assistant's trace is indexed: an invoke_agent root with gen_ai.agent.name travel_assistant, chat spans with gen_ai.request.model, and execute_tool spans with gen_ai.tool.name get_weather and find_events |
+| IT-EXM-007 | tracing/openai: the travel assistant's trace is indexed: an invoke_agent root with gen_ai.agent.name travel_assistant, chat spans with gen_ai.request.model, and execute_tool spans with gen_ai.tool.name get_weather and find_events |
+| IT-EXM-008 | tracing/anthropic: the travel assistant's trace is indexed: an invoke_agent root with gen_ai.agent.name travel_assistant, chat spans with gen_ai.request.model, and execute_tool spans with gen_ai.tool.name get_weather and find_events |
+| IT-EXM-009 | tracing/crewai: the travel assistant's trace is indexed: an invoke_agent root with gen_ai.agent.name travel_assistant, chat spans with gen_ai.request.model, and execute_tool spans with gen_ai.tool.name get_weather and find_events |
+| IT-EXM-010 | tracing/llamaindex: the travel assistant's trace is indexed: an invoke_agent root with gen_ai.agent.name travel_assistant, chat spans (the LlamaIndex instrumentation records no request model on them), and execute_tool spans with gen_ai.tool.name get_weather and find_events |
+| IT-EXM-011 | evals/native: the offline results are indexed per case and scorer with test.suite.name, test.suite.run.id and test.case.id, the agent root spans of the cases carry the same ids, and the online results are on traffic traces without them |
+| IT-EXM-012 | evals/deepeval: the results are indexed per case and metric, on agent traces whose root spans carry the run's test.suite and test.case ids |
+| IT-EXM-013 | evals/ragas: the results are indexed per case and metric, on agent traces whose root spans carry the run's test.suite and test.case ids |
+| IT-EXM-014 | evals/mlflow: the results are indexed per case and judge, on agent traces whose root spans carry the run's test.suite and test.case ids |
+| IT-EXM-015 | evals/pytest: the results are indexed per case and check, on agent traces whose root spans carry the run's test.suite and test.case ids |
+| IT-EXM-016 | end-to-end/strands-observability-agent: the agent's trace is indexed with its tool spans, the offline suites' results are indexed on stamped case traces, and the online results are on traffic traces without test ids |
+| IT-EXM-017 | github-action: the sample suite's results are indexed under the run id the action writes, on agent traces with the same run id |

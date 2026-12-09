@@ -1,2 +1,7 @@
 opensearch-genai-observability-sdk-py[openai]>=0.3.0
-openai>=1.40
+openai>=3.66,<4
+
+# Floors on transitive dependencies, for their security fixes. The examples need
+# Python 3.11 or later; on 3.10 these resolve to releases without the fixes.
+pydantic>=2.14.2
+httpx2>=2.18.1; python_version >= "3.11"

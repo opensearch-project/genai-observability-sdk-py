@@ -50,37 +50,26 @@ retriever = OpenSearchTraceRetriever(
     verify_certs=os.environ.get("OPENSEARCH_VERIFY_CERTS", "false").lower() in ("1", "true", "yes"),
 )
 
-since = datetime.now(timezone.utc) - timedelta(hours=1)
-# The filters below run on the client, after max_results: keep the page large, or offline runs
-# (10 agent cases and 10 judge calls each) can push real traffic out of it.
-roots = retriever.list_root_spans(services=[SERVICE], since=since, max_results=500)
+# This agent's root spans of the last hour, filtered on the server. Offline runs (evaluate()
+# cases, which carry test.suite.run.id) are left out by default, and so are the judge's own
+# chat spans: a model call is never listed as a root.
+roots = retriever.list_root_spans(
+    services=[SERVICE],
+    agent_name=AGENT_NAME,
+    from_time=datetime.now(timezone.utc) - timedelta(hours=1),
+    max_results=100,
+)
 done = retriever.find_evaluated_trace_ids(
     [r.trace_id for r in roots], evaluator="travel_plan_judge"
 )
-
-
-def is_test_run(root) -> bool:
-    """Offline evaluate() cases carry test.suite.run.id; they are scored by their run."""
-    return "test.suite.run.id" in root.raw.get("attributes", {})
-
-
-todo = [
-    r
-    for r in roots
-    # Only this agent's runs: the service's offline judge calls are `chat` roots of their own
-    if r.agent_name == AGENT_NAME
-    and r.trace_id not in done
-    and not is_test_run(r)
-    and r.input_messages
-    and r.output_messages
-]
+todo = [r for r in roots if r.trace_id not in done and r.input_messages and r.output_messages]
 print(f"{len(roots)} recent traces, {len(done)} already judged, {len(todo)} to judge")
 
 for root in todo:
     question = root.input_messages[-1].content
     answer = root.output_messages[-1].content
-    spans = retriever.get_traces(root.trace_id).traces[0].spans
-    tool_spans = [s for s in spans if s.operation_name == "execute_tool"]
+    whole = retriever.get_trace(root.trace_id)  # every span of the trace, earliest first
+    tool_spans = [s for s in (whole.spans if whole else []) if s.operation_name == "execute_tool"]
     tools = sorted({s.tool_name for s in tool_spans})
     tool_results = "; ".join(f"{s.tool_name}: {s.tool_call_result}" for s in tool_spans)
     target = {

@@ -13,7 +13,8 @@ OpenSearch (the cluster the agent answers questions about, and where the
 traces and evaluation results land):
 
     OPENSEARCH_URL          default https://localhost:9200
-    OPENSEARCH_USERNAME     basic auth user (default admin when a password is set)
+    OPENSEARCH_USER         basic auth user (default admin when a password is set;
+                            OPENSEARCH_USERNAME is read too)
     OPENSEARCH_PASSWORD     basic auth password
     OPENSEARCH_AWS_SIGV4    set to "es" (managed domain) or "aoss" (serverless) for SigV4
     OPENSEARCH_VERIFY_CERTS default false for https://localhost, else true
@@ -85,7 +86,8 @@ def opensearch_auth() -> Any:
         return RequestsAWSV4SignerAuth(credentials, region(), sigv4_service)
     password = os.environ.get("OPENSEARCH_PASSWORD")
     if password:
-        return (os.environ.get("OPENSEARCH_USERNAME", "admin"), password)
+        user = os.environ.get("OPENSEARCH_USER") or os.environ.get("OPENSEARCH_USERNAME")
+        return (user or "admin", password)
     return None
 
 

@@ -1,6 +1,8 @@
 # Native evaluations: evaluate() and score()
 
 > **SDK version.** These examples install the published SDK (see `requirements.txt`). The newer reads (`get_trace()`, `get_session()`, `list_spans()`, `list_traces()`, `list_sessions()`, `from_time` / `to_time` / `time_field`) and `propagate_attributes()` need `opensearch-genai-observability-sdk-py>=0.4.0`.
+>
+> **Python.** 3.11 or later: the security fixes of some dependencies need it (the SDK itself supports 3.10; on 3.10 the examples install releases without those fixes).
 
 The travel assistant (a [Strands](https://strandsagents.com) agent on Amazon Bedrock with
 `get_weather` and `find_events` tools over `../../shared/travel_data.json`) evaluated with

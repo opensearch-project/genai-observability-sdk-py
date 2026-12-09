@@ -1,6 +1,8 @@
 # Observability assistant: a Strands agent with offline and online evals
 
 > **SDK version.** These examples install the published SDK (see `requirements.txt`). The newer reads (`get_trace()`, `get_session()`, `list_spans()`, `list_traces()`, `list_sessions()`, `from_time` / `to_time` / `time_field`) and `propagate_attributes()` need `opensearch-genai-observability-sdk-py>=0.4.0`.
+>
+> **Python.** 3.11 or later: the security fixes of some dependencies need it (the SDK itself supports 3.10; on 3.10 the examples install releases without those fixes).
 
 A real agent, evaluated for real. The **observability assistant** is a [Strands](https://strandsagents.com) agent that answers questions about your own OpenSearch cluster with read-only tools (`opensearch-py` against your cluster). It is instrumented with this SDK, evaluated offline with two test suites whose ground truth is computed live, and evaluated online by sampling its traces back out of OpenSearch. Nothing is mocked.
 
@@ -41,7 +43,7 @@ Only agent spans carry `gen_ai.agent.name` (`invoke_agent observability_assistan
 
 ## Prerequisites
 
-- Python 3.10+.
+- Python 3.11+ (the SDK supports 3.10; the example's dependencies need 3.11 for their security fixes).
 - Somewhere to send telemetry, and a cluster to ask about. Either:
   - **Local:** the [OpenSearch observability stack](https://github.com/opensearch-project/observability-stack): `git clone` it and `docker compose up -d`. It runs the OTel Collector (`http://localhost:4318`), Data Prepper, OpenSearch (`https://localhost:9200`, user `admin`, password `OPENSEARCH_PASSWORD` from its `.env`) and OpenSearch Dashboards (`http://localhost:5601`), and routes evaluation events to `otel-v1-genai-evaluation-*`. Its example services give the agent spans to talk about.
   - **Managed:** see [Ingestion](../../../docs/agent-evaluations.md#ingestion). Point `OTEL_EXPORTER_OTLP_ENDPOINT` (or the per-signal endpoints) at your pipeline and set `OPENSEARCH_AWS_SIGV4=es` (or `aoss`) when the cluster needs SigV4.
@@ -56,7 +58,7 @@ pip install -r requirements.txt      # SDK >= 0.3.0 from PyPI
 # or the SDK from this checkout: pip install -e "../../..[opensearch]" -r requirements.txt
 
 export OPENSEARCH_URL=https://localhost:9200
-export OPENSEARCH_USERNAME=admin
+export OPENSEARCH_USER=admin
 export OPENSEARCH_PASSWORD='<from observability-stack/.env>'   # single quotes: it has symbols
 export AWS_PROFILE=<your profile> AWS_REGION=us-west-2         # Bedrock model access
 ```
@@ -64,7 +66,7 @@ export AWS_PROFILE=<your profile> AWS_REGION=us-west-2         # Bedrock model a
 | Env var | Default | Meaning |
 |---|---|---|
 | `OPENSEARCH_URL` | `https://localhost:9200` | The cluster the agent reads, and the online evaluator samples from |
-| `OPENSEARCH_USERNAME` / `OPENSEARCH_PASSWORD` | `admin` / none | Basic auth |
+| `OPENSEARCH_USER` / `OPENSEARCH_PASSWORD` | `admin` / none | Basic auth (`OPENSEARCH_USERNAME` is read too) |
 | `OPENSEARCH_AWS_SIGV4` | none | `es` (managed domain) or `aoss` (serverless) to sign with SigV4 instead |
 | `OPENSEARCH_VERIFY_CERTS` | `false` for localhost, else `true` | TLS verification (the local stack is self-signed) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4318` | Where traces and evaluation events go (`register()` defaults) |

@@ -22,10 +22,17 @@ used for SigV4, is a core dependency; there is no [aws] extra). sigv4=,
 traces_endpoint= and logs_endpoint= need 0.3.0 or later.
 """
 
+import os
+
 from opensearch_genai_observability_sdk_py import Op, observe, register, score
 
-TRACES_ENDPOINT = "https://my-traces-pipeline.us-east-1.osis.amazonaws.com/v1/traces"
-LOGS_ENDPOINT = "https://my-logs-pipeline.us-east-1.osis.amazonaws.com/v1/logs"
+# Your pipelines' ingestion URLs (the OSIS console shows them).
+TRACES_ENDPOINT = os.environ.get(
+    "TRACES_ENDPOINT", "https://my-traces-pipeline.us-east-1.osis.amazonaws.com/v1/traces"
+)
+LOGS_ENDPOINT = os.environ.get(
+    "LOGS_ENDPOINT", "https://my-logs-pipeline.us-east-1.osis.amazonaws.com/v1/logs"
+)
 
 # Uses the standard boto3 credential chain (env vars, ~/.aws/credentials, IAM role).
 provider = register(

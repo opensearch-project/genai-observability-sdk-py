@@ -87,6 +87,7 @@ import weakref
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
 from contextvars import ContextVar
+from datetime import datetime
 from typing import Any
 
 from opentelemetry import trace
@@ -117,6 +118,7 @@ from opensearch_genai_observability_sdk_py.score import (
     emit_evaluation_event,
     judge_context_attributes,
     resolve_verdict,
+    result_timestamp_ns,
     span_context_for,
 )
 
@@ -192,6 +194,12 @@ class EvalScore:
       stripped, ``""`` and whitespace-only become ``None`` (unset), a ``str``
       enum member becomes its value and any other non-string is converted
       with ``str()``. Unset: the result is recorded as before.
+    - ``error_type``: the evaluator failed for this score (for example
+      ``"TimeoutError"``): it is sent as an evaluator error result
+      (``error.type`` set; no value or label; the explanation and the
+      evaluator fields kept) while the case's other scores keep their
+      values, and the case status is ``error``. A blank or non-string
+      ``error_type`` is rejected like any malformed score.
     """
 
     name: str
@@ -207,6 +215,7 @@ class EvalScore:
     judge_trace_id: str | None = None
     evaluator: str | None = None
     evaluator_type: str | None = None
+    error_type: str | None = None
 
     def __post_init__(self) -> None:
         self.evaluator = _evaluator_name(self.evaluator)
@@ -811,6 +820,7 @@ def _emit_scores(
     metadata: dict[str, Any] | None = None,
     spec: ScorerSpec | None = None,
     owned: list[bool] | None = None,
+    timestamp: int | None = None,
 ) -> None:
     """Emit one ``gen_ai.evaluation.result`` event per score.
 
@@ -818,7 +828,9 @@ def _emit_scores(
     Attribute precedence, lowest first: ``metadata`` (run, then case), the
     score's own metadata, the ``test.*`` / agent / CI ``grouping``, then the
     evaluation fields. With ``error_type`` every score is an evaluator error
-    result: ``error.type`` set, no value and no label. ``evaluator`` and
+    result: ``error.type`` set, no value and no label; so is a score with its own
+    ``error_type``. Either way the score's explanation is kept. ``timestamp`` is the
+    event time in nanoseconds (default now). ``evaluator`` and
     ``evaluator_type`` are defaults for the scores that belong to
     ``evaluator`` (see ``_owns``): a score naming a different evaluator keeps
     its own and gets no default type. The ``spec`` judge attributes
@@ -841,11 +853,12 @@ def _emit_scores(
                 )
             )
         extra.update(grouping)
+        failed = error_type or s.error_type
         attrs = build_evaluation_attributes(
             name=s.name,
-            value=None if error_type else s.value,
-            label=None if error_type else s.label,
-            passed=None if error_type else s.passed,
+            value=None if failed else s.value,
+            label=None if failed else s.label,
+            passed=None if failed else s.passed,
             explanation=s.explanation,
             level="span" if has_span else ("trace" if trace_only else None),
             evaluator=_score_evaluator(s) or evaluator,
@@ -854,12 +867,12 @@ def _emit_scores(
             score_min=s.score_min,
             score_max=s.score_max,
             threshold=s.threshold,
-            error_type=error_type,
+            error_type=failed,
             judge_trace_id=s.judge_trace_id,
         )
         if spec is not None and own:
             attrs.update(spec.judge_attributes())
-        emit_evaluation_event({**extra, **attrs}, context=context)
+        emit_evaluation_event({**extra, **attrs}, context=context, timestamp=timestamp)
 
 
 class _LocalResultKeys:
@@ -897,6 +910,8 @@ class _LocalResultKeys:
         of the scores that name none, as on their events.
         """
         for s in scores:
+            if s.error_type:  # an evaluator error result: no value, no verdict
+                continue
             key = self.key(s.name, _score_evaluator(s) or evaluator)
             verdict = _verdict(s)
             # A fail is never replaced by a later result that is not a fail:
@@ -1064,25 +1079,40 @@ def _logged_scores(scores: Any) -> list[EvalScore]:
     for i, item in enumerate(scores):
         if not isinstance(item, EvalScore):
             raise ValueError(f"scores[{i}] must be an EvalScore; got {type(item).__name__}")
-        where = f"scores[{i}] ({item.name!r})"
         if not isinstance(item.name, str) or not item.name.strip():
             raise ValueError(f"scores[{i}]: name must be a non-empty string; got {item.name!r}")
-        for field in ("value", "threshold", "score_min", "score_max"):
-            value = getattr(item, field)
-            if value is not None and not _is_number(value):
-                raise ValueError(f"{where}: {field} must be a number; got {value!r}")
-        if item.passed is not None and not isinstance(item.passed, bool):
-            raise ValueError(f"{where}: passed must be a boolean; got {item.passed!r}")
-        if item.direction is not None and item.direction not in _VALID_DIRECTIONS:
-            raise ValueError(
-                f"{where}: direction must be one of {_VALID_DIRECTIONS}; got {item.direction!r}"
-            )
-        if item.evaluator_type is not None and item.evaluator_type not in _VALID_EVALUATOR_TYPES:
-            raise ValueError(
-                f"{where}: evaluator_type must be one of {_VALID_EVALUATOR_TYPES}; "
-                f"got {item.evaluator_type!r}"
-            )
+        problem = _score_problem(item)
+        if problem:
+            raise ValueError(f"scores[{i}] ({item.name!r}): {problem}")
     return list(scores)
+
+
+def _score_problem(item: EvalScore) -> str | None:
+    """Why the fields of a named ``EvalScore`` are invalid, or ``None`` when they are valid.
+
+    The check of a logged score (``Benchmark.log()``) and of a score an
+    ``evaluate()`` scorer returns.
+    """
+    for field in ("value", "threshold", "score_min", "score_max"):
+        value = getattr(item, field)
+        if value is not None and not _is_number(value):
+            return f"{field} must be a number; got {value!r}"
+    if item.passed is not None and not isinstance(item.passed, bool):
+        return f"passed must be a boolean; got {item.passed!r}"
+    if item.direction is not None and item.direction not in _VALID_DIRECTIONS:
+        return f"direction must be one of {_VALID_DIRECTIONS}; got {item.direction!r}"
+    if item.evaluator_type is not None and item.evaluator_type not in _VALID_EVALUATOR_TYPES:
+        return (
+            f"evaluator_type must be one of {_VALID_EVALUATOR_TYPES}; got {item.evaluator_type!r}"
+        )
+    return _error_type_problem(item.error_type)
+
+
+def _error_type_problem(error_type: Any) -> str | None:
+    """Why ``error_type`` (of a score or a ``log()`` call) is invalid; ``None`` when valid."""
+    if error_type is not None and (not isinstance(error_type, str) or not error_type.strip()):
+        return f"error_type must be a non-empty string; got {error_type!r}"
+    return None
 
 
 class Benchmark:
@@ -1091,7 +1121,8 @@ class Benchmark:
     Each ``log()`` call emits one ``gen_ai.evaluation.result`` event per
     score. When ``trace_id`` / ``span_id`` of the agent run are given, the
     events are parented to that span; otherwise they carry no trace context.
-    No spans are created. ``close()`` returns the local summary.
+    No spans are created. ``close()`` returns the local summary and ``cases``
+    the per-case results.
 
     Use as a context manager::
 
@@ -1199,6 +1230,17 @@ class Benchmark:
     def run_id(self) -> str:
         return self._run_id
 
+    @property
+    def cases(self) -> list[TestCaseResult]:
+        """The local per-case results logged so far, in log order.
+
+        The same ``TestCaseResult`` objects ``evaluate()`` returns in
+        ``BenchmarkResult.cases``, one per ``log()`` call. A new list on each
+        read: changing it does not change the run. Readable before and after
+        ``close()``, which returns the summary only.
+        """
+        return list(self._cases)
+
     @contextlib.contextmanager
     def case(self, *, case_id: str, case_name: str | None = None) -> Iterator[BenchmarkCase]:
         """Run an agent call as a test case of this run, like ``evaluate()`` runs a task.
@@ -1266,6 +1308,7 @@ class Benchmark:
         error_type: str | None = None,
         evaluator: str | None = None,
         evaluator_type: str | None = None,
+        timestamp: datetime | None = None,
     ) -> None:
         """Log a single test case result.
 
@@ -1309,7 +1352,8 @@ class Benchmark:
             error_type: ``error.type`` for an errored case (exception class
                 name or other low-cardinality error identifier). Every score
                 in ``scores`` is then emitted as an evaluator error result:
-                ``error.type`` set, no score value and no label.
+                ``error.type`` set, no score value and no label (explanations
+                are kept). A blank or non-string value raises ``ValueError``.
             evaluator: Default evaluator name
                 (``opensearch.gen_ai.evaluation.evaluator.name``) for the scores
                 of this call that set none (``""`` counts as unset), for example
@@ -1325,15 +1369,23 @@ class Benchmark:
                 ``evaluator_type`` during the run names another evaluator,
                 the default applies to none, and ``close()`` logs one warning
                 per evaluator and type per process.
+            timestamp: When the results were produced, as a ``datetime`` (a
+                naive one is UTC): the time of every event of this call, for
+                results imported from another tool. Default: now. Another type
+                raises ``TypeError`` before anything is sent.
         """
         if self._closed:
             raise RuntimeError("Benchmark is already closed")
+        timestamp_ns = result_timestamp_ns(timestamp)
         if span_id and not trace_id:
             raise ValueError(
                 "span_id needs a trace_id: pass both, or trace_id alone for a trace-level result."
             )
         if status is not None and status not in _CASE_STATUSES:
             raise ValueError(f"status must be one of {', '.join(_CASE_STATUSES)}; got {status!r}")
+        error_type_problem = _error_type_problem(error_type)
+        if error_type_problem:
+            raise ValueError(error_type_problem)
         evaluator = _evaluator_name(evaluator)
 
         eval_scores = _logged_scores(scores)
@@ -1369,7 +1421,10 @@ class Benchmark:
             else self._agent
         )
 
-        case_status = status or _case_status(errored=bool(error or error_type), verdicts=verdicts)
+        score_error = next((s.error_type for s in eval_scores if s.error_type), None)
+        case_status = status or _case_status(
+            errored=bool(error or error_type or score_error), verdicts=verdicts
+        )
 
         grouping = {
             **_grouping(self._name, self._run_id, resolved_case_id, case_name),
@@ -1422,6 +1477,7 @@ class Benchmark:
             error_type=error_type,
             metadata={**self._metadata, **safe_case_meta},
             owned=owned,
+            timestamp=timestamp_ns,
         )
 
         ev_trace_id, ev_span_id = _span_ids(event_ctx)
@@ -1437,7 +1493,7 @@ class Benchmark:
                 scores=score_values,
                 error=error,
                 status=case_status,
-                error_type=error_type,
+                error_type=error_type or score_error,
                 trace_id=ev_trace_id,
                 span_id=ev_span_id,
                 verdicts=verdicts or None,
@@ -1586,6 +1642,8 @@ def _scorer_results(result: Any, eval_name: str) -> tuple[list[EvalScore] | None
     for item in items:
         if not isinstance(item, EvalScore):
             return None, f"a list item of unsupported type {type(item).__name__}"
+        if not isinstance(item.name, str) or not item.name.strip():
+            return None, f"an EvalScore whose name must be a non-empty string; got {item.name!r}"
         if item.value is not None:
             if not isinstance(item.value, numbers.Real):
                 return None, (
@@ -1593,6 +1651,10 @@ def _scorer_results(result: Any, eval_name: str) -> tuple[list[EvalScore] | None
                     f"{type(item.value).__name__}"
                 )
             item = dataclasses.replace(item, value=float(item.value))
+        # Checked like a logged score (Benchmark.log()), so a blank error_type is not an error.
+        problem = _score_problem(item)
+        if problem:
+            return None, f"EvalScore({item.name!r}) whose {problem}"
         scores.append(item)
     return scores, ""
 
@@ -1922,6 +1984,7 @@ async def _execute(plan: _RunPlan, resolve: _Resolve) -> BenchmarkResult:
         case_scores: dict[str, float] = {}
         case_verdicts: dict[str, str] = {}
         scorer_errors: list[str] = []
+        scored_errors = False  # a score carried its own error_type
         for scorer_fn in scores:
             spec: ScorerSpec | None = getattr(scorer_fn, "scorer_spec", None)
             scorer_name = getattr(scorer_fn, "__name__", str(scorer_fn))
@@ -2002,6 +2065,10 @@ async def _execute(plan: _RunPlan, resolve: _Resolve) -> BenchmarkResult:
                 elif not use.reached:
                     use.named |= _evaluators_named(produced)
             produced = [_apply_spec(s, spec, own) for s, own in zip(produced, owned, strict=True)]
+            score_error = next((s.error_type for s in produced if s.error_type), None)
+            if score_error:  # a score the evaluator could not produce
+                error_type = error_type or score_error
+                scored_errors = True
             result_keys.record(produced, evaluator, case_scores, case_verdicts)
             _emit_scores(
                 grouping,
@@ -2025,7 +2092,7 @@ async def _execute(plan: _RunPlan, resolve: _Resolve) -> BenchmarkResult:
                 scores=case_scores,
                 error=error_msg,
                 status=_case_status(
-                    errored=error_msg is not None or bool(scorer_errors),
+                    errored=error_msg is not None or bool(scorer_errors) or scored_errors,
                     verdicts=case_verdicts,
                 ),
                 scorer_errors=scorer_errors or None,
