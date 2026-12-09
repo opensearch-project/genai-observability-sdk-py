@@ -622,7 +622,7 @@ OpenSearch stand-in. Nothing leaves the machine and no model is called. The test
 |---|---|
 | UT-SCO-035 | score() takes an optional result timestamp (a datetime or Date; a naive datetime is UTC) as the event's time, the observed time staying the export time; without it the time is now; a value of another type raises |
 | UT-BEN-057 | Benchmark.log() and the case handle's log() take an optional result timestamp, set on every result of the call (default now); a value of another type raises before anything is sent |
-| UT-BEN-058 | an EvalScore with an error type is sent as an evaluator error result (error.type, no value, label or explanation) while the other scores of the case keep their values, and the case status is error, in evaluate() and in Benchmark.log() |
+| UT-BEN-058 | an EvalScore with an error type is sent as an evaluator error result (error.type, no value or label, the explanation kept) while the other scores of the case keep their values, and the case status is error, in evaluate() and in Benchmark.log() |
 
 ## Added in round 18 (unsupported OTLP protocol env values, both SDKs)
 
@@ -640,3 +640,10 @@ an env var is ignored with one warning, as the OpenTelemetry spec asks of an inv
 | ID | Scenario |
 |---|---|
 | UT-DOC-002 | the AGENTS.md usage guide uses only the public API: each function, class, method and option on the test's list is exported with that parameter and named in the guide, and every SDK call in the guide is on the list and passes only parameters the SDK takes |
+
+## Added in round 20 (review fixes of the examples refresh, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| UT-BEN-059 | an evaluator error result keeps the score's explanation: a score's own error type, the log call's error type (which wins over the score's) and a score an evaluate() scorer returns |
+| UT-BEN-060 | a blank, whitespace-only or non-string error type, of a score or of the log call, is rejected: Benchmark.log() throws before anything is sent; a score an evaluate() scorer returns is checked like a logged one, so the scorer gets an invalid-result error result (TypeError) |

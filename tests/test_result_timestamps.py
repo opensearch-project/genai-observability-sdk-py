@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from datetime import date, datetime, timedelta, timezone
 
@@ -21,6 +22,7 @@ from opensearch_genai_observability_sdk_py import (
     Benchmark,
     EvalScore,
     Op,
+    aevaluate,
     evaluate,
     observe,
     score,
@@ -115,12 +117,9 @@ def test_ut_ben_058_a_per_score_error_is_an_error_result_next_to_values(results)
     assert ok.attributes["gen_ai.evaluation.score.value"] == 0.9
     assert "error.type" not in ok.attributes
     assert err.attributes["error.type"] == "TimeoutError"
-    for key in (
-        "gen_ai.evaluation.score.value",
-        "gen_ai.evaluation.score.label",
-        "gen_ai.evaluation.explanation",
-    ):
+    for key in ("gen_ai.evaluation.score.value", "gen_ai.evaluation.score.label"):
         assert key not in err.attributes, key
+    assert err.attributes["gen_ai.evaluation.explanation"] == "judge timed out"
     assert err.attributes["opensearch.gen_ai.evaluation.evaluator.name"] == "deepeval.faithfulness"
     assert err.attributes["opensearch.gen_ai.evaluation.evaluator.type"] == "llm_judge"
     (case,) = b._cases
@@ -144,3 +143,83 @@ def test_ut_ben_058_a_per_score_error_is_an_error_result_next_to_values(results)
     assert events["groundedness"].attributes["error.type"] == "RateLimitError"
     assert "gen_ai.evaluation.score.value" not in events["groundedness"].attributes
     assert events["relevance"].attributes["gen_ai.evaluation.score.value"] == 1.0
+
+
+def test_ut_ben_059_an_error_result_keeps_the_score_explanation(results):
+    with Benchmark(name="error-explanations") as b:
+        b.log(
+            case_id="c1",
+            scores=[EvalScore(name="own", value=None, explanation="judge 504", error_type="E1")],
+        )
+        # A case-level error type and the score's own: the score's explanation is kept too.
+        b.log(
+            case_id="c2",
+            error_type="CaseError",
+            scores=[
+                EvalScore(name="both", value=None, explanation="retry budget", error_type="E2"),
+                EvalScore(name="case_only", value=0.5, explanation="partial"),
+            ],
+        )
+
+    def judged(input, output, expected):
+        return EvalScore(name="eval_own", value=None, explanation="rate limited", error_type="E3")
+
+    evaluate(name="suite", task=agent, data=[{"input": "q"}], scores=[judged])
+    events = _by_name(results())
+    expected = {
+        "own": ("E1", "judge 504"),
+        "both": ("CaseError", "retry budget"),  # the log call's error type wins
+        "case_only": ("CaseError", "partial"),
+        "eval_own": ("E3", "rate limited"),
+    }
+    for name, (error_type, explanation) in expected.items():
+        attrs = events[name].attributes
+        assert attrs["error.type"] == error_type, name
+        assert attrs["gen_ai.evaluation.explanation"] == explanation, name
+        assert "gen_ai.evaluation.score.value" not in attrs, name
+
+
+@pytest.mark.parametrize("bad", ["", "  ", "\t\n", 5])
+def test_ut_ben_060_a_blank_error_type_is_rejected(results, bad):
+    b = Benchmark(name="blank-error-types")
+    with pytest.raises(ValueError, match=r"error_type must be a non-empty string"):
+        b.log(case_id="c1", scores=[EvalScore(name="s", value=None, error_type=bad)])
+    with pytest.raises(ValueError, match=r"error_type must be a non-empty string"):
+        b.log(case_id="c2", scores={"s": 1.0}, error_type=bad)
+    assert b.close().total_cases == 0
+    assert results() == []  # nothing sent for a rejected call
+
+    # The same score returned by an evaluate() scorer: checked like a logged score, so the
+    # scorer gets an invalid-result error result (TypeError), not an error named "  ".
+    def judged(input, output, expected):
+        return [
+            EvalScore(name="kept", value=1.0),
+            EvalScore(name="blank", value=None, error_type=bad),
+        ]
+
+    result = evaluate(name="suite", task=agent, data=[{"input": "q"}], scores=[judged])
+    (case,) = result.cases
+    assert case.status == "error"
+    assert case.error_type == "TypeError"
+    assert case.scores == {}
+    (message,) = case.scorer_errors
+    assert "error_type must be a non-empty string" in message
+    events = _by_name(results())
+    assert set(events) == {"judged"}
+    assert events["judged"].attributes["error.type"] == "TypeError"
+
+
+def test_ut_ben_060_aevaluate_checks_a_returned_score_like_a_logged_one(results):
+    async def judged(input, output, expected):
+        return EvalScore(name="bad", value=1.0, direction="up")
+
+    async def unnamed(input, output, expected):
+        return EvalScore(name="  ", value=1.0)
+
+    run = aevaluate(name="suite", task=agent, data=[{"input": "q"}], scores=[judged, unnamed])
+    result = asyncio.run(run)
+    (case,) = result.cases
+    assert case.error_type == "TypeError"
+    first, second = case.scorer_errors
+    assert "direction must be one of" in first
+    assert "name must be a non-empty string" in second

@@ -196,9 +196,10 @@ class EvalScore:
       with ``str()``. Unset: the result is recorded as before.
     - ``error_type``: the evaluator failed for this score (for example
       ``"TimeoutError"``): it is sent as an evaluator error result
-      (``error.type`` set; no value, label or explanation; the evaluator
-      fields kept) while the case's other scores keep their values, and the
-      case status is ``error``.
+      (``error.type`` set; no value or label; the explanation and the
+      evaluator fields kept) while the case's other scores keep their
+      values, and the case status is ``error``. A blank or non-string
+      ``error_type`` is rejected like any malformed score.
     """
 
     name: str
@@ -828,7 +829,7 @@ def _emit_scores(
     score's own metadata, the ``test.*`` / agent / CI ``grouping``, then the
     evaluation fields. With ``error_type`` every score is an evaluator error
     result: ``error.type`` set, no value and no label; so is a score with its own
-    ``error_type``, which also drops its explanation. ``timestamp`` is the
+    ``error_type``. Either way the score's explanation is kept. ``timestamp`` is the
     event time in nanoseconds (default now). ``evaluator`` and
     ``evaluator_type`` are defaults for the scores that belong to
     ``evaluator`` (see ``_owns``): a score naming a different evaluator keeps
@@ -858,7 +859,7 @@ def _emit_scores(
             value=None if failed else s.value,
             label=None if failed else s.label,
             passed=None if failed else s.passed,
-            explanation=None if s.error_type else s.explanation,
+            explanation=s.explanation,
             level="span" if has_span else ("trace" if trace_only else None),
             evaluator=_score_evaluator(s) or evaluator,
             evaluator_type=s.evaluator_type or (evaluator_type if own else None),
@@ -1078,31 +1079,40 @@ def _logged_scores(scores: Any) -> list[EvalScore]:
     for i, item in enumerate(scores):
         if not isinstance(item, EvalScore):
             raise ValueError(f"scores[{i}] must be an EvalScore; got {type(item).__name__}")
-        where = f"scores[{i}] ({item.name!r})"
         if not isinstance(item.name, str) or not item.name.strip():
             raise ValueError(f"scores[{i}]: name must be a non-empty string; got {item.name!r}")
-        for field in ("value", "threshold", "score_min", "score_max"):
-            value = getattr(item, field)
-            if value is not None and not _is_number(value):
-                raise ValueError(f"{where}: {field} must be a number; got {value!r}")
-        if item.passed is not None and not isinstance(item.passed, bool):
-            raise ValueError(f"{where}: passed must be a boolean; got {item.passed!r}")
-        if item.direction is not None and item.direction not in _VALID_DIRECTIONS:
-            raise ValueError(
-                f"{where}: direction must be one of {_VALID_DIRECTIONS}; got {item.direction!r}"
-            )
-        if item.evaluator_type is not None and item.evaluator_type not in _VALID_EVALUATOR_TYPES:
-            raise ValueError(
-                f"{where}: evaluator_type must be one of {_VALID_EVALUATOR_TYPES}; "
-                f"got {item.evaluator_type!r}"
-            )
-        if item.error_type is not None and (
-            not isinstance(item.error_type, str) or not item.error_type.strip()
-        ):
-            raise ValueError(
-                f"{where}: error_type must be a non-empty string; got {item.error_type!r}"
-            )
+        problem = _score_problem(item)
+        if problem:
+            raise ValueError(f"scores[{i}] ({item.name!r}): {problem}")
     return list(scores)
+
+
+def _score_problem(item: EvalScore) -> str | None:
+    """Why the fields of a named ``EvalScore`` are invalid, or ``None`` when they are valid.
+
+    The check of a logged score (``Benchmark.log()``) and of a score an
+    ``evaluate()`` scorer returns.
+    """
+    for field in ("value", "threshold", "score_min", "score_max"):
+        value = getattr(item, field)
+        if value is not None and not _is_number(value):
+            return f"{field} must be a number; got {value!r}"
+    if item.passed is not None and not isinstance(item.passed, bool):
+        return f"passed must be a boolean; got {item.passed!r}"
+    if item.direction is not None and item.direction not in _VALID_DIRECTIONS:
+        return f"direction must be one of {_VALID_DIRECTIONS}; got {item.direction!r}"
+    if item.evaluator_type is not None and item.evaluator_type not in _VALID_EVALUATOR_TYPES:
+        return (
+            f"evaluator_type must be one of {_VALID_EVALUATOR_TYPES}; got {item.evaluator_type!r}"
+        )
+    return _error_type_problem(item.error_type)
+
+
+def _error_type_problem(error_type: Any) -> str | None:
+    """Why ``error_type`` (of a score or a ``log()`` call) is invalid; ``None`` when valid."""
+    if error_type is not None and (not isinstance(error_type, str) or not error_type.strip()):
+        return f"error_type must be a non-empty string; got {error_type!r}"
+    return None
 
 
 class Benchmark:
@@ -1330,7 +1340,8 @@ class Benchmark:
             error_type: ``error.type`` for an errored case (exception class
                 name or other low-cardinality error identifier). Every score
                 in ``scores`` is then emitted as an evaluator error result:
-                ``error.type`` set, no score value and no label.
+                ``error.type`` set, no score value and no label (explanations
+                are kept). A blank or non-string value raises ``ValueError``.
             evaluator: Default evaluator name
                 (``opensearch.gen_ai.evaluation.evaluator.name``) for the scores
                 of this call that set none (``""`` counts as unset), for example
@@ -1360,6 +1371,9 @@ class Benchmark:
             )
         if status is not None and status not in _CASE_STATUSES:
             raise ValueError(f"status must be one of {', '.join(_CASE_STATUSES)}; got {status!r}")
+        error_type_problem = _error_type_problem(error_type)
+        if error_type_problem:
+            raise ValueError(error_type_problem)
         evaluator = _evaluator_name(evaluator)
 
         eval_scores = _logged_scores(scores)
@@ -1616,6 +1630,8 @@ def _scorer_results(result: Any, eval_name: str) -> tuple[list[EvalScore] | None
     for item in items:
         if not isinstance(item, EvalScore):
             return None, f"a list item of unsupported type {type(item).__name__}"
+        if not isinstance(item.name, str) or not item.name.strip():
+            return None, f"an EvalScore whose name must be a non-empty string; got {item.name!r}"
         if item.value is not None:
             if not isinstance(item.value, numbers.Real):
                 return None, (
@@ -1623,6 +1639,10 @@ def _scorer_results(result: Any, eval_name: str) -> tuple[list[EvalScore] | None
                     f"{type(item.value).__name__}"
                 )
             item = dataclasses.replace(item, value=float(item.value))
+        # Checked like a logged score (Benchmark.log()), so a blank error_type is not an error.
+        problem = _score_problem(item)
+        if problem:
+            return None, f"EvalScore({item.name!r}) whose {problem}"
         scores.append(item)
     return scores, ""
 
