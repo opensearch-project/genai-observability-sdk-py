@@ -18,6 +18,7 @@ from opensearchpy import OpenSearch
 
 from opensearch_genai_observability_sdk_py import (
     Benchmark,
+    EvalScore,
     OpenSearchTraceRetriever,
     register,
     scorer,
@@ -167,6 +168,10 @@ def test_it_cfg_010_benchmark_misuse():
         b.log(input="q", span_id="b" * 16)
     with pytest.raises(ValueError, match="status must be one of"):
         b.log(input="q", status="skipped")
+    with pytest.raises(ValueError, match="error_type must be a non-empty string; got '  '"):
+        b.log(input="q", error_type="  ", scores={"a": 1.0})
+    with pytest.raises(ValueError, match="error_type must be a non-empty string; got 5"):
+        b.log(input="q", scores=[EvalScore(name="e", value=None, error_type=5)])
     with pytest.raises(ValueError, match="case_id must be a non-empty string"), b.case(case_id=""):
         pass
     b.close()

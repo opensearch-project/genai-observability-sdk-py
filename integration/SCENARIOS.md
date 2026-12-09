@@ -86,7 +86,7 @@ Integration scenarios the Python SDK tested without an id. Same rules as above.
 | IT-CFG-007 | client options, timeout, retries, basic auth and TLS verification reach the client the retriever builds, and reads work |
 | IT-CFG-008 | a missing optional OpenSearch client package is explained |
 | IT-CFG-009 | an invalid scorer declaration (direction, evaluator type, non-numeric threshold) is rejected |
-| IT-CFG-010 | Benchmark rejects an empty run id, a span id without a trace id, an unknown status, an empty case id, and use after close |
+| IT-CFG-010 | Benchmark rejects an empty run id, a span id without a trace id, an unknown status, a blank error type (of the log call or of a score), an empty case id, and use after close |
 
 ### IT-EDGE
 
@@ -382,7 +382,7 @@ Removed in round 14 (the span walk it tested is gone): IT-RET-051.
 | ID | Scenario |
 |---|---|
 | IT-EVL-026 | a result sent with a past timestamp is indexed at that time: find evaluated trace ids finds it in a window around the timestamp and not in a window of the last minutes |
-| IT-EVL-027 | a per-score error result is indexed with error.type and no score value, next to the case's results with values |
+| IT-EVL-027 | a per-score error result, logged or returned by an evaluate() scorer, is indexed with error.type, its explanation and no score value, next to the case's results with values |
 
 ## Added in round 17 (the examples against the stack, both SDKs)
 

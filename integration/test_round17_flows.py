@@ -11,7 +11,7 @@ from typing import Any
 from it_helpers import flush, wait_for_events
 from opentelemetry import trace
 
-from opensearch_genai_observability_sdk_py import Benchmark, EvalScore, Op, observe, score
+from opensearch_genai_observability_sdk_py import Benchmark, EvalScore, Op, evaluate, observe, score
 
 RUN = "attributes.test.suite.run.id"
 
@@ -56,16 +56,44 @@ def test_it_evl_027_a_per_score_error_is_indexed_next_to_values(sdk, uid):
             input="q",
             scores=[
                 EvalScore(name="accuracy", value=0.8),
-                EvalScore(name="faithfulness", value=None, error_type="TimeoutError"),
+                EvalScore(
+                    name="faithfulness",
+                    value=None,
+                    explanation="judge timed out",
+                    error_type="TimeoutError",
+                ),
             ],
         )
     run_id = b.close().run_id
+    assert [c.status for c in b.cases] == ["error"]
+
+    def judged(input, output, expected):
+        return [
+            EvalScore(name="quality", value=1.0),
+            EvalScore(
+                name="groundedness",
+                value=None,
+                explanation="rate limited",
+                error_type="RateLimitError",
+            ),
+        ]
+
+    result = evaluate(
+        name=f"per-score-eval-{uid}", task=lambda q: q, data=[{"input": "q"}], scores=[judged]
+    )
+    assert result.cases[0].status == "error"
     flush()
     docs = {
         _attrs(d)["gen_ai.evaluation.name"]: _attrs(d)
-        for d in wait_for_events({"term": {RUN: run_id}}, 2)
+        for d in wait_for_events({"terms": {RUN: [run_id, result.summary.run_id]}}, 4)
     }
     assert docs["accuracy"]["gen_ai.evaluation.score.value"] == 0.8
     assert "error.type" not in docs["accuracy"]
-    assert docs["faithfulness"]["error.type"] == "TimeoutError"
-    assert "gen_ai.evaluation.score.value" not in docs["faithfulness"]
+    assert docs["quality"]["gen_ai.evaluation.score.value"] == 1.0
+    for name, error_type, explanation in (
+        ("faithfulness", "TimeoutError", "judge timed out"),
+        ("groundedness", "RateLimitError", "rate limited"),
+    ):
+        assert docs[name]["error.type"] == error_type, name
+        assert docs[name]["gen_ai.evaluation.explanation"] == explanation, name
+        assert "gen_ai.evaluation.score.value" not in docs[name], name
