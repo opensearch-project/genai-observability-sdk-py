@@ -1,6 +1,6 @@
 [project]
 name = "opensearch-genai-observability-sdk-py"
-version = "0.3.0"
+version = "0.3.1"
 description = "OpenSearch GenAI Observability SDK for Python: OTel-native tracing and scoring for LLM applications"
 authors = [
     { name = "OpenSearch Contributors" },
